@@ -82,7 +82,14 @@ struct SessionListView: View {
             .refreshable { app.retryNow() }
         }
         #if DEBUG && targetEnvironment(simulator)
-        .onChange(of: app.sessions.count) { DebugLaunch.openFirstIfAsked(app, path: &path) }
+        .onChange(of: app.sessions.count) {
+            let delay = DebugLaunch.openFirstDelay()
+            guard delay > 0 else { return DebugLaunch.openFirstIfAsked(app, path: &path) }
+            Task {
+                try? await Task.sleep(for: .seconds(delay))
+                DebugLaunch.openFirstIfAsked(app, path: &path)
+            }
+        }
         .onChange(of: app.projects) { DebugLaunch.newSessionIfAsked(app, show: &newSession) }
         #endif
     }

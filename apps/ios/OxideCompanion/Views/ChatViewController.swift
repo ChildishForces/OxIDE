@@ -190,13 +190,22 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         }
         entries = next
         actors = nextActors
+        // Only a live row or two animates in. The whole transcript (a saved
+        // copy replaced by the Mac's, pages, a session that moved on while
+        // it wasn't open) appears in place, at the bottom: animated, it
+        // would slide the list down to it as the screen opens.
+        let before = Set(source.snapshot().itemIdentifiers)
+        let after = Set(rows)
+        let moved = before.subtracting(after).count + after.subtracting(before).count
+        let animate =
+            shown && moved <= 2 && view.window != nil && transitionCoordinator == nil
         var snapshot = NSDiffableDataSourceSnapshot<Int, ChatRow>()
         snapshot.appendSections([0])
         snapshot.appendItems(rows)
         snapshot.reconfigureItems(changed)
-        source.apply(snapshot, animatingDifferences: shown)
+        source.apply(snapshot, animatingDifferences: animate)
         if !all.isEmpty { shown = true }
-        keepBottom()
+        if animate { keepBottom() } else { settle() }
     }
 
     @ViewBuilder
@@ -242,6 +251,26 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     /// The offset that shows the list's bottom.
     private var bottom: CGFloat {
         max(-list.adjustedContentInset.top, list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
+    }
+
+    /// Lays the list out at its bottom now, before the next frame: the rows
+    /// there size themselves as they're laid out, which moves the bottom,
+    /// so this goes again until it stays put.
+    private func settle() {
+        guard pinned, list.bounds.height > 0 else { return }
+        for _ in 0..<8 {
+            list.layoutIfNeeded()
+            let target = bottom
+            if abs(list.contentOffset.y - target) <= 0.5 { break }
+            list.contentOffset.y = target
+        }
+    }
+
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        // At its bottom from the push's first frame, not scrolled there.
+        view.layoutIfNeeded()
+        settle()
     }
 
     /// Keeps the list at its bottom while it's pinned there.
