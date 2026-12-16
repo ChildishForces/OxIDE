@@ -5,8 +5,10 @@
 //!
 //! A phone may prompt or answer a session only while it's in a mode its
 //! agent lists as still asking before running tools
-//! (`AgentContribution::phone_modes`, D-1797201920), checked here, as the
-//! act reaches the session. Stopping is always allowed.
+//! (`AgentContribution::phone_modes`, D-1797201920), or in one it lists
+//! as asking less (`phone_modes_ask_less`: Auto, Accept Edits) when the
+//! phone has the Modes permission (D-1797353976), checked here, as the act
+//! reaches the session. Stopping is always allowed.
 
 use oxide_companion_proto::act::{ActKind, FieldAnswer};
 use oxide_companion_proto::msg::{
@@ -439,15 +441,40 @@ impl Agents {
         self.remote_chat(id).map(|i| self.chats[i].remote_entries())
     }
 
-    /// Whether a phone may drive chat `i`: its session is in a mode its
-    /// agent lists as asking before running tools. A session that reports
-    /// no mode, or one the agent doesn't list, fails closed.
-    fn phone_may_drive(&self, i: usize) -> bool {
+    /// Whether a phone with `scopes` may drive chat `i`: its session is
+    /// in a mode its agent lists as asking before running tools, or in
+    /// one it lists as asking less when the phone has the Modes
+    /// permission. A session that reports no mode, or one the agent
+    /// lists nowhere, fails closed.
+    fn phone_may_drive(&self, i: usize, scopes: &Scopes) -> Result<(), Refusal> {
         let c = &self.chats[i];
-        let allowed = self.agents[c.agent].phone_modes;
-        c.modes
-            .as_ref()
-            .is_some_and(|m| allowed.contains(&m.current.as_str()))
+        let mode = c.modes.as_ref().map(|m| m.current.as_str());
+        self.phone_may_use(c.agent, mode, scopes)
+    }
+
+    /// Whether a phone with `scopes` may use `mode` of agent `agent`:
+    /// `Scope { Modes }` when only the Modes permission would allow it,
+    /// `NotAllowed` when nothing would.
+    fn phone_may_use(
+        &self,
+        agent: usize,
+        mode: Option<&str>,
+        scopes: &Scopes,
+    ) -> Result<(), Refusal> {
+        let a = &self.agents[agent];
+        match mode {
+            Some(m) if a.phone_modes.contains(&m) => Ok(()),
+            Some(m) if a.phone_modes_ask_less.contains(&m) => {
+                if scopes.modes {
+                    Ok(())
+                } else {
+                    Err(Refusal::Scope {
+                        needed: oxide_companion_proto::act::Scope::Modes,
+                    })
+                }
+            }
+            _ => Err(Refusal::NotAllowed {}),
+        }
     }
 
     /// Applies a phone's act to the session `id`, as the chat tab's own
@@ -487,8 +514,8 @@ impl Agents {
             return Err(Refusal::Scope { needed });
         }
         let drives = !matches!(act, ActKind::Stop {} | ActKind::SetMode { .. });
-        if drives && !self.phone_may_drive(i) {
-            return Err(Refusal::NotAllowed {});
+        if drives {
+            self.phone_may_drive(i, scopes)?;
         }
         let note = match act {
             ActKind::Stop {} => {
@@ -529,9 +556,7 @@ impl Agents {
             }
             ActKind::SetMode { mode } => {
                 let c = &self.chats[i];
-                if !self.agents[c.agent].phone_modes.contains(&mode.as_str()) {
-                    return Err(Refusal::NotAllowed {});
-                }
+                self.phone_may_use(c.agent, Some(mode), scopes)?;
                 let (k, name) = c
                     .modes
                     .as_ref()
@@ -699,6 +724,7 @@ mod tests {
             api_key_env: None,
             terminal: None,
             phone_modes,
+            phone_modes_ask_less: &["auto"],
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -707,7 +733,7 @@ mod tests {
         c.record.id = "s1".into();
         c.modes = Some(oxide_acp::Modes {
             current: "default".into(),
-            available: ["default", "bypassPermissions"]
+            available: ["default", "auto", "bypassPermissions"]
                 .iter()
                 .map(|m| oxide_acp::Mode {
                     id: m.to_string(),
@@ -883,6 +909,74 @@ mod tests {
         assert_eq!(phone_text("No pictures"), "No pictures");
     }
 
+    /// A mode that asks less (Auto) is the phone's to drive, and to
+    /// switch to, only with the Modes permission; without it the refusal
+    /// names that permission, so the phone can say where to allow it.
+    #[test]
+    fn modes_that_ask_less_need_the_modes_permission() {
+        let no_modes = Scopes::DEFAULT;
+        assert!(!no_modes.modes);
+        let with_modes = Scopes {
+            modes: true,
+            ..Scopes::DEFAULT
+        };
+        let needs_modes = Err(Refusal::Scope {
+            needed: oxide_companion_proto::act::Scope::Modes,
+        });
+        let prompt = ActKind::Prompt {
+            text: "go".into(),
+            media: vec![],
+        };
+        let (_t, mut agents) = agents_with_chat(&["default"]);
+        agents.chats[0].modes.as_mut().unwrap().current = "auto".into();
+        assert_eq!(
+            agents.remote_act("s1", &prompt, &no_modes, "Phone"),
+            needs_modes
+        );
+        let answer = ActKind::Answer {
+            request: "7".into(),
+            option: "yes".into(),
+        };
+        assert_eq!(
+            agents.remote_act("s1", &answer, &no_modes, "Phone"),
+            needs_modes
+        );
+        // Stopping needs nothing more.
+        assert_eq!(
+            agents.remote_act("s1", &ActKind::Stop {}, &no_modes, "Phone"),
+            Ok(())
+        );
+        assert_eq!(
+            agents.remote_act("s1", &prompt, &with_modes, "Phone"),
+            Ok(())
+        );
+        assert_eq!(
+            agents.remote_act("s1", &answer, &with_modes, "My iPhone"),
+            Ok(())
+        );
+
+        // Switching to it: Modes is the act's own scope, and Bypass stays
+        // out of reach with it.
+        agents.chats[0].modes.as_mut().unwrap().current = "default".into();
+        let to = |mode: &str| ActKind::SetMode { mode: mode.into() };
+        assert_eq!(
+            agents.remote_act("s1", &to("auto"), &no_modes, "Phone"),
+            needs_modes
+        );
+        assert_eq!(
+            agents.remote_act("s1", &to("auto"), &with_modes, "Phone"),
+            Ok(())
+        );
+        assert!(matches!(
+            agents.chats[0].clicks.borrow().last(),
+            Some(ChatClick::Mode(1))
+        ));
+        assert_eq!(
+            agents.remote_act("s1", &to("bypassPermissions"), &with_modes, "Phone"),
+            Err(Refusal::NotAllowed {})
+        );
+    }
+
     /// A transcript as the phone shows it: each entry's id stays put as
     /// entries are added, the permission card carries its choices.
     #[test]
@@ -934,6 +1028,7 @@ mod tests {
             api_key_env: None,
             terminal: None,
             phone_modes,
+            phone_modes_ask_less: &[],
         }
     }
 

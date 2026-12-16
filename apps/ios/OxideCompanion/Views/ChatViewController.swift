@@ -54,7 +54,13 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     /// How far the keyboard lifts the composer above the bottom safe area.
     private var lift: CGFloat = 0
     private var composerHeight: CGFloat = 0
+    /// The composer's height, as its content measures it.
+    private lazy var composerFit = composer.view.heightAnchor.constraint(equalToConstant: 60)
     private var shown = false
+    /// Jump to Latest: floats above the composer at the right once the
+    /// list is a screen or more above its bottom.
+    private let jump = UIButton(configuration: .glass())
+    private var jumpShown = false
 
     init(session: SessionRef, app: AppModel, openURL: OpenURLAction) {
         self.session = session
@@ -77,7 +83,10 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         list.bottomEdgeEffect.style = .soft
         list.delegate = self
         list.translatesAutoresizingMaskIntoConstraints = false
-        list.contentSizeChanged = { [weak self] in self?.keepBottom() }
+        list.contentSizeChanged = { [weak self] in
+            self?.keepBottom()
+            self?.showJump()
+        }
         view.addSubview(list)
 
         let cell = UICollectionView.CellRegistration<UICollectionViewCell, ChatRow> {
@@ -91,9 +100,20 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         }
 
         // The composer floats over the list's bottom edge, on the keyboard.
-        composer = UIHostingController(rootView: AnyView(ComposerView(ref: session).environment(app).oxideStyle()))
+        // Its own height whatever it's offered (the hosting view proposes
+        // the height it has, which would hold a growing prompt to its first
+        // line), given to its view's height constraint as it changes: the
+        // hosting view's intrinsic size doesn't reach Auto Layout as the
+        // prompt grows, so its last lines went under the keyboard.
+        composer = UIHostingController(
+            rootView: AnyView(
+                ComposerView(ref: session).environment(app).oxideStyle()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                        [weak self] height in self?.composerGrew(to: height)
+                    }))
         composer.view.backgroundColor = .clear
-        composer.sizingOptions = .intrinsicContentSize
+        composer.sizingOptions = []
         composer.safeAreaRegions = []
         addChild(composer)
         composer.view.translatesAutoresizingMaskIntoConstraints = false
@@ -113,6 +133,31 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
             composer.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             composer.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             composer.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            composerFit,
+        ])
+
+        var look = UIButton.Configuration.glass()
+        look.image = UIImage(named: "chevronDown").map { icon in
+            UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { _ in
+                icon.draw(in: CGRect(x: 0, y: 0, width: 18, height: 18))
+            }.withRenderingMode(.alwaysTemplate)
+        }
+        look.baseForegroundColor = UIColor(named: "text")
+        look.cornerStyle = .capsule
+        look.contentInsets = NSDirectionalEdgeInsets(top: 13, leading: 13, bottom: 13, trailing: 13)
+        jump.configuration = look
+        jump.accessibilityLabel = "Jump to latest"
+        jump.alpha = 0
+        jump.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
+        jump.isHidden = true
+        jump.translatesAutoresizingMaskIntoConstraints = false
+        jump.addTarget(self, action: #selector(jumpToLatest), for: .primaryActionTriggered)
+        view.addSubview(jump)
+        NSLayoutConstraint.activate([
+            jump.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            jump.bottomAnchor.constraint(equalTo: composer.view.topAnchor, constant: -8),
+            jump.widthAnchor.constraint(equalToConstant: 44),
+            jump.heightAnchor.constraint(equalToConstant: 44),
         ])
 
         // A tap between rows dismisses the keyboard; a row's own taps are
@@ -127,6 +172,16 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
             name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
     }
 
+    /// The composer's content changed height (a line typed or removed):
+    /// its view follows, and the list's inset with it, keeping the bottom
+    /// in view if it was.
+    private func composerGrew(to height: CGFloat) {
+        guard height > 0, abs(composerFit.constant - height) > 0.5 else { return }
+        composerFit.constant = height
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let height = composer.view.frame.height
@@ -136,6 +191,18 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         }
         keepBottom()
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        let after = DebugLaunch.tapJump()
+        if after > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
+                self?.jump.sendActions(for: .primaryActionTriggered)
+            }
+        }
+    }
+    #endif
 
     // MARK: Rows
 
@@ -166,13 +233,22 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         }
         entries = next
         actors = nextActors
+        // Only a live row or two animates in. The whole transcript (a saved
+        // copy replaced by the Mac's, pages, a session that moved on while
+        // it wasn't open) appears in place, at the bottom: animated, it
+        // would slide the list down to it as the screen opens.
+        let before = Set(source.snapshot().itemIdentifiers)
+        let after = Set(rows)
+        let moved = before.subtracting(after).count + after.subtracting(before).count
+        let animate =
+            shown && moved <= 2 && view.window != nil && transitionCoordinator == nil
         var snapshot = NSDiffableDataSourceSnapshot<Int, ChatRow>()
         snapshot.appendSections([0])
         snapshot.appendItems(rows)
         snapshot.reconfigureItems(changed)
-        source.apply(snapshot, animatingDifferences: shown)
+        source.apply(snapshot, animatingDifferences: animate)
         if !all.isEmpty { shown = true }
-        keepBottom()
+        if animate { keepBottom() } else { settle() }
     }
 
     @ViewBuilder
@@ -220,6 +296,26 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         max(-list.adjustedContentInset.top, list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
     }
 
+    /// Lays the list out at its bottom now, before the next frame: the rows
+    /// there size themselves as they're laid out, which moves the bottom,
+    /// so this goes again until it stays put.
+    private func settle() {
+        guard pinned, list.bounds.height > 0 else { return }
+        for _ in 0..<8 {
+            list.layoutIfNeeded()
+            let target = bottom
+            if abs(list.contentOffset.y - target) <= 0.5 { break }
+            list.contentOffset.y = target
+        }
+    }
+
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        // At its bottom from the push's first frame, not scrolled there.
+        view.layoutIfNeeded()
+        settle()
+    }
+
     /// Keeps the list at its bottom while it's pinned there.
     private func keepBottom() {
         #if DEBUG && targetEnvironment(simulator)
@@ -233,9 +329,41 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        showJump()
         // Only the user's scrolling pins or unpins the list.
         guard scrollView.isTracking || scrollView.isDecelerating else { return }
         pinned = bottom - scrollView.contentOffset.y < 8
+    }
+
+    /// Jump to Latest shows while the list is at least a screen (the part
+    /// of it not under the bars and composer) above its bottom.
+    private func showJump() {
+        let screen = list.bounds.height - list.adjustedContentInset.top - list.adjustedContentInset.bottom
+        let show = screen > 0 && bottom - list.contentOffset.y >= screen
+        guard show != jumpShown else { return }
+        jumpShown = show
+        if show { jump.isHidden = false }
+        let duration = UIAccessibility.isReduceMotionEnabled ? 0 : 0.2
+        UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.jump.alpha = show ? 1 : 0
+            self.jump.transform = show ? .identity : CGAffineTransform(scaleX: 0.8, y: 0.8)
+        } completion: { _ in
+            if !self.jumpShown { self.jump.isHidden = true }
+        }
+    }
+
+    /// Back to the bottom, following the transcript again.
+    @objc private func jumpToLatest() {
+        #if DEBUG && targetEnvironment(simulator)
+        DebugLaunch.chatTopUntilJump = false
+        #endif
+        pinned = true
+        list.setContentOffset(CGPoint(x: list.contentOffset.x, y: bottom), animated: true)
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        // Rows that sized themselves on the way down moved the bottom.
+        keepBottom()
     }
 
     /// The composer and the keyboard above the bottom safe area, which the

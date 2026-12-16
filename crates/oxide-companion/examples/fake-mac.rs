@@ -13,8 +13,10 @@
 //! printed and done, and the made-up transcript changes as the chat tab
 //! would (a card answered, a prompt answered by a canned reply, a new
 //! session started two seconds after it's asked for). Type a
-//! command and Return: `p` pairs again, `e` adds an agent message, `w`
-//! toggles the first session between working and waiting, `r` revokes
+//! command and Return: `p` pairs again, `e` adds an agent message, `b`
+//! adds 30 long rows (for the chat's scrolling), `w` toggles the first
+//! session between working and waiting, `s` streams a
+//! reply into it a word at a time (as an agent's text arrives), `r` revokes
 //! every device, `f` forgets them, `l` lists them, `q` quits.
 //!
 //! The Mac's key is kept in `DIR/fake-mac-key.pk8` (default: a folder in
@@ -66,6 +68,8 @@ impl MacKeyStore for FileKey {
 enum Input {
     Wake,
     Line(String),
+    /// A streamed reply's next word (`s`), as an agent's text arrives.
+    Stream(usize),
     /// A new session's agent has opened it.
     Started {
         ticket: u64,
@@ -101,6 +105,13 @@ fn projects() -> Vec<ProjectSummary> {
     })
     .collect()
 }
+
+/// The words `s` streams, one every 150 ms.
+const STREAM: &[&str] = &[
+    "Looking", "at", "the", "login", "test,", "the", "flake", "comes", "from", "a", "shared",
+    "session", "store", "that", "another", "test", "clears.", "Giving", "each", "test", "its",
+    "own", "store", "fixes", "it.",
+];
 
 struct Session {
     summary: SessionSummary,
@@ -395,7 +406,7 @@ fn main() {
         o.data.display()
     );
     println!(
-        "Commands: p pair, e add a message, w toggle working, r revoke all, f forget all, l list, q quit"
+        "Commands: p pair, e add a message, s stream a reply, b add 30 long rows, w toggle working, r revoke all, f forget all, l list, q quit"
     );
     let stdin_tx = tx.clone();
     std::thread::spawn(move || {
@@ -416,6 +427,7 @@ fn main() {
     }
     let mut pending: Option<u64> = None;
     let mut next_id = 100;
+    let mut stream_id = 0;
     for input in rx {
         match input {
             Input::Line(line) => match line.trim() {
@@ -443,6 +455,45 @@ fn main() {
                     s.entries.push(e.clone());
                     c.put_entry(s.summary.id.clone(), e);
                     println!("added entry {next_id}");
+                }
+                // A long transcript of tall rows (for the chat's scrolling).
+                "b" => {
+                    let s = &mut sessions[0];
+                    for k in 0..30 {
+                        next_id += 1;
+                        let body = if k % 2 == 0 {
+                            EntryBody::Agent {
+                                markdown: format!(
+                                    "Row {next_id}: a longer reply, with **bold** text and a block of code.\n\n```rust\nfn main() {{\n    let n = {k};\n    println!(\"{{n}}\");\n}}\n```\n\nAnd a paragraph after it that wraps over a few lines on a phone's screen."
+                                ),
+                            }
+                        } else {
+                            EntryBody::User {
+                                text: format!("Message {next_id}: carry on with the next step."),
+                            }
+                        };
+                        let e = entry(next_id, body);
+                        s.entries.push(e.clone());
+                        c.put_entry(s.summary.id.clone(), e);
+                    }
+                    println!("added 30 rows, to {next_id}");
+                }
+                "s" => {
+                    next_id += 1;
+                    stream_id = next_id;
+                    let s = &mut sessions[0];
+                    s.summary.state = SessionState::Working;
+                    c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+                    let tx = tx.clone();
+                    std::thread::spawn(move || {
+                        for k in 0..STREAM.len() {
+                            std::thread::sleep(std::time::Duration::from_millis(150));
+                            if tx.send(Input::Stream(k)).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                    println!("streaming entry {stream_id}");
                 }
                 "w" => {
                     let s = &mut sessions[0].summary;
@@ -475,6 +526,24 @@ fn main() {
                 "" => {}
                 other => println!("unknown command {other:?}"),
             },
+            Input::Stream(k) => {
+                let s = &mut sessions[0];
+                let e = entry(
+                    stream_id,
+                    EntryBody::Agent {
+                        markdown: STREAM[..=k].join(" "),
+                    },
+                );
+                match s.entries.iter_mut().find(|x| x.id == stream_id) {
+                    Some(x) => *x = e.clone(),
+                    None => s.entries.push(e.clone()),
+                }
+                c.put_entry(s.summary.id.clone(), e);
+                if k + 1 == STREAM.len() {
+                    s.summary.state = SessionState::Idle;
+                    c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+                }
+            }
             Input::Wake => {
                 for e in c.take_events() {
                     match e {
@@ -501,6 +570,11 @@ fn main() {
                                 if open.contains(&s.summary.id) {
                                     c.set_transcript(s.summary.id.clone(), s.entries.clone());
                                 }
+                            }
+                        }
+                        Event::TranscriptWanted { session } => {
+                            if let Some(s) = sessions.iter().find(|s| s.summary.id == session) {
+                                c.set_transcript(session, s.entries.clone());
                             }
                         }
                         Event::Act {

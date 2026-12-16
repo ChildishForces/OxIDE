@@ -47,6 +47,7 @@ pub fn agent() -> AgentContribution {
             resume: &["--continue"],
         }),
         phone_modes: &["default", "plan"],
+        phone_modes_ask_less: &["acceptEdits", "auto"],
     }
 }
 

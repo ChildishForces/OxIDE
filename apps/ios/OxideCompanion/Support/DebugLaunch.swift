@@ -6,6 +6,7 @@
 // - `-pasteInvite TEXT`: puts TEXT in the pairing screen's paste field.
 // - `-pairInvite TEXT`: the same, then taps Pair.
 // - `-openFirstSession YES`: opens the first session once the list arrives.
+// - `-openFirstSessionAfter SECS`: the same, that many seconds later.
 // - `-answerFirstCard YES`: answers the open session's first permission card
 //   with its first option (signed as a tap's would be, Face ID included).
 // - `-composerText TEXT`: puts TEXT in the composer when a session opens.
@@ -15,8 +16,12 @@
 //   which the simulator reads from the Mac) to the composer, as a pick
 //   from the library would.
 // - `-composerSend YES`: taps Send 4 s after the composer appears.
+// - `-tapJump SECS`: taps Jump to Latest that long after the chat appears
+//   (with `-chatTop`).
 // - `-composerFocus YES`: focuses the composer 3 s after it appears, once
 //   the transcript has arrived (the keyboard comes up).
+// - `-composerType TEXT`: types TEXT into the composer a character at a
+//   time (`\n` a new line), 3 s after it appears, as fingers would.
 // - `-newSession YES`: opens the New Session sheet once the projects arrive.
 // - `-startSession PROMPT`: the same, then starts a session in the first
 //   project with its first agent, sending PROMPT (`-` for none), as a tap
@@ -76,14 +81,31 @@ enum DebugLaunch {
         UserDefaults.standard.bool(forKey: "composerSend")
     }
 
-    /// `-chatTop YES`: the transcript opens at its top.
-    static func chatTop() -> Bool {
-        UserDefaults.standard.bool(forKey: "chatTop")
+    /// `-chatTop YES`: the transcript opens at its top, until Jump to
+    /// Latest is tapped.
+    static var chatTopUntilJump = UserDefaults.standard.bool(forKey: "chatTop")
+    static func chatTop() -> Bool { chatTopUntilJump }
+
+    /// `-tapJump SECS`: when to tap Jump to Latest (0: never).
+    static func tapJump() -> Double {
+        UserDefaults.standard.double(forKey: "tapJump")
+    }
+
+    /// `-composerType TEXT`: what to type into the composer.
+    static func composerType() -> String? {
+        UserDefaults.standard.string(forKey: "composerType")?
+            .replacingOccurrences(of: "\\n", with: "\n")
     }
 
     /// `-composerFocus YES`: the composer takes focus when it appears.
     static func composerFocus() -> Bool {
         UserDefaults.standard.bool(forKey: "composerFocus")
+    }
+
+    /// `-openFirstSessionAfter SECS`: waits that long first (to watch the
+    /// push from the list once Face ID is done).
+    static func openFirstDelay() -> Double {
+        UserDefaults.standard.double(forKey: "openFirstSessionAfter")
     }
 
     private static var newSessionShown = false
