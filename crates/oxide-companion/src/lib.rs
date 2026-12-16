@@ -100,6 +100,15 @@ pub enum Event {
     Interest {
         sessions: Vec<SessionRef>,
     },
+    /// A session some phone has open whose whole transcript the companion
+    /// doesn't hold (a phone closed and opened it again, so it was let
+    /// go): give it again with [`Companion::set_transcript`], since
+    /// entries given meanwhile ([`Companion::put_entry`]) were dropped.
+    /// Sent once until it's given; keep each, as more than one may come
+    /// between two looks.
+    TranscriptWanted {
+        session: SessionRef,
+    },
     /// An act that passed the companion's checks. Apply it (checking the
     /// scopes again, and refusing a session in a mode that skips
     /// permissions) and answer with [`Companion::act_done`] (or, for a

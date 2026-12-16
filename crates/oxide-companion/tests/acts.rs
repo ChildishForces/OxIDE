@@ -243,6 +243,56 @@ fn without_watch_a_device_sees_no_sessions() {
     assert_eq!(p.recv().unwrap(), ToPhone::Sessions { sessions: vec![] });
 }
 
+/// A phone that closes a session and opens it again before the workbench
+/// looks (the app coming back to the front reconnects and reopens it)
+/// leaves the companion without its transcript: it asks for it whole
+/// again, rather than drop every entry given meanwhile.
+#[test]
+fn a_transcript_let_go_and_opened_again_is_asked_for_whole() {
+    let mac = Mac::start(quick());
+    let (mut p, s) = watching(&mac, Scopes::DEFAULT);
+    p.send(&ToMac::Close { session: s.clone() }).unwrap();
+    p.send(&ToMac::Open { session: s.clone() }).unwrap();
+    // Asked for when first opened (`watching`), and again now.
+    for what in ["first asked", "asked again"] {
+        mac.expect(what, |e| match e {
+            Event::TranscriptWanted { session } if *session == s => Some(()),
+            _ => None,
+        });
+    }
+    // An entry given before the workbench answers can't be sent: it asks
+    // once, not again for each.
+    let entry = |id: u64, text: &str| Entry {
+        id,
+        body: EntryBody::Agent {
+            markdown: text.into(),
+        },
+    };
+    mac.c.put_entry(s.clone(), entry(2, "Look"));
+    assert!(!mac.sees(Duration::from_millis(200), |e| matches!(
+        e,
+        Event::TranscriptWanted { .. }
+    )));
+    mac.c
+        .set_transcript(s.clone(), vec![permission(1, "r1"), entry(2, "Look")]);
+    let got = p.recv_until(|m| match m {
+        ToPhone::Transcript {
+            entries,
+            last: true,
+            ..
+        } => Some(entries.len()),
+        _ => None,
+    });
+    assert_eq!(got, 2);
+    // And it streams on from there.
+    mac.c.put_entry(s.clone(), entry(2, "Looking at it"));
+    let e = p.recv_until(|m| match m {
+        ToPhone::Entry { entry, .. } => Some(entry.clone()),
+        _ => None,
+    });
+    assert_eq!(e, entry(2, "Looking at it"));
+}
+
 fn project(id: &str, agents: &[&str]) -> ProjectSummary {
     ProjectSummary {
         id: id.into(),
