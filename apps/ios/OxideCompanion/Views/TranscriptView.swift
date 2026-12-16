@@ -23,7 +23,10 @@ struct TranscriptView: View {
         // the keyboard, from its own safe area.
         .ignoresSafeArea()
         #if DEBUG && targetEnvironment(simulator)
-        .onChange(of: entries.last?.id) { DebugLaunch.answerIfAsked(app, ref: ref) }
+        .onChange(of: entries.last?.id) {
+            DebugLaunch.answerIfAsked(app, ref: ref)
+            DebugLaunch.fillIfAsked(app, ref: ref)
+        }
         #endif
         .guardingLinks(links)
         .navigationTitle(app.summary(ref)?.title ?? "Session")

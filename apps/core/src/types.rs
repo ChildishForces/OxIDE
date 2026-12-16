@@ -148,6 +148,7 @@ pub enum EntryBody {
     },
     Tool {
         title: String,
+        tool: ToolKind,
         status: ToolStatus,
         detail: Option<String>,
     },
@@ -166,7 +167,8 @@ pub enum EntryBody {
         request: String,
         title: String,
         fields: Vec<Field>,
-        answered: bool,
+        /// What was answered (or "Skipped"), once it was.
+        answered: Option<String>,
     },
     Plan {
         steps: Vec<PlanStep>,
@@ -178,6 +180,19 @@ pub enum EntryBody {
     Notice {
         text: String,
     },
+}
+
+/// What a tool call does: its icon, and how a folded run counts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ToolKind {
+    Read,
+    Edit,
+    Search,
+    Execute,
+    Fetch,
+    Think,
+    Subagent,
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -206,7 +221,10 @@ pub enum ChoiceKind {
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct Field {
     pub id: String,
+    /// The question.
     pub label: String,
+    /// A word or two naming it, if the agent gave one.
+    pub header: Option<String>,
     pub kind: FieldKind,
 }
 
@@ -214,11 +232,72 @@ pub struct Field {
 pub enum FieldKind {
     Text {
         multiline: bool,
+        /// Only a number answers it.
+        number: bool,
     },
     Choice {
-        options: Vec<String>,
+        options: Vec<ChoiceOption>,
         multiple: bool,
+        /// An answer of the user's own is taken too, sent as a value
+        /// that's none of the options' labels.
+        other: bool,
     },
+}
+
+/// One of a choice's options, answered by its label.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ChoiceOption {
+    pub label: String,
+    pub description: Option<String>,
+    pub recommended: bool,
+}
+
+impl From<pm::FieldKind> for FieldKind {
+    fn from(k: pm::FieldKind) -> Self {
+        match k {
+            pm::FieldKind::Text { multiline, number } => FieldKind::Text { multiline, number },
+            pm::FieldKind::Choice {
+                options,
+                multiple,
+                other,
+            } => FieldKind::Choice {
+                options: options
+                    .into_iter()
+                    .map(|o| ChoiceOption {
+                        label: o.label,
+                        description: o.description,
+                        recommended: o.recommended,
+                    })
+                    .collect(),
+                multiple,
+                other,
+            },
+        }
+    }
+}
+
+impl From<FieldKind> for pm::FieldKind {
+    fn from(k: FieldKind) -> Self {
+        match k {
+            FieldKind::Text { multiline, number } => pm::FieldKind::Text { multiline, number },
+            FieldKind::Choice {
+                options,
+                multiple,
+                other,
+            } => pm::FieldKind::Choice {
+                options: options
+                    .into_iter()
+                    .map(|o| pm::ChoiceOption {
+                        label: o.label,
+                        description: o.description,
+                        recommended: o.recommended,
+                    })
+                    .collect(),
+                multiple,
+                other,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -243,10 +322,21 @@ impl From<pm::Entry> for Entry {
             B::Thought { text } => EntryBody::Thought { text },
             B::Tool {
                 title,
+                tool,
                 status,
                 detail,
             } => EntryBody::Tool {
                 title,
+                tool: match tool {
+                    pm::ToolKind::Read => ToolKind::Read,
+                    pm::ToolKind::Edit => ToolKind::Edit,
+                    pm::ToolKind::Search => ToolKind::Search,
+                    pm::ToolKind::Execute => ToolKind::Execute,
+                    pm::ToolKind::Fetch => ToolKind::Fetch,
+                    pm::ToolKind::Think => ToolKind::Think,
+                    pm::ToolKind::Subagent => ToolKind::Subagent,
+                    pm::ToolKind::Other => ToolKind::Other,
+                },
                 status: match status {
                     pm::ToolStatus::Pending => ToolStatus::Pending,
                     pm::ToolStatus::Running => ToolStatus::Running,
@@ -300,12 +390,8 @@ impl From<pm::Entry> for Entry {
                     .map(|f| Field {
                         id: f.id,
                         label: f.label,
-                        kind: match f.kind {
-                            pm::FieldKind::Text { multiline } => FieldKind::Text { multiline },
-                            pm::FieldKind::Choice { options, multiple } => {
-                                FieldKind::Choice { options, multiple }
-                            }
-                        },
+                        header: f.header,
+                        kind: f.kind.into(),
                     })
                     .collect(),
                 answered,
@@ -341,10 +427,21 @@ impl From<Entry> for pm::Entry {
             EntryBody::Thought { text } => B::Thought { text },
             EntryBody::Tool {
                 title,
+                tool,
                 status,
                 detail,
             } => B::Tool {
                 title,
+                tool: match tool {
+                    ToolKind::Read => pm::ToolKind::Read,
+                    ToolKind::Edit => pm::ToolKind::Edit,
+                    ToolKind::Search => pm::ToolKind::Search,
+                    ToolKind::Execute => pm::ToolKind::Execute,
+                    ToolKind::Fetch => pm::ToolKind::Fetch,
+                    ToolKind::Think => pm::ToolKind::Think,
+                    ToolKind::Subagent => pm::ToolKind::Subagent,
+                    ToolKind::Other => pm::ToolKind::Other,
+                },
                 status: match status {
                     ToolStatus::Pending => pm::ToolStatus::Pending,
                     ToolStatus::Running => pm::ToolStatus::Running,
@@ -398,12 +495,8 @@ impl From<Entry> for pm::Entry {
                     .map(|f| pm::Field {
                         id: f.id,
                         label: f.label,
-                        kind: match f.kind {
-                            FieldKind::Text { multiline } => pm::FieldKind::Text { multiline },
-                            FieldKind::Choice { options, multiple } => {
-                                pm::FieldKind::Choice { options, multiple }
-                            }
-                        },
+                        header: f.header,
+                        kind: f.kind.into(),
                     })
                     .collect(),
                 answered,

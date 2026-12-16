@@ -13,7 +13,7 @@
 use oxide_companion_proto::act::{ActKind, FieldAnswer};
 use oxide_companion_proto::msg::{
     self as remote, ChoiceKind, EntryBody, MAX_PATCH, MAX_TEXT, MAX_TITLE, PermissionChoice,
-    PlanStep, Refusal, Scopes, SessionState, StepStatus, ToolStatus,
+    PlanStep, Refusal, Scopes, SessionState, StepStatus, ToolKind, ToolStatus,
 };
 
 use super::*;
@@ -73,7 +73,7 @@ fn request_id(v: &Value) -> String {
 }
 
 /// `s` cut to at most `max` bytes, at a character boundary.
-fn cut(s: &str, max: usize) -> String {
+pub(super) fn cut(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
@@ -128,6 +128,19 @@ fn patch(path: &str, old: &str, new: &str) -> (String, bool) {
     }
     let truncated = out.len() > MAX_PATCH;
     (cut(&out, MAX_PATCH), truncated)
+}
+
+/// ACP's kinds as the log counts them (`log::work`).
+fn tool_kind(s: &str) -> ToolKind {
+    match s {
+        "read" => ToolKind::Read,
+        "edit" | "delete" | "move" => ToolKind::Edit,
+        "search" => ToolKind::Search,
+        "execute" => ToolKind::Execute,
+        "fetch" => ToolKind::Fetch,
+        "think" => ToolKind::Think,
+        _ => ToolKind::Other,
+    }
 }
 
 fn tool_status(s: &str) -> ToolStatus {
@@ -215,6 +228,11 @@ impl Chat {
                         0,
                         EntryBody::Tool {
                             title: cut(&call.title, MAX_TITLE),
+                            tool: if self.log.subagents.contains(&call.id) {
+                                ToolKind::Subagent
+                            } else {
+                                tool_kind(&call.kind)
+                            },
                             status: tool_status(&call.status),
                             detail: detail.map(|d| cut(&d, MAX_TEXT)),
                         },
@@ -275,7 +293,7 @@ impl Chat {
                             request: request_id(req),
                             title: cut(title, MAX_TITLE),
                             fields,
-                            answered: answered.is_some(),
+                            answered: answered.as_deref().map(|a| cut(a, MAX_TITLE)),
                         },
                     );
                 }
@@ -997,6 +1015,55 @@ mod tests {
         assert_eq!(options[1].kind, ChoiceKind::AllowAlways);
         assert_eq!(perm.id & ((1 << SHIFT) - 1), 0);
         assert!(agents.remote_transcript("other").is_none());
+    }
+
+    /// A tool call says what it does, so the phone folds and counts steps
+    /// as the chat tab does; a subagent's launch is one, whatever its kind.
+    #[test]
+    fn tool_calls_carry_their_kind() {
+        let (_t, mut agents) = agents_with_chat(&["default"]);
+        let log = &mut agents.chats[0].log;
+        for (id, kind) in [
+            ("a", "execute"),
+            ("b", "delete"),
+            ("c", "switch_mode"),
+            ("d", "think"),
+        ] {
+            log.push(Entry::Tool {
+                call: ToolCall {
+                    id: id.into(),
+                    title: id.into(),
+                    kind: kind.into(),
+                    status: "completed".into(),
+                    content: Vec::new(),
+                    locations: Vec::new(),
+                    raw_input: None,
+                    output: None,
+                    exit_code: None,
+                },
+                at: 0,
+                done: None,
+            });
+        }
+        log.mark_subagent("d");
+        let kinds: Vec<ToolKind> = agents
+            .remote_transcript("s1")
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e.body {
+                EntryBody::Tool { tool, .. } => Some(tool),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ToolKind::Execute,
+                ToolKind::Edit,
+                ToolKind::Other,
+                ToolKind::Subagent
+            ]
+        );
     }
 
     fn agent(
