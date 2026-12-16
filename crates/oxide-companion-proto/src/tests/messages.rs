@@ -151,12 +151,22 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
     ];
     let to_phone = vec![
         ToPhone::Welcome {
-            protocol: 1,
+            protocol: crate::PROTOCOL,
             mac: "The Mac".into(),
             scopes: Scopes::default(),
         },
         ToPhone::Paired {
             scopes: Scopes::DEFAULT,
+        },
+        ToPhone::Projects {
+            projects: vec![ProjectSummary {
+                id: "p1".into(),
+                name: "oxide".into(),
+                agents: vec![AgentChoice {
+                    id: "agent".into(),
+                    name: "An Agent".into(),
+                }],
+            }],
         },
         ToPhone::Sessions {
             sessions: vec![summary.clone()],
@@ -175,7 +185,14 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             nonce: [5; 16],
             valid_ms: 60_000,
         },
-        ToPhone::ActDone { id: 1 },
+        ToPhone::ActDone {
+            id: 1,
+            session: None,
+        },
+        ToPhone::ActDone {
+            id: 4,
+            session: Some(session()),
+        },
         ToPhone::ActRefused {
             id: 2,
             reason: Refusal::Scope {

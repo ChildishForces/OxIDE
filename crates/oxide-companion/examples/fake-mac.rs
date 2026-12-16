@@ -11,7 +11,8 @@
 //! asks to pair, the code to compare, then approves (at once with
 //! `--auto-approve`, else when you type `y`). Each act a phone sends is
 //! printed and done, and the made-up transcript changes as the chat tab
-//! would (a card answered, a prompt answered by a canned reply). Type a
+//! would (a card answered, a prompt answered by a canned reply, a new
+//! session started two seconds after it's asked for). Type a
 //! command and Return: `p` pairs again, `e` adds an agent message, `w`
 //! toggles the first session between working and waiting, `r` revokes
 //! every device, `f` forgets them, `l` lists them, `q` quits.
@@ -28,8 +29,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxide_companion::proto::act::ActKind;
 use oxide_companion::proto::msg::{
-    ChoiceKind, Entry, EntryBody, Field, FieldKind, PermissionChoice, PlanStep, Scopes, SessionRef,
-    SessionState, SessionSummary, StepStatus, ToolStatus,
+    AgentChoice, ChoiceKind, Entry, EntryBody, Field, FieldKind, PermissionChoice, PlanStep,
+    ProjectSummary, Refusal, Scopes, SessionRef, SessionState, SessionSummary, StepStatus,
+    ToolStatus,
 };
 use oxide_companion::{Companion, Config, Event, Limits, MacKeyStore, ProjectScope};
 
@@ -64,6 +66,40 @@ impl MacKeyStore for FileKey {
 enum Input {
     Wake,
     Line(String),
+    /// A new session's agent has opened it.
+    Started {
+        ticket: u64,
+        project: String,
+        agent: String,
+    },
+}
+
+/// The open projects and their agents; `p3` has no sessions yet.
+fn projects() -> Vec<ProjectSummary> {
+    let agents = || {
+        vec![
+            AgentChoice {
+                id: "agent".into(),
+                name: "Agent".into(),
+            },
+            AgentChoice {
+                id: "other".into(),
+                name: "Other Agent".into(),
+            },
+        ]
+    };
+    [
+        ("p1", "axum-service"),
+        ("p2", "oxide-parser"),
+        ("p3", "docs-site"),
+    ]
+    .into_iter()
+    .map(|(id, name)| ProjectSummary {
+        id: id.into(),
+        name: name.into(),
+        agents: agents(),
+    })
+    .collect()
 }
 
 struct Session {
@@ -372,6 +408,8 @@ fn main() {
     });
 
     let mut sessions = sessions();
+    let projects = projects();
+    c.set_projects(projects.clone());
     c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
     if c.devices().is_empty() {
         show_invite(&c);
@@ -465,6 +503,26 @@ fn main() {
                                 }
                             }
                         }
+                        Event::Act {
+                            ticket,
+                            act:
+                                oxide_companion::proto::act::Act {
+                                    kind: ActKind::NewSession { project, agent },
+                                    ..
+                                },
+                            ..
+                        } => {
+                            println!("new session in {project} with {agent}");
+                            let tx = tx.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_secs(2));
+                                let _ = tx.send(Input::Started {
+                                    ticket,
+                                    project,
+                                    agent,
+                                });
+                            });
+                        }
                         Event::Act { ticket, act, .. } => {
                             println!("act {}: {:?} on {:?}", act.id, act.kind, act.session);
                             if let Some(sid) = &act.session
@@ -478,6 +536,44 @@ fn main() {
                         other => println!("{other:?}"),
                     }
                 }
+            }
+            Input::Started {
+                ticket,
+                project,
+                agent,
+            } => {
+                let found = projects.iter().find(|p| p.id == project).and_then(|p| {
+                    p.agents
+                        .iter()
+                        .find(|a| a.id == agent)
+                        .map(|a| (p.name.clone(), a.name.clone()))
+                });
+                let Some((project_name, agent)) = found else {
+                    c.session_started(
+                        ticket,
+                        Err(Refusal::Failed {
+                            message: "OxIDE doesn't have that agent.".into(),
+                        }),
+                    );
+                    continue;
+                };
+                next_id += 1;
+                let id = sref(&project, &format!("n{next_id}"));
+                sessions.push(Session {
+                    summary: SessionSummary {
+                        id: id.clone(),
+                        project_name,
+                        agent,
+                        title: "New Session".into(),
+                        state: SessionState::Idle,
+                        waiting: 0,
+                        updated: now(),
+                    },
+                    entries: Vec::new(),
+                });
+                c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+                c.session_started(ticket, Ok(id.clone()));
+                println!("started {}", id.session);
             }
         }
     }

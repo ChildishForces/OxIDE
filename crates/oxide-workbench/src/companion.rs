@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 
 use oxide_companion::proto::act::{Act, ActKind};
 use oxide_companion::proto::msg::{
-    Entry, MAX_NAME, MAX_TITLE, Refusal, Scopes, SessionRef, SessionSummary,
+    AgentChoice, Entry, MAX_NAME, MAX_TITLE, ProjectSummary, Refusal, Scopes, SessionRef,
+    SessionSummary,
 };
 use oxide_companion::proto::pairing::format_code;
 use oxide_companion::{
@@ -143,6 +144,9 @@ struct Win {
     key: u64,
     /// Its project's id, for new sessions.
     project: String,
+    /// Its project as phones see it, with the agents a new session there
+    /// may use (`None` until the window first runs).
+    summary: Option<ProjectSummary>,
     sessions: Vec<SessionSummary>,
 }
 
@@ -168,6 +172,7 @@ struct Bridge {
     windows: Vec<Win>,
     /// What the companion was last given.
     published: Vec<SessionSummary>,
+    published_projects: Vec<ProjectSummary>,
     interest: Vec<SessionRef>,
     acts: Vec<ActIn>,
     notices: Vec<String>,
@@ -244,13 +249,23 @@ pub fn register(root: &Path, wake: Wake) -> Registration {
     bridge().windows.push(Win {
         key,
         project: project_id(root),
+        summary: None,
         sessions: Vec::new(),
     });
     Registration(key)
 }
 
-/// Every window's sessions to the companion, if they changed.
+/// Every window's sessions and projects to the companion, if they
+/// changed.
 fn republish(b: &mut Bridge) {
+    let projects: Vec<ProjectSummary> =
+        b.windows.iter().filter_map(|w| w.summary.clone()).collect();
+    if projects != b.published_projects {
+        if let Some(c) = &b.companion {
+            c.set_projects(projects.clone());
+        }
+        b.published_projects = projects;
+    }
     let all: Vec<SessionSummary> = b
         .windows
         .iter()
@@ -402,6 +417,7 @@ pub fn ensure(want: Option<Want>, mac_name: Option<String>) {
                 match started {
                     Some(Ok(c)) => {
                         let c = Arc::new(c);
+                        c.set_projects(b.published_projects.clone());
                         c.set_sessions(b.published.clone());
                         b.devices = c.devices();
                         b.companion = Some(c);
@@ -518,11 +534,68 @@ pub struct Link {
     /// them.
     pairing: Option<PairDialog>,
     devices: Option<DevicesDialog>,
+    /// What was last given of this window's project.
+    project: Option<ProjectSummary>,
+    /// Sessions phones started, until their agent opens them: the act's
+    /// ticket, the chat, and when it was asked.
+    starting: Vec<(u64, WidgetId, Instant)>,
+}
+
+impl Drop for Link {
+    /// Sessions still starting are answered: the window that would have
+    /// told the phone is closing.
+    fn drop(&mut self) {
+        if self.starting.is_empty() {
+            return;
+        }
+        if let Some(c) = companion() {
+            for (ticket, ..) in self.starting.drain(..) {
+                c.session_started(
+                    ticket,
+                    Err(Refusal::Failed {
+                        message: "The project was closed on the Mac.".into(),
+                    }),
+                );
+            }
+        }
+    }
+}
+
+/// How an act went for the window: answered now, or a session starting
+/// (answered once its agent has opened it).
+enum Applied {
+    Now(Result<(), Refusal>),
+    Starting(WidgetId),
 }
 
 /// A transcript is sent again at most this often while it changes (a
 /// reply streaming in changes it every frame).
 const TRANSCRIPT_EVERY: Duration = Duration::from_millis(200);
+
+/// How long a session a phone started may take to open (an agent fetched
+/// by its package manager the first time takes a while) before the phone
+/// is told it didn't.
+const START_WAIT: Duration = Duration::from_secs(120);
+
+/// A window's project as phones see it: its id, its folder's name, and
+/// the agents a phone may start a session with there.
+fn project_summary(root: &Path, agents: Vec<(String, String)>) -> ProjectSummary {
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| root.display().to_string());
+    ProjectSummary {
+        id: project_id(root),
+        name: name_for_phones(&name),
+        agents: agents
+            .into_iter()
+            .map(|(id, name)| AgentChoice {
+                id,
+                name: name_for_phones(&name),
+            })
+            .collect(),
+    }
+}
 
 fn summary(s: &crate::agents::RemoteSession) -> SessionSummary {
     let project_name = s
@@ -587,6 +660,9 @@ impl Workbench {
                 self.companion.sent.clear();
                 self.companion.transcripts.clear();
             }
+            // Their phone was told the connection closed.
+            self.companion.starting.clear();
+            self.companion.project = None;
             return;
         }
         let Some(key) = self.companion.reg.as_ref().map(|r| r.0) else {
@@ -594,13 +670,16 @@ impl Workbench {
         };
         let remote = self.agents.remote_sessions();
         let sessions: Vec<SessionSummary> = remote.iter().map(summary).collect();
+        let project = project_summary(&self.root_dir, self.agents.phone_agents());
         let (acts, interest, notices, companion) = {
             let mut b = bridge();
             pump(&mut b);
-            if sessions != self.companion.sent
+            let project_changed = self.companion.project.as_ref() != Some(&project);
+            if (sessions != self.companion.sent || project_changed)
                 && let Some(w) = b.windows.iter_mut().find(|w| w.key == key)
             {
                 w.sessions = sessions.clone();
+                w.summary = Some(project.clone());
                 republish(&mut b);
             }
             let own = project_id(&self.root_dir);
@@ -628,39 +707,95 @@ impl Workbench {
             )
         };
         self.companion.sent = sessions;
+        self.companion.project = Some(project);
         for n in notices {
             self.notice = Some(n);
         }
         let Some(companion) = companion else {
             return;
         };
+        let now = Instant::now();
         for a in acts {
-            let result = self.apply_remote_act(tree, &a);
-            companion.act_done(a.ticket, result);
+            match self.apply_remote_act(tree, &a) {
+                Applied::Now(result) => companion.act_done(a.ticket, result),
+                Applied::Starting(chat) => self.companion.starting.push((a.ticket, chat, now)),
+            }
         }
+        self.follow_starts(&companion);
         self.send_transcripts(&companion, &remote, &interest);
     }
 
-    fn apply_remote_act(&mut self, tree: &mut WidgetTree, a: &ActIn) -> Result<(), Refusal> {
+    fn apply_remote_act(&mut self, tree: &mut WidgetTree, a: &ActIn) -> Applied {
         match (&a.act.session, &a.act.kind) {
             (None, ActKind::NewSession { agent, .. }) => {
-                if !a.scopes.prompt {
-                    return Err(Refusal::Scope {
-                        needed: oxide_companion::proto::act::Scope::Prompt,
-                    });
+                match self
+                    .agents
+                    .remote_new_session(tree, agent, &a.scopes, &a.device)
+                {
+                    Ok((chat, effects)) => {
+                        for e in effects {
+                            self.agent_effect(tree, e);
+                        }
+                        Applied::Starting(chat)
+                    }
+                    Err(r) => Applied::Now(Err(r)),
                 }
-                let i = self.agents.index_of(agent).ok_or(Refusal::Failed {
-                    message: "OxIDE doesn't have that agent.".into(),
-                })?;
-                for e in self.agents.new_session(tree, Some(i)) {
-                    self.agent_effect(tree, e);
-                }
-                Ok(())
             }
-            (Some(s), kind) => self
-                .agents
-                .remote_act(&s.session, kind, &a.scopes, &a.device),
-            (None, _) => Err(Refusal::UnknownSession {}),
+            (Some(s), kind) => Applied::Now(
+                self.agents
+                    .remote_act(&s.session, kind, &a.scopes, &a.device),
+            ),
+            (None, _) => Applied::Now(Err(Refusal::UnknownSession {})),
+        }
+    }
+
+    /// Sessions phones started: answered with the session once its agent
+    /// has opened it and it's in the list published (so the phone has its
+    /// summary first), or with why not; given up after [`START_WAIT`].
+    fn follow_starts(&mut self, companion: &Companion) {
+        if self.companion.starting.is_empty() {
+            return;
+        }
+        let own = project_id(&self.root_dir);
+        let now = Instant::now();
+        let mut due: Option<Instant> = None;
+        let mut keep = Vec::new();
+        for (ticket, chat, asked) in std::mem::take(&mut self.companion.starting) {
+            let session = |id: String| SessionRef {
+                project: own.clone(),
+                session: id,
+            };
+            match self.agents.remote_start(chat) {
+                crate::agents::RemoteStart::Open(id)
+                    if self
+                        .companion
+                        .sent
+                        .iter()
+                        .any(|s| s.id == session(id.clone())) =>
+                {
+                    companion.session_started(ticket, Ok(session(id)));
+                }
+                crate::agents::RemoteStart::Failed(message) => {
+                    companion.session_started(ticket, Err(Refusal::Failed { message }));
+                }
+                _ if now.duration_since(asked) >= START_WAIT => {
+                    companion.session_started(
+                        ticket,
+                        Err(Refusal::Failed {
+                            message: "The agent didn't open the session in time.".into(),
+                        }),
+                    );
+                }
+                _ => {
+                    let at = asked + START_WAIT;
+                    due = Some(due.map_or(at, |d| d.min(at)));
+                    keep.push((ticket, chat, asked));
+                }
+            }
+        }
+        self.companion.starting = keep;
+        if let Some(due) = due {
+            self.wake_later(due);
         }
     }
 
@@ -711,20 +846,30 @@ impl Workbench {
             }
             link.transcripts.insert(r, (s.version, entries, now));
         }
-        // Held back: a wake when it's due (one at a time).
-        if let Some(due) = later
-            && link.wake_due.is_none_or(|d| d <= now)
-            && let Some(w) = self.waker.clone()
-        {
-            link.wake_due = Some(due);
-            let wait = due.saturating_duration_since(now);
-            let _ = std::thread::Builder::new()
-                .name("companion-later".into())
-                .spawn(move || {
-                    std::thread::sleep(wait);
-                    w.wake();
-                });
+        // Held back: a wake when it's due.
+        if let Some(due) = later {
+            self.wake_later(due);
         }
+    }
+
+    /// A wake at `due`, unless one is already coming before it.
+    fn wake_later(&mut self, due: Instant) {
+        let now = Instant::now();
+        let link = &mut self.companion;
+        if link.wake_due.is_some_and(|d| d > now && d <= due) {
+            return;
+        }
+        let Some(w) = self.waker.clone() else {
+            return;
+        };
+        link.wake_due = Some(due);
+        let wait = due.saturating_duration_since(now);
+        let _ = std::thread::Builder::new()
+            .name("companion-later".into())
+            .spawn(move || {
+                std::thread::sleep(wait);
+                w.wake();
+            });
     }
 
     /// The status bar's phone indicator: shown while a phone is connected.

@@ -112,6 +112,7 @@ enum Revocation {
 private final class AcknowledgingListener: ConnectionListener, @unchecked Sendable {
     let mac: String
     init(mac: String) { self.mac = mac }
+    func projects(projects: [ProjectSummary]) {}
     func sessions(sessions: [SessionSummary]) {}
     func sessionChanged(summary: SessionSummary) {}
     func transcript(session: SessionRef, entries: [Entry], first: Bool, last: Bool) {}

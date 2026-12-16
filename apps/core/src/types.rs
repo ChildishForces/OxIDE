@@ -65,6 +65,39 @@ pub enum SessionState {
     Failed,
 }
 
+/// An open project on the Mac, and the agents a new session there may
+/// use (none: none can start).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct ProjectSummary {
+    pub id: String,
+    pub name: String,
+    pub agents: Vec<AgentChoice>,
+}
+
+/// An agent, by the id a new session names it with.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct AgentChoice {
+    pub id: String,
+    pub name: String,
+}
+
+impl From<pm::ProjectSummary> for ProjectSummary {
+    fn from(p: pm::ProjectSummary) -> Self {
+        Self {
+            id: p.id,
+            name: p.name,
+            agents: p
+                .agents
+                .into_iter()
+                .map(|a| AgentChoice {
+                    id: a.id,
+                    name: a.name,
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct SessionSummary {
     pub id: SessionRef,
@@ -507,7 +540,11 @@ impl From<pm::Refusal> for Refusal {
 /// How an act ended.
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum ActOutcome {
-    Done,
+    /// Done; for a new session, the session it started (its summary has
+    /// arrived first).
+    Done {
+        session: Option<SessionRef>,
+    },
     Refused {
         reason: Refusal,
     },
