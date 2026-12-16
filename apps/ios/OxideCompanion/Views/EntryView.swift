@@ -109,19 +109,14 @@ struct FoldLine<Label: View, Content: View>: View {
     let status: String?
     let opens: Bool
     var running = false
-    /// Whether it's open, where that's kept outside the line (a run of
-    /// steps, which changes while it's open); nil keeps it here.
-    var opened: Binding<Bool>? = nil
+    @Binding var open: Bool
     @ViewBuilder let label: () -> Label
     @ViewBuilder let content: () -> Content
-    @State private var openHere = false
 
     var body: some View {
-        let isOpen = opened ?? $openHere
-        let open = isOpen.wrappedValue
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
-                if opens { withAnimation(.snappy(duration: 0.2)) { isOpen.wrappedValue.toggle() } }
+                if opens { open.toggle() }
             } label: {
                 HStack(spacing: 8) {
                     OxideIcon(open ? "chevronDown" : "chevronRight", size: 14)
@@ -141,25 +136,111 @@ struct FoldLine<Label: View, Content: View>: View {
             .buttonStyle(.plain)
             .disabled(!opens)
             .accessibilityValue(opens ? (open ? "Expanded" : "Collapsed") : "")
-            if open {
+            Disclosed(open: open) {
                 HStack(alignment: .top, spacing: 11) {
                     Rectangle().fill(Oxide.fill).frame(width: 1)
                     content()
                 }
                 .padding(.leading, 10)
-                .transition(.opacity)
+                .padding(.top, 6)
             }
         }
     }
 }
 
+/// What a line opens to: uncovered from its top down as it opens, and
+/// covered again as it closes. The content is laid out once, at its full
+/// height, and never moves or fades: only how much of it shows changes, and
+/// what's below follows its edge.
+struct Disclosed<Content: View>: View {
+    let open: Bool
+    @ViewBuilder let content: () -> Content
+    /// How much of it shows, 0 to 1.
+    @State private var shown: CGFloat
+    /// It's there: from when it starts to open until it has closed.
+    @State private var present: Bool
+    /// Which opening or closing this is.
+    @State private var turn = 0
+    @Environment(\.folding) private var folding
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    init(open: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.open = open
+        self.content = content
+        _shown = State(initialValue: open ? 1 : 0)
+        _present = State(initialValue: open)
+    }
+
+    var body: some View {
+        // Always there, to see `open` change.
+        Reveal(shown: shown) {
+            if present { content() }
+        }
+        .clipped()
+        .allowsHitTesting(open)
+        .accessibilityHidden(!open)
+        .onChange(of: open) { _, open in
+            folding?.changed?(true)
+            if open { present = true }
+            turn += 1
+            let this = turn
+            // A curve that ends, not a spring that settles after it's said
+            // to be done.
+            withAnimation(still ? nil : .easeInOut(duration: 0.25), completionCriteria: .removed) {
+                shown = open ? 1 : 0
+            } completion: {
+                // Not if it was tapped again on the way.
+                if !open, turn == this { present = false }
+                folding?.changed?(false)
+            }
+        }
+    }
+}
+
+/// Its content at its full size, from the top, in `shown` of its height.
+private struct Reveal: Layout {
+    var shown: CGFloat
+
+    var animatableData: CGFloat {
+        get { shown }
+        set { shown = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let full = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        // Whole points on the way, so the row's own rounding doesn't shake it.
+        let height = shown == 1 ? full.height : max(0, (full.height * shown).rounded())
+        return CGSize(width: full.width, height: height)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+        subviews.first?.place(
+            at: bounds.origin, proposal: ProposedViewSize(width: proposal.width, height: nil))
+    }
+}
+
+/// Told when a line starts to open or close (true) and when it has (false),
+/// so the list can hold its place meanwhile.
+@MainActor
+final class Folding {
+    var changed: ((Bool) -> Void)?
+}
+
+extension EnvironmentValues {
+    @Entry var folding: Folding? = nil
+}
+
 /// A thought: its first line, muted, folded; opened, all of it.
 struct ThoughtLine: View {
     let text: String
+    @State private var open = false
 
     var body: some View {
         let first = text.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init)
-        FoldLine(icon: nil, status: nil, opens: !text.isEmpty) {
+        FoldLine(icon: nil, status: nil, opens: !text.isEmpty, open: $open) {
             Text(first ?? "Thinking").foregroundStyle(Oxide.textMuted)
         } content: {
             MarkdownText(markdown: text, colour: Oxide.textMuted)
@@ -174,17 +255,21 @@ struct ToolLine: View {
     let tool: ToolKind
     let status: ToolStatus
     let detail: String?
+    @State private var open = false
 
     var body: some View {
         let opens = !(detail ?? "").isEmpty
         FoldLine(
             icon: Self.icon(tool), status: Self.status(status), opens: opens,
-            running: status == .running
+            running: status == .running, open: $open
         ) {
             Text(title).foregroundStyle(Oxide.textLabel)
         } content: {
             CodeText(text: detail ?? "")
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .task { await DebugLaunch.tapTool(title) { open.toggle() } }
+        #endif
     }
 
     /// The call's kind's icon, as the desktop's (`kind_icon`).
@@ -244,7 +329,7 @@ struct StepsView: View {
             if let actor = run.actor { ActorLabel(name: actor) }
             FoldLine(
                 icon: nil, status: nil, opens: true, running: working,
-                opened: Binding {
+                open: Binding {
                     open.ids.contains(id)
                 } set: {
                     if $0 { open.ids.insert(id) } else { open.ids.remove(id) }

@@ -28,6 +28,8 @@
 //   to its bottom.
 // - `-openRuns SECS`: opens every run of steps that long after the chat
 //   appears, as taps would.
+// - `-tapTool TITLE`, `-tapToolAt SECS,SECS…`: opens or closes the tool
+//   call titled TITLE that long after its row appears, at each time.
 // - `-composerMedia PATHS`: attaches these files (comma-separated paths,
 //   which the simulator reads from the Mac) to the composer, as a pick
 //   from the library would.
@@ -196,6 +198,19 @@ enum DebugLaunch {
     /// `-openRuns SECS`: when to open the runs of steps (0: never).
     static func openRuns() -> Double {
         UserDefaults.standard.double(forKey: "openRuns")
+    }
+
+    /// `-tapTool TITLE`, `-tapToolAt SECS,SECS…`.
+    static func tapTool(_ title: String, tap: () -> Void) async {
+        let defaults = UserDefaults.standard
+        guard defaults.string(forKey: "tapTool") == title else { return }
+        var now = 0.0
+        for at in (defaults.string(forKey: "tapToolAt") ?? "").split(separator: ",").compactMap({ Double($0) }) {
+            try? await Task.sleep(for: .seconds(at - now))
+            guard !Task.isCancelled else { return }
+            now = at
+            tap()
+        }
     }
 
     /// `-tapJump SECS`: when to tap Jump to Latest (0: never).

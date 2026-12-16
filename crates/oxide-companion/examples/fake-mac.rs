@@ -17,7 +17,8 @@
 //! command and Return: `p` pairs again, `e` adds an agent message, `b`
 //! adds 30 long rows (for the chat's scrolling), `w` toggles the first
 //! session between working and waiting, `t` runs another command in it
-//! (its steps fold into one line), `o` opens a file for the user to see in
+//! (its steps fold into one line), `d` adds a command that printed a lot to it,
+//! and a reply after it (for opening and closing it), `o` opens a file for the user to see in
 //! it, `s` streams a
 //! reply into it a word at a time (as an agent's text arrives), `r` revokes
 //! every device, `f` forgets them, `l` lists them, `q` quits.
@@ -687,7 +688,7 @@ fn main() {
         o.data.display()
     );
     println!(
-        "Commands: p pair, o open a file, e add a message, s stream a reply, b add 30 long rows, w toggle working, x close or open the windows, r revoke all, f forget all, l list, q quit"
+        "Commands: p pair, o open a file, e add a message, s stream a reply, b add 30 long rows, d add a long command, w toggle working, x close or open the windows, r revoke all, f forget all, l list, q quit"
     );
     let stdin_tx = tx.clone();
     std::thread::spawn(move || {
@@ -791,6 +792,30 @@ fn main() {
                         c.put_entry(s.summary.id.clone(), e);
                     }
                     println!("added 30 rows, to {next_id}");
+                }
+                // A line that opens to more than a screen, with a reply after.
+                "d" => {
+                    let s = &mut sessions[0];
+                    let printed: Vec<String> = (1..=60)
+                        .map(|k| format!("crates/example/src/file_{k}.rs"))
+                        .collect();
+                    for body in [
+                        tool(
+                            "git ls-files crates/example",
+                            ToolKind::Execute,
+                            ToolStatus::Done,
+                            &printed.join("\n"),
+                        ),
+                        EntryBody::Agent {
+                            markdown: "That's every file in the example.".into(),
+                        },
+                    ] {
+                        next_id += 1;
+                        let e = entry(next_id, body);
+                        s.entries.push(e.clone());
+                        c.put_entry(s.summary.id.clone(), e);
+                    }
+                    println!("added a long command, to {next_id}");
                 }
                 "s" => {
                     next_id += 1;

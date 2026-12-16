@@ -57,8 +57,11 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     /// The runs of steps shown as one line, by their first entry's id.
     private var runs: [UInt64: StepsRun] = [:]
     private let openRuns = OpenRuns()
+    private let folds = Folding()
+    /// How many lines are opening or closing now.
+    private var foldsMoving = 0
     /// The list is at its bottom, and stays there as it grows. Only the
-    /// user's scrolling changes it.
+    /// user changes it: by scrolling, or by opening a line (`folding`).
     private var pinned = true
     /// How far the keyboard lifts the composer above the bottom safe area.
     private var lift: CGFloat = 0
@@ -96,6 +99,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
             self?.keepBottom()
             self?.showJump()
         }
+        folds.changed = { [weak self] on in self?.folding(on) }
         view.addSubview(list)
 
         let cell = UICollectionView.CellRegistration<UICollectionViewCell, ChatRow> {
@@ -208,7 +212,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         if opening > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + opening) { [weak self] in
                 guard let self else { return }
-                withAnimation(.snappy(duration: 0.2)) { self.openRuns.ids.formUnion(self.runs.keys) }
+                self.openRuns.ids.formUnion(self.runs.keys)
             }
         }
         let after = DebugLaunch.tapJump()
@@ -339,6 +343,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         .onTapGesture { [weak self] in self?.dismissKeyboard() }
         .environment(app)
         .environment(\.openURL, openURL)
+        .environment(\.folding, folds)
     }
 
     private static func layout() -> UICollectionViewCompositionalLayout {
@@ -387,6 +392,21 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         #endif
         guard pinned, list.bounds.height > 0, abs(list.contentOffset.y - bottom) > 0.5 else { return }
         list.contentOffset.y = bottom
+    }
+
+    /// A line the user opens or closes stays where it is: the list doesn't
+    /// follow its bottom meanwhile, nor after if what opened pushed the
+    /// bottom away.
+    private func folding(_ on: Bool) {
+        foldsMoving = max(0, foldsMoving + (on ? 1 : -1))
+        if foldsMoving > 0 {
+            list.folding = true
+            pinned = false
+            return
+        }
+        list.layoutIfNeeded()
+        list.folding = false
+        pinned = bottom - list.contentOffset.y < 8
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -491,6 +511,19 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
 /// can keep its bottom as rows arrive and size themselves.
 final class ChatCollectionView: UICollectionView {
     var contentSizeChanged: (() -> Void)?
+    /// A row is opening or closing a line, and gives its new height every
+    /// frame: it's laid out at that height at once. UIKit would animate to
+    /// each on a curve of its own, which the row's content, centered in the
+    /// cell, would show by jumping.
+    var folding = false
+
+    override func layoutSubviews() {
+        if folding {
+            UIView.performWithoutAnimation { super.layoutSubviews() }
+        } else {
+            super.layoutSubviews()
+        }
+    }
 
     override var contentSize: CGSize {
         didSet { if contentSize != oldValue { contentSizeChanged?() } }
