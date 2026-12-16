@@ -33,7 +33,8 @@ struct OxideCompanionApp: App {
                 .onChange(of: phase) { _, now in
                     switch now {
                     case .active:
-                        // Unlocked once this launch: just reconnect.
+                        // Unlocked once this launch: just connect, if
+                        // the connection wasn't kept.
                         if lock.state == .unlocked {
                             app.activate()
                         } else if app.ready {
