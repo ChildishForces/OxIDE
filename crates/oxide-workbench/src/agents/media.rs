@@ -30,6 +30,8 @@ pub(super) const THUMB_W: f32 = 240.0;
 const MIN_W: f32 = 32.0;
 /// Decoded at most this big (device px: twice the most logical size).
 const MAX_PX: u32 = 480;
+/// For a phone, at most this big: it shows it over its whole screen too.
+const PHONE_PX: u32 = 1280;
 /// Between thumbnails.
 const GAP: f32 = 6.0;
 /// A file shown by its name (a video with no frame, a picture that
@@ -228,6 +230,8 @@ enum Thumb {
 enum Job {
     Decode(PathBuf, Kind),
     Write(PathBuf, Vec<u8>),
+    /// A file's picture as a phone is sent it, to what sends it.
+    Phone(PathBuf, Box<dyn FnOnce(Option<Vec<u8>>) + Send>),
 }
 
 /// What the worker decoded: the file, and its frame and the picture's own
@@ -272,8 +276,9 @@ impl Thumbs {
                                     let _ = std::fs::write(&path, data);
                                 }
                             }
+                            Job::Phone(path, reply) => reply(phone_picture(&path)),
                             Job::Decode(path, kind) => {
-                                let frame = decode(&path, kind);
+                                let frame = decode(&path, kind, MAX_PX);
                                 done.lock().unwrap().push((path, frame));
                                 if let Some(w) = wake.lock().unwrap().clone() {
                                     w();
@@ -300,15 +305,60 @@ impl Thumbs {
     }
 }
 
-/// The thumbnails decoded, at most [`MAX_PX`] on their longer side, and the
+/// What a phone calls a file in a message: the same each time, and not
+/// saying where it is.
+pub(super) fn phone_id(path: &Path) -> u64 {
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(path.to_string_lossy().as_bytes());
+    u64::from_be_bytes(hash[..8].try_into().expect("a hash is 32 bytes"))
+}
+
+/// `path`'s picture for a phone, made on the worker and given to `reply`
+/// there; `None` when it has none.
+pub(super) fn for_phone(path: PathBuf, reply: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) {
+    THUMBS.with(|t| t.send(Job::Phone(path, reply)));
+}
+
+/// A picture, or a video's frame, as a phone is sent it: a JPEG (a PNG when
+/// it has clear pixels), shrunk until it's small enough to send.
+fn phone_picture(path: &Path) -> Option<Vec<u8>> {
+    use image::{DynamicImage, ImageFormat, RgbaImage};
+    let (f, _) = decode(path, kind(path)?, PHONE_PX)?;
+    let mut img =
+        DynamicImage::ImageRgba8(RgbaImage::from_raw(f.width, f.height, f.pixels.to_vec())?);
+    let clear = f.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
+    if !clear {
+        img = DynamicImage::ImageRgb8(img.into_rgb8());
+    }
+    let format = if clear {
+        ImageFormat::Png
+    } else {
+        ImageFormat::Jpeg
+    };
+    let mut side = PHONE_PX;
+    while side >= 160 {
+        if img.width().max(img.height()) > side {
+            img = img.thumbnail(side, side);
+        }
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, format).ok()?;
+        if out.get_ref().len() <= oxide_companion_proto::msg::MAX_THUMBNAIL {
+            return Some(out.into_inner());
+        }
+        side = side * 2 / 3;
+    }
+    None
+}
+
+/// The thumbnails decoded, at most `max` px on their longer side, and the
 /// picture's own size.
-fn decode(path: &Path, kind: Kind) -> Option<(Frame, (u32, u32))> {
+fn decode(path: &Path, kind: Kind, max: u32) -> Option<(Frame, (u32, u32))> {
     let frame = |f: Frame| {
         let size = (f.width, f.height);
         (f, size)
     };
     match kind {
-        Kind::Video => oxide_ui::video_frame(path, MAX_PX).map(frame),
+        Kind::Video => oxide_ui::video_frame(path, max).map(frame),
         Kind::Picture
             if path
                 .extension()
@@ -318,21 +368,21 @@ fn decode(path: &Path, kind: Kind) -> Option<(Frame, (u32, u32))> {
             let svg = oxide_render::SvgImage::parse(&text).ok()?;
             let (w, h) = svg.size();
             let px = if w >= h {
-                (w.min(MAX_PX as f32)).max(1.0)
+                (w.min(max as f32)).max(1.0)
             } else {
-                (w * MAX_PX as f32 / h).min(w).max(1.0)
+                (w * max as f32 / h).min(w).max(1.0)
             };
             let f = svg.rasterize(px.round() as u32)?;
             Some((f, (w.round() as u32, h.round() as u32)))
         }
         Kind::Picture => {
-            decode_picture(path).or_else(|| oxide_ui::image_frame(path, MAX_PX).map(frame))
+            decode_picture(path, max).or_else(|| oxide_ui::image_frame(path, max).map(frame))
         }
     }
 }
 
 /// A picture the `image` crate reads, turned upright and shrunk.
-fn decode_picture(path: &Path) -> Option<(Frame, (u32, u32))> {
+fn decode_picture(path: &Path, max: u32) -> Option<(Frame, (u32, u32))> {
     use image::ImageDecoder;
     let mut decoder = image::ImageReader::open(path)
         .ok()?
@@ -346,8 +396,8 @@ fn decode_picture(path: &Path) -> Option<(Frame, (u32, u32))> {
     let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
     img.apply_orientation(orientation);
     let size = (img.width(), img.height());
-    if img.width() > MAX_PX || img.height() > MAX_PX {
-        img = img.thumbnail(MAX_PX, MAX_PX);
+    if img.width() > max || img.height() > max {
+        img = img.thumbnail(max, max);
     }
     let rgba = img.into_rgba8();
     let (width, height) = rgba.dimensions();
@@ -782,7 +832,7 @@ mod tests {
         image::RgbaImage::from_pixel(1200, 600, image::Rgba([10, 200, 30, 255]))
             .save(&big)
             .unwrap();
-        let (f, size) = decode(&big, Kind::Picture).unwrap();
+        let (f, size) = decode(&big, Kind::Picture, MAX_PX).unwrap();
         assert_eq!(size, (1200, 600));
         assert_eq!((f.width, f.height), (480, 240));
         let svg = dir.join("dot.svg");
@@ -791,12 +841,44 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>"#,
         )
         .unwrap();
-        let (f, size) = decode(&svg, Kind::Picture).unwrap();
+        let (f, size) = decode(&svg, Kind::Picture, MAX_PX).unwrap();
         assert_eq!(size, (40, 20));
         assert_eq!((f.width, f.height), (40, 20));
         let broken = dir.join("broken.png");
         std::fs::write(&broken, b"not a picture").unwrap();
-        assert!(decode(&broken, Kind::Picture).is_none());
+        assert!(decode(&broken, Kind::Picture, MAX_PX).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A phone gets a JPEG, or a PNG for a picture with clear pixels, that
+    /// fits a message however much detail it has; nothing for a file that
+    /// isn't there.
+    #[test]
+    fn a_phones_picture_fits_a_message() {
+        use image::{ImageFormat, Rgba, RgbaImage};
+        let dir = std::env::temp_dir().join(format!("oxide-media-phone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let noise = |alpha: u8| {
+            let mut n = 1u32;
+            RgbaImage::from_fn(1600, 800, |_, _| {
+                n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let [r, g, b, _] = n.to_be_bytes();
+                Rgba([r, g, b, alpha])
+            })
+        };
+        for (name, alpha, format) in [
+            ("solid.png", 255, ImageFormat::Jpeg),
+            ("clear.png", 128, ImageFormat::Png),
+        ] {
+            let path = dir.join(name);
+            noise(alpha).save(&path).unwrap();
+            let bytes = phone_picture(&path).unwrap();
+            assert!(bytes.len() <= oxide_companion_proto::msg::MAX_THUMBNAIL);
+            assert_eq!(image::guess_format(&bytes).unwrap(), format);
+            let img = image::load_from_memory(&bytes).unwrap();
+            assert!(img.width() <= PHONE_PX && img.width().abs_diff(2 * img.height()) <= 2);
+        }
+        assert!(phone_picture(&dir.join("gone.png")).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

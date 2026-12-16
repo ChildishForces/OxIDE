@@ -12,24 +12,49 @@
 
 use oxide_companion_proto::act::{ActKind, FieldAnswer};
 use oxide_companion_proto::msg::{
-    self as remote, Choice, ChoiceKind, Choices, EntryBody, MAX_CHOICES, MAX_ID, MAX_PATCH,
-    MAX_TEXT, MAX_TITLE, PermissionChoice, PlanStep, Refusal, Scopes, SessionState, StepStatus,
-    ToolKind, ToolStatus,
+    self as remote, Choice, ChoiceKind, Choices, EntryBody, EntryMedia, MAX_CHOICES, MAX_ID,
+    MAX_MESSAGE_MEDIA, MAX_PATCH, MAX_TEXT, MAX_TITLE, PermissionChoice, PlanStep, Refusal, Scopes,
+    SessionState, StepStatus, ToolKind, ToolStatus,
 };
 
 use super::*;
 use crate::companion::name_for_phones;
 
-/// A message's text as a phone shows it: its pictures and videos (kept
-/// as links to files on this Mac, which the phone can't open) named on a
-/// line each after the text.
-fn phone_text(text: &str) -> String {
-    let (mut out, media) = super::media::split(text);
-    for m in media {
-        let name = m.file_name().map(|n| n.to_string_lossy().into_owned());
-        out.push_str(&format!("\n📎 {}", name.unwrap_or_default()));
+/// A message as a phone shows it: its text, and its pictures and videos
+/// (kept as links to files on this Mac, which the phone can't open) to ask
+/// for by id. Past the most a message may list, they're named on a line
+/// each after the text.
+fn phone_message(text: &str) -> EntryBody {
+    let (mut text, files) = super::media::split(text);
+    let name = |p: &Path| {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+        name_for_phones(&name.unwrap_or_default())
+    };
+    for p in files.iter().skip(MAX_MESSAGE_MEDIA) {
+        text.push_str(&format!("\n📎 {}", name(p)));
     }
-    out
+    EntryBody::User {
+        text: cut(&text, MAX_TEXT),
+        media: files
+            .iter()
+            .take(MAX_MESSAGE_MEDIA)
+            .map(|p| EntryMedia {
+                id: super::media::phone_id(p),
+                name: name(p),
+                video: super::media::kind(p) == Some(super::media::Kind::Video),
+            })
+            .collect(),
+    }
+}
+
+/// A prompt typed on a phone, its links to pictures and videos on this Mac
+/// kept as text: a message's are sent to phones as pictures, and a phone
+/// reads no files but those a session already has.
+fn typed_on_phone(text: &str) -> String {
+    if super::media::split(text).1.is_empty() {
+        return text.to_string();
+    }
+    text.replace("](file://", "]\\(file://")
 }
 
 /// A session as a phone lists it.
@@ -247,9 +272,7 @@ impl Chat {
                             text: cut(text, MAX_TEXT),
                         }
                     } else {
-                        EntryBody::User {
-                            text: cut(&phone_text(text), MAX_TEXT),
-                        }
+                        phone_message(text)
                     },
                 ),
                 Entry::Agent { text } => put(
@@ -660,6 +683,34 @@ impl Agents {
         self.remote_chat(id).map(|i| self.chats[i].remote_entries())
     }
 
+    /// The picture of `media`, a file in one of session `id`'s messages,
+    /// made off this thread and given to `reply`; `false` (and `reply`
+    /// dropped) when no message has it.
+    pub fn remote_thumbnail(
+        &self,
+        id: &str,
+        media: u64,
+        reply: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
+    ) -> bool {
+        let Some(i) = self.remote_chat(id) else {
+            return false;
+        };
+        let file = self.chats[i].log.entries.iter().rev().find_map(|e| {
+            let Entry::User { text, .. } = e else {
+                return None;
+            };
+            let files = super::media::split(text).1;
+            files
+                .into_iter()
+                .find(|p| super::media::phone_id(p) == media)
+        });
+        let Some(file) = file else {
+            return false;
+        };
+        super::media::for_phone(file, reply);
+        true
+    }
+
     /// Whether a phone with `scopes` may drive chat `i`: its session is
     /// in a mode its agent lists as asking before running tools, or in
     /// one it lists as asking less when the phone has the Modes
@@ -781,14 +832,15 @@ impl Agents {
             }
             ActKind::Decline { request } => self.remote_question(i, request, None, device)?,
             ActKind::Prompt { text, .. } => {
+                let text = typed_on_phone(text);
                 if media.is_empty() {
-                    self.send_text(i, text);
+                    self.send_text(i, &text);
                 } else {
                     let att = media.iter().cloned().map(Attachment::File).collect();
                     self.chats[i]
                         .clicks
                         .borrow_mut()
-                        .push(ChatClick::SendWith(text.clone(), att));
+                        .push(ChatClick::SendWith(text, att));
                 }
                 format!("Sent from {device}")
             }
@@ -1166,12 +1218,76 @@ mod tests {
     }
 
     #[test]
-    fn a_messages_pictures_are_named_for_the_phone() {
+    fn a_messages_pictures_are_listed_for_the_phone() {
+        let list = |text: &str| match phone_message(text) {
+            EntryBody::User { text, media } => (
+                text,
+                media
+                    .into_iter()
+                    .map(|m| (m.name, m.video))
+                    .collect::<Vec<_>>(),
+            ),
+            other => panic!("{other:?}"),
+        };
         assert_eq!(
-            phone_text("Look\n\n[shot.png](file:///tmp/a/shot.png)"),
-            "Look\n📎 shot.png"
+            list("Look\n\n[shot.png](file:///tmp/a/shot.png) [a.mov](file:///tmp/a.mov)"),
+            (
+                "Look".into(),
+                vec![("shot.png".into(), false), ("a.mov".into(), true)]
+            )
         );
-        assert_eq!(phone_text("No pictures"), "No pictures");
+        assert_eq!(list("No pictures"), ("No pictures".into(), vec![]));
+        // Past the most a message lists, they're named.
+        let many: String = (0..MAX_MESSAGE_MEDIA + 1)
+            .map(|k| format!("[{k}.png](file:///tmp/{k}.png)\n"))
+            .collect();
+        let (text, media) = list(&many);
+        assert_eq!(media.len(), MAX_MESSAGE_MEDIA);
+        assert_eq!(text.trim(), format!("📎 {MAX_MESSAGE_MEDIA}.png"));
+    }
+
+    /// A message's picture is made for the phone by its id, and no file but
+    /// a message's is.
+    #[test]
+    fn a_messages_picture_is_made_by_its_id() {
+        let (_t, mut agents) = agents_with_chat(&["default"]);
+        let dir = std::env::temp_dir().join(format!("oxide-phone-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = dir.join("shot.png");
+        image::RgbaImage::from_pixel(30, 20, image::Rgba([200, 30, 30, 255]))
+            .save(&shot)
+            .unwrap();
+        agents.chats[0].log.push(Entry::User {
+            text: format!("Look\n\n{}", super::super::media::link(&shot)),
+            at: 0,
+            done: None,
+            resumed: false,
+        });
+        let id = super::super::media::phone_id(&shot);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reply = {
+            let tx = tx.clone();
+            Box::new(move |p: Option<Vec<u8>>| tx.send(p).unwrap())
+        };
+        assert!(agents.remote_thumbnail("s1", id, reply));
+        let bytes = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap()
+            .expect("a picture");
+        assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 30);
+        assert!(!agents.remote_thumbnail("s1", id + 1, Box::new(|_| ())));
+        assert!(!agents.remote_thumbnail("gone", id, Box::new(|_| ())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A phone can't have a picture on the Mac sent to it by writing a link
+    /// to it in a prompt.
+    #[test]
+    fn a_phones_prompt_links_no_files_on_the_mac() {
+        let typed = typed_on_phone("See [x](file:///Users/me/secret.png) and [y](src/a.rs)");
+        assert!(super::super::media::split(&typed).1.is_empty());
+        assert!(typed.contains("[y](src/a.rs)"));
+        assert_eq!(typed_on_phone("[x](file:///a/b.rs)"), "[x](file:///a/b.rs)");
     }
 
     /// A mode that asks less (Auto) is the phone's to drive, and to

@@ -198,6 +198,9 @@ struct Bridge {
     /// Transcripts the companion asked for whole again, until a window
     /// whose session it is takes the ask.
     wanted: Vec<SessionRef>,
+    /// Messages' pictures phones asked for, until the window whose session
+    /// it is takes the ask.
+    thumbnails: Vec<(SessionRef, u64)>,
     acts: Vec<ActIn>,
     notices: Vec<String>,
     pairing: Option<Pairing>,
@@ -473,6 +476,7 @@ fn pump(b: &mut Bridge) {
                 });
             }
             Event::Interest { sessions } => b.interest = sessions,
+            Event::ThumbnailWanted { session, media } => b.thumbnails.push((session, media)),
             Event::WatchingPreviews { on } => WATCHED.store(on, Ordering::SeqCst),
             Event::TranscriptWanted { session } => {
                 if !b.wanted.contains(&session) {
@@ -897,7 +901,7 @@ impl Workbench {
         let remembered: Option<Vec<SessionSummary>> = (self.companion.remembered != Some(rev))
             .then(|| self.agents.remote_records().iter().map(summary).collect());
         self.companion.remembered = Some(rev);
-        let (acts, interest, wanted, reopen, notices, companion) = {
+        let (acts, interest, wanted, thumbnails, reopen, notices, companion) = {
             let mut b = bridge();
             pump(&mut b);
             let project_changed = self.companion.project.as_ref() != Some(&project);
@@ -948,6 +952,20 @@ impl Workbench {
                     c.act_done(a.ticket, Err(refusal));
                 }
             }
+            // Messages' pictures, of this window's sessions; one whose
+            // session was closed meanwhile has none.
+            let (thumbnails, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut b.thumbnails)
+                .into_iter()
+                .partition(|(s, _)| sessions.iter().any(|x| x.id == *s));
+            let (rest, gone): (Vec<_>, Vec<_>) = rest
+                .into_iter()
+                .partition(|(s, _)| b.windows.iter().any(|w| w.key != key && w.has_open(s)));
+            b.thumbnails = rest;
+            if let Some(c) = &b.companion {
+                for (s, media) in gone {
+                    c.set_thumbnail(s, media, Vec::new());
+                }
+            }
             // Whole transcripts asked for again, of this window's sessions.
             let (wanted, rest): (Vec<SessionRef>, Vec<SessionRef>) = std::mem::take(&mut b.wanted)
                 .into_iter()
@@ -966,6 +984,7 @@ impl Workbench {
                 mine,
                 b.interest.clone(),
                 wanted,
+                thumbnails,
                 reopen,
                 std::mem::take(&mut b.notices),
                 b.companion.clone(),
@@ -990,6 +1009,18 @@ impl Workbench {
             }
         }
         self.follow_starts(&companion);
+        for (s, media) in thumbnails {
+            // Only weakly: the worker mustn't keep a companion turned off.
+            let (to, of) = (Arc::downgrade(&companion), s.clone());
+            let reply = Box::new(move |picture: Option<Vec<u8>>| {
+                if let Some(c) = to.upgrade() {
+                    c.set_thumbnail(of, media, picture.unwrap_or_default());
+                }
+            });
+            if !self.agents.remote_thumbnail(&s.session, media, reply) {
+                companion.set_thumbnail(s, media, Vec::new());
+            }
+        }
         // Given whole on this pass, as if never sent.
         for s in &wanted {
             self.companion.transcripts.remove(s);

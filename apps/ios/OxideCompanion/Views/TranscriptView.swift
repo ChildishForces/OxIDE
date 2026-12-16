@@ -33,6 +33,9 @@ struct TranscriptView: View {
             DebugLaunch.answerIfAsked(app, ref: ref)
             DebugLaunch.fillIfAsked(app, ref: ref)
         }
+        .onChange(of: app.thumbnails.count) {
+            DebugLaunch.openMediaIfAsked(app, ref: ref)
+        }
         #endif
         .guardingLinks(links)
         .navigationTitle(app.summary(ref)?.title ?? "Session")
@@ -62,6 +65,9 @@ struct TranscriptView: View {
         }
         .sheet(item: $previewed) { PreviewView(project: $0.id) }
         .sheet(item: $reading) { OpenedFileView(file: $0) }
+        .sheet(item: Binding(get: { app.viewedMedia }, set: { app.viewedMedia = $0 })) {
+            MediaView(media: $0)
+        }
         .onChange(of: app.files(of: ref).first) { old, new in
             // Not those there already as the session opens or reconnects.
             guard let new, shown, (old?.id ?? 0) < new.id else { return }

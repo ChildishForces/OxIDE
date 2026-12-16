@@ -116,6 +116,7 @@ private final class AcknowledgingListener: ConnectionListener, @unchecked Sendab
     func asks(asks: [Ask]) {}
     func files(files: [OpenedFile]) {}
     func file(id: UInt64, text: FileText) {}
+    func thumbnail(session: SessionRef, media: UInt64, data: Data) {}
     func choices(session: SessionRef, model: Choices?, mode: Choices?) {}
     func previews(previews: [Preview]) {}
     func picture(id: UInt64, data: Data) {}

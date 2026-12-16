@@ -127,6 +127,7 @@ enum Heard {
     Picture(u64, Vec<u8>),
     Files(Vec<OpenedFile>),
     File(u64, FileText),
+    Thumbnail(SessionRef, u64, Vec<u8>),
     Choices(SessionRef, Option<Choices>, Option<Choices>),
     Sessions(Vec<SessionSummary>),
     Changed(SessionSummary),
@@ -161,6 +162,9 @@ impl ConnectionListener for Ears {
     }
     fn file(&self, id: u64, text: FileText) {
         self.hear(Heard::File(id, text));
+    }
+    fn thumbnail(&self, session: SessionRef, media: u64, data: Vec<u8>) {
+        self.hear(Heard::Thumbnail(session, media, data));
     }
     fn choices(&self, session: SessionRef, model: Option<Choices>, mode: Option<Choices>) {
         self.hear(Heard::Choices(session, model, mode));
@@ -1049,6 +1053,17 @@ fn the_cache_reads_back_what_it_wrote_and_nothing_else() {
                 truncated: false,
             },
         },
+        Entry {
+            id: 3,
+            body: EntryBody::User {
+                text: "Look".into(),
+                media: vec![EntryMedia {
+                    id: u64::MAX,
+                    name: "shot.png".into(),
+                    video: false,
+                }],
+            },
+        },
     ];
     let bytes = encode_transcript(entries.clone()).unwrap();
     assert_eq!(decode_transcript(bytes.clone()).unwrap(), entries);
@@ -1061,7 +1076,8 @@ fn the_cache_reads_back_what_it_wrote_and_nothing_else() {
         encode_transcript(vec![Entry {
             id: 3,
             body: EntryBody::User {
-                text: "nul\0".into()
+                text: "nul\0".into(),
+                media: Vec::new(),
             }
         }])
         .is_err()
@@ -1127,6 +1143,53 @@ fn an_ask_arrives_whole_and_its_answer_reaches_the_mac() {
         _ => None,
     });
     assert!(matches!(outcome, ActOutcome::Done { .. }));
+}
+
+/// A message's picture comes when asked for, and says when there's none.
+#[test]
+fn a_messages_picture_arrives() {
+    let mac = Mac::start(quick());
+    let (c, rx, s) = watching(&mac, pm::Scopes::DEFAULT);
+    mac.c.put_entry(
+        s.clone().into(),
+        pm::Entry {
+            id: 2,
+            body: pm::EntryBody::User {
+                text: "Look".into(),
+                media: vec![pm::EntryMedia {
+                    id: 7,
+                    name: "shot.png".into(),
+                    video: false,
+                }],
+            },
+        },
+    );
+    let media = hear(&rx, |h| match h {
+        Heard::Entry(
+            _,
+            Entry {
+                body: EntryBody::User { media, .. },
+                ..
+            },
+        ) => media.first().cloned(),
+        _ => None,
+    });
+    assert_eq!(media.name, "shot.png");
+    let got = || {
+        hear(&rx, |h| match h {
+            Heard::Thumbnail(of, id, data) if *of == s => Some((*id, data.clone())),
+            _ => None,
+        })
+    };
+    c.get_thumbnail(s.clone(), media.id);
+    mac.expect("thumbnail", |e| match e {
+        Event::ThumbnailWanted { media: 7, .. } => Some(()),
+        _ => None,
+    });
+    mac.c.set_thumbnail(s.clone().into(), 7, vec![1, 2, 3]);
+    assert_eq!(got(), (7, vec![1, 2, 3]));
+    c.get_thumbnail(s.clone(), 8);
+    assert_eq!(got(), (8, Vec::new()));
 }
 
 #[test]

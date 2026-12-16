@@ -189,6 +189,11 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             id: 1,
             body: EntryBody::User {
                 text: "Fix it".into(),
+                media: vec![EntryMedia {
+                    id: 7,
+                    name: "shot.png".into(),
+                    video: false,
+                }],
             },
         },
         Entry {
@@ -341,6 +346,10 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
         ToMac::WatchPreviews { on: true },
         ToMac::GetPicture { picture: 7 },
         ToMac::GetFile { file: 7 },
+        ToMac::GetThumbnail {
+            session: session(),
+            media: 7,
+        },
         ToMac::Ping { n: 7 },
     ];
     let to_phone = vec![
@@ -399,6 +408,11 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             picture: 8,
             data: Vec::new(),
             last: true,
+        },
+        ToPhone::Thumbnail {
+            session: session(),
+            media: 7,
+            data: vec![1, 2, 3],
         },
         ToPhone::SessionChanged { summary },
         ToPhone::Transcript {
@@ -548,21 +562,24 @@ fn texts_and_lists_are_bounded() {
     };
     assert!(
         entry(EntryBody::User {
-            text: "x".repeat(MAX_TEXT)
+            text: "x".repeat(MAX_TEXT),
+            media: Vec::new(),
         })
         .validate()
         .is_ok()
     );
     assert!(
         entry(EntryBody::User {
-            text: "x".repeat(MAX_TEXT + 1)
+            text: "x".repeat(MAX_TEXT + 1),
+            media: Vec::new(),
         })
         .validate()
         .is_err()
     );
     assert!(
         entry(EntryBody::User {
-            text: "nul\0".into()
+            text: "nul\0".into(),
+            media: Vec::new(),
         })
         .validate()
         .is_err()
@@ -615,6 +632,7 @@ fn what_breaks_a_rule_isnt_sent() {
                 id: i,
                 body: EntryBody::User {
                     text: "x".repeat(MAX_TEXT),
+                    media: Vec::new(),
                 },
             })
             .collect(),
@@ -839,6 +857,7 @@ fn a_page_far_over_a_frame_stops_being_written_at_the_limit() {
                 id: i,
                 body: EntryBody::User {
                     text: "x".repeat(MAX_TEXT),
+                    media: Vec::new(),
                 },
             })
             .collect(),
@@ -849,4 +868,40 @@ fn a_page_far_over_a_frame_stops_being_written_at_the_limit() {
         Err(Error::TooLarge(n)) => assert!(n > MAX_FRAME && n < MAX_FRAME + MAX_TEXT + 64, "{n}"),
         other => panic!("{other:?}"),
     }
+}
+
+/// A message lists a bounded number of files, by names that can't disguise
+/// themselves, and its picture fits a frame.
+#[test]
+fn a_messages_media_is_bounded() {
+    let with = |media| Entry {
+        id: 1,
+        body: EntryBody::User {
+            text: String::new(),
+            media,
+        },
+    };
+    let file = |name: &str| EntryMedia {
+        id: 1,
+        name: name.into(),
+        video: true,
+    };
+    assert!(
+        with(vec![file("a.mov"); MAX_MESSAGE_MEDIA])
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        with(vec![file("a.mov"); MAX_MESSAGE_MEDIA + 1])
+            .validate()
+            .is_err()
+    );
+    assert!(with(vec![file("a\u{202e}gnp.mov")]).validate().is_err());
+    let thumbnail = |n: usize| ToPhone::Thumbnail {
+        session: session(),
+        media: 1,
+        data: vec![0; n],
+    };
+    assert!(encode(&thumbnail(MAX_THUMBNAIL)).is_ok());
+    assert!(encode(&thumbnail(MAX_THUMBNAIL + 1)).is_err());
 }

@@ -347,10 +347,20 @@ pub struct Entry {
     pub body: EntryBody,
 }
 
+/// A picture or video in a message: a file on the Mac, shown by asking for
+/// it (`Connection::get_thumbnail`). Its id stays the same.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct EntryMedia {
+    pub id: u64,
+    pub name: String,
+    pub video: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum EntryBody {
     User {
         text: String,
+        media: Vec<EntryMedia>,
     },
     Agent {
         markdown: String,
@@ -529,7 +539,17 @@ impl From<pm::Entry> for Entry {
     fn from(e: pm::Entry) -> Self {
         use pm::EntryBody as B;
         let body = match e.body {
-            B::User { text } => EntryBody::User { text },
+            B::User { text, media } => EntryBody::User {
+                text,
+                media: media
+                    .into_iter()
+                    .map(|m| EntryMedia {
+                        id: m.id,
+                        name: m.name,
+                        video: m.video,
+                    })
+                    .collect(),
+            },
             B::Agent { markdown } => EntryBody::Agent { markdown },
             B::Thought { text } => EntryBody::Thought { text },
             B::Tool {
@@ -634,7 +654,17 @@ impl From<Entry> for pm::Entry {
     fn from(e: Entry) -> Self {
         use pm::EntryBody as B;
         let body = match e.body {
-            EntryBody::User { text } => B::User { text },
+            EntryBody::User { text, media } => B::User {
+                text,
+                media: media
+                    .into_iter()
+                    .map(|m| pm::EntryMedia {
+                        id: m.id,
+                        name: m.name,
+                        video: m.video,
+                    })
+                    .collect(),
+            },
             EntryBody::Agent { markdown } => B::Agent { markdown },
             EntryBody::Thought { text } => B::Thought { text },
             EntryBody::Tool {
