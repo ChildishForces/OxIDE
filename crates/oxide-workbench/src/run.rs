@@ -1554,7 +1554,8 @@ impl Run {
                             self.results_version += 1;
                             // Test History (S22): kept, unless stopped.
                             if code.is_some() {
-                                let output = t.doc.borrow().text_from(0);
+                                // Through `doc`: it's borrowed already.
+                                let output = doc.text_from(0);
                                 if let Err(e) = crate::test_history::save(
                                     &self.project,
                                     &t.config.name,
@@ -3177,6 +3178,68 @@ mod tests {
         // same id may have left one), none another test keeps meanwhile.
         let data = std::env::temp_dir().join(format!("oxide-kept-runs-{}", std::process::id()));
         crate::state::with_test_data_dir(&data, || kept_run_opens(&mut tree, &mut run));
+    }
+
+    /// A test run that ends is kept in Test History with its console
+    /// (S22), read while `sync` is still writing to that console.
+    #[test]
+    fn a_test_run_that_ends_is_kept() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let bar = tree.add_child(root, Panel::new(Style::default()));
+        let deck = tree.add_child(root, Panel::new(Style::default()));
+        let mut run = Run::default();
+        run.ids.set(Some((bar, deck)));
+        run.project = std::path::PathBuf::from("/p/ended-runs");
+        let data = std::env::temp_dir().join(format!("oxide-ended-runs-{}", std::process::id()));
+        crate::state::with_test_data_dir(&data, || ended_run_is_kept(&mut tree, &mut run, deck));
+    }
+
+    fn ended_run_is_kept(tree: &mut WidgetTree, run: &mut Run, deck: WidgetId) {
+        struct Reader;
+        impl TestOutput for Reader {
+            fn line(&mut self, line: &str) -> Option<Vec<TestEvent>> {
+                let name = line.strip_prefix("ok ")?.to_string();
+                Some(vec![TestEvent::Passed {
+                    name,
+                    secs: None,
+                    output: String::new(),
+                }])
+            }
+        }
+        let config = RunConfig {
+            name: "All Tests".into(),
+            ..Default::default()
+        };
+        run.push_tab_for_tests(tree, config, None);
+        let tab = &mut run.tabs[0];
+        let keys = ConsoleKeys {
+            typed: tab.input.clone(),
+        };
+        let (view, editor, tests) =
+            test_layout(tree, deck, keys, || Box::new(Reader), tab.styles.clone());
+        (tab.view, tab.editor, tab.tests) = (view, editor, Some(tests));
+        // Its last line has no newline: read when the run ends.
+        let task = crate::console::RunTask::new(|out| {
+            out.out("running 2 tests\nok m::a\nok m::b");
+            Some(0)
+        });
+        tab.program = Some(Program::task(&task, Arc::new(|| {})).unwrap());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !run.tabs[0].exited {
+            assert!(std::time::Instant::now() < deadline, "the run never ended");
+            let out = run.sync(tree, None);
+            assert_eq!(out.notice, None);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(run.exit_code("All Tests"), Some(Some(0)));
+        let entries = crate::test_history::list(&run.project);
+        assert_eq!(entries.len(), 1);
+        assert_eq!((entries[0].passed, entries[0].failed), (2, 0));
+        let (_, output) = crate::test_history::load(&entries[0].path).unwrap();
+        assert_eq!(output, "running 2 tests\n");
     }
 
     fn kept_run_opens(tree: &mut WidgetTree, run: &mut Run) {
