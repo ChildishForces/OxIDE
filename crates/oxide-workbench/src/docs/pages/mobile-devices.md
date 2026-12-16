@@ -46,6 +46,8 @@ Whatever the permissions, a phone never switches a session to a mode that skips 
 
 A session's transcript reads as it does here. Steps the agent takes one after another are folded into one line that says what they did, such as "Ran 3 commands · Read 2 files"; tap it to list them, and tap a step to see what it printed. While the agent works, the line names the step it's on. Changes to files always stay in sight.
 
+When an agent asks you to approve its plan, the whole plan shows above the buttons.
+
 ## Choose the model and mode
 
 Above the app's message field, as beside the prompt here, are the session's model and its permission mode. Tap one to choose another. The model needs the **Prompt** permission, the mode **Modes**. Modes that skip permission requests aren't offered.
