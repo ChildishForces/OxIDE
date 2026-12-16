@@ -32,7 +32,7 @@ fn phone_text(text: &str) -> String {
     out
 }
 
-/// An open session as a phone lists it.
+/// A session as a phone lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemoteSession {
     /// The project it's of (this window's, or another's for an away chat).
@@ -47,6 +47,8 @@ pub struct RemoteSession {
     pub updated: u64,
     /// Its log's version: the transcript changed when this moves.
     pub version: u64,
+    /// The agent is still replaying it: what its log has is only a part.
+    pub loading: bool,
 }
 
 /// How a session a phone started is getting on.
@@ -420,9 +422,109 @@ impl Agents {
                     waiting: c.waiting(),
                     updated: c.record.updated,
                     version: c.log.version,
+                    // Until it's there or won't be, saying why.
+                    loading: c.loading
+                        && !c.needs_sign_in
+                        && !c
+                            .log
+                            .entries
+                            .iter()
+                            .any(|e| matches!(e, Entry::Note { error: true, .. })),
                 })
             })
             .collect()
+    }
+
+    /// Phones list this window's sessions, the other projects' included
+    /// (a companion runs).
+    pub fn set_for_phones(&mut self, on: bool) {
+        self.for_phones = on;
+    }
+
+    /// Moves whenever what [`Agents::remote_records`] gives may have.
+    pub fn records_rev(&self) -> u64 {
+        self.records_rev
+    }
+
+    /// Every remembered session of this project and the other recent ones,
+    /// open or not, as a phone lists a closed one: idle. Not those in an
+    /// agent's own interface (a Terminal tab), which has no transcript to
+    /// show, nor those of an agent OxIDE doesn't have.
+    pub fn remote_records(&self) -> Vec<RemoteSession> {
+        let own = std::iter::once((&self.root, &self.records));
+        own.chain(self.others.iter().map(|(root, rs)| (root, rs)))
+            .flat_map(|(root, rs)| rs.iter().map(move |r| (root, r)))
+            .filter(|(_, r)| !r.terminal && !r.id.is_empty())
+            .filter_map(|(root, r)| {
+                Some(RemoteSession {
+                    home: root.clone(),
+                    id: r.id.clone(),
+                    title: cut(&r.title, MAX_TITLE),
+                    agent: self.agents[self.index_of(&r.agent)?].name.clone(),
+                    state: SessionState::Idle,
+                    waiting: 0,
+                    updated: r.updated,
+                    version: 0,
+                    loading: false,
+                })
+            })
+            .collect()
+    }
+
+    /// The project `f` picks among this one and the other recent ones.
+    pub fn root_by(&self, f: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+        std::iter::once(&self.root)
+            .chain(self.others.iter().map(|(p, _)| p))
+            .find(|p| f(p))
+            .cloned()
+    }
+
+    /// Opens the closed session `id` of project `root` for a phone that
+    /// wants its transcript: its tab behind the one shown, as a session a
+    /// phone starts, and its agent replays it. Says why when it can't.
+    pub fn remote_open(
+        &mut self,
+        tree: &mut WidgetTree,
+        root: &Path,
+        id: &str,
+    ) -> Result<Vec<Effect>, String> {
+        let away = (root != self.root).then_some(root);
+        if self
+            .chats
+            .iter()
+            .any(|c| c.home.as_deref() == away && c.record.id == id)
+        {
+            return Ok(Vec::new());
+        }
+        if self.held {
+            return Err(
+                "The project is open in Safe Mode on the Mac: trust it there to open this session."
+                    .into(),
+            );
+        }
+        let records = match away {
+            None => Some(&self.records),
+            Some(root) => self.others.iter().find(|(p, _)| p == root).map(|(_, r)| r),
+        };
+        let record = records
+            .and_then(|rs| rs.iter().find(|r| r.id == id && !r.terminal))
+            .cloned()
+            .ok_or("This session isn't on the Mac any more.")?;
+        let agent = self
+            .index_of(&record.agent)
+            .ok_or("OxIDE doesn't have this session's agent.")?;
+        if let Err(why) = &self.agents[agent].command {
+            return Err(format!("{} can't start: {why}", self.agents[agent].name));
+        }
+        let slot = self.slot_for(agent, away);
+        let i = self.open_chat(tree, slot, record, true);
+        if let Some(root) = away
+            && !self.home_branches.contains_key(root)
+        {
+            self.ask_branch(root.to_path_buf());
+        }
+        self.panel_dirty = true;
+        Ok(vec![self.add_effect(i)])
     }
 
     /// What session `id` offers a phone: its models, and those of its
@@ -654,6 +756,13 @@ impl Agents {
         };
         if !has {
             return Err(Refusal::Scope { needed });
+        }
+        let c = &self.chats[i];
+        // Its mode isn't known yet, so neither is what a phone may do.
+        if c.modes.is_none() && (c.loading || c.opening.is_some()) {
+            return Err(Refusal::Failed {
+                message: "The session is still opening on the Mac. Try again in a moment.".into(),
+            });
         }
         let drives = !matches!(act, ActKind::Stop {} | ActKind::SetMode { .. });
         if drives {
@@ -1433,6 +1542,123 @@ mod tests {
             agents.remote_start(tree.add(oxide_ui::kit::widgets::Label::new("other"))),
             RemoteStart::Failed(_)
         ));
+    }
+
+    /// Every remembered session is listed for phones, closed ones and
+    /// other projects' too, but not a terminal's or an unknown agent's. A
+    /// phone opening one opens its tab behind the one shown, once; it's
+    /// held back while its agent replays it, and refuses acts until then.
+    #[test]
+    fn a_phone_lists_closed_sessions_and_opens_them_behind_the_tab_shown() {
+        let record = |id: &str, agent: &str| Record {
+            id: id.into(),
+            agent: agent.into(),
+            title: format!("Session {id}"),
+            updated: 5,
+            ..Default::default()
+        };
+        let mut tree = WidgetTree::new();
+        let here = std::env::temp_dir();
+        let there = here.join("another-project");
+        let mut agents = Agents::new(
+            here.clone(),
+            vec![
+                agent("ok", true, &["default"]),
+                agent("broken", false, &["default"]),
+            ],
+            None,
+        );
+        agents.records = vec![
+            record("s1", "ok"),
+            record("s2", "broken"),
+            record("s3", "gone"),
+            Record {
+                terminal: true,
+                ..record("s4", "ok")
+            },
+        ];
+        agents.others = vec![(there.clone(), vec![record("t1", "ok")])];
+        let listed: Vec<(PathBuf, String)> = agents
+            .remote_records()
+            .into_iter()
+            .inspect(|s| assert_eq!((s.state, s.waiting, s.updated), (SessionState::Idle, 0, 5)))
+            .map(|s| (s.home, s.id))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (here.clone(), "s1".into()),
+                (here.clone(), "s2".into()),
+                (there.clone(), "t1".into())
+            ]
+        );
+        assert!(agents.remote_sessions().is_empty(), "none is open");
+
+        let focus = tree.focused();
+        agents.held = true;
+        let why = agents.remote_open(&mut tree, &here, "s1").unwrap_err();
+        assert!(why.contains("Safe Mode"), "{why}");
+        agents.held = false;
+        let why = agents.remote_open(&mut tree, &here, "s2").unwrap_err();
+        assert_eq!(why, "BROKEN can't start: not installed");
+        for (root, id) in [(&here, "s4"), (&here, "t1"), (&there, "s1")] {
+            let why = agents.remote_open(&mut tree, root, id).unwrap_err();
+            assert_eq!(why, "This session isn't on the Mac any more.");
+        }
+        assert!(agents.chats.is_empty());
+
+        for (root, id) in [(&here, "s1"), (&there, "t1")] {
+            let effects = agents.remote_open(&mut tree, root, id).unwrap();
+            let chat = agents.chats.last().unwrap().container;
+            assert!(matches!(
+                &effects[..],
+                [Effect::AddTab { container, .. }] if *container == chat
+            ));
+            assert_eq!(agents.remote_open(&mut tree, root, id), Ok(Vec::new()));
+        }
+        assert_eq!(agents.chats.len(), 2, "each opened once");
+        assert_eq!(tree.focused(), focus, "the Mac's focus stays put");
+        assert_eq!(agents.chats[1].home.as_ref(), Some(&there));
+
+        let open = agents.remote_sessions();
+        assert!(open.iter().all(|s| s.loading), "{open:?}");
+        let prompt = ActKind::Prompt {
+            text: "Go on".into(),
+            media: Vec::new(),
+        };
+        let phone = Scopes::DEFAULT;
+        assert!(matches!(
+            agents.remote_act("s1", &prompt, &phone, "Phone"),
+            Err(Refusal::Failed { message }) if message.contains("still opening")
+        ));
+        // It won't open: its transcript says why instead of never coming.
+        agents.chats[0].log.push(Entry::Note {
+            text: "OK stopped".into(),
+            error: true,
+        });
+        agents.chats[1].loading = false;
+        assert!(agents.remote_sessions().iter().all(|s| !s.loading));
+    }
+
+    /// The closed sessions are worked out again only when one changed.
+    #[test]
+    fn the_records_revision_moves_with_the_records() {
+        let mut agents = Agents::new(
+            std::env::temp_dir(),
+            vec![agent("ok", true, &["default"])],
+            None,
+        );
+        agents.records = vec![Record {
+            id: "s1".into(),
+            agent: "ok".into(),
+            ..Default::default()
+        }];
+        let rev = agents.records_rev();
+        agents.remote_records();
+        assert_eq!(agents.records_rev(), rev);
+        agents.rename("s1", "Another name");
+        assert_ne!(agents.records_rev(), rev);
+        assert_eq!(agents.remote_records()[0].title, "Another name");
     }
 
     /// A phone's session in a worktree: made on its own branch, the session

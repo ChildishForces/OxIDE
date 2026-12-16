@@ -1134,6 +1134,8 @@ impl Hub {
         sessions.retain(|s| s.validate().is_ok());
         let mut st = lock(&self.state);
         let old = std::mem::replace(&mut st.sessions, sessions);
+        // Every remembered session is here, not only the open ones.
+        let old: HashMap<&SessionRef, &SessionSummary> = old.iter().map(|s| (&s.id, s)).collect();
         let devices: HashMap<DeviceId, Device> =
             st.devices.iter().map(|d| (d.id, d.clone())).collect();
         let mut updates = Vec::new();
@@ -1150,7 +1152,7 @@ impl Hub {
                 c.push(Input::Send(ToPhone::Sessions { sessions: visible }));
             } else {
                 for s in visible {
-                    if old.iter().find(|o| o.id == s.id) != Some(&s) {
+                    if old.get(&s.id) != Some(&&s) {
                         c.push(Input::Send(ToPhone::SessionChanged { summary: s }));
                     }
                 }

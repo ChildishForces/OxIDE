@@ -5,7 +5,7 @@
 //!
 //! ```sh
 //! cargo run -p oxide-companion --example fake-mac -- [--listen ADDR]... [--auto-approve] [--data DIR]
-//!     [--pictures DARK.png,LIGHT.png] [--all]
+//!     [--pictures DARK.png,LIGHT.png] [--all] [--closed N]
 //! ```
 //!
 //! It prints the pairing invite (text and a QR code) and, when a phone
@@ -25,6 +25,9 @@
 //! Its first project shows a preview, whose pictures are the two PNGs given
 //! (without them it only says it has none); the second's failed to build. A
 //! change from the phone "builds" for a second, then shows.
+//!
+//! `--closed N` lists N sessions more that aren't open, some of a project
+//! with no window. `x` closes every window and opens them again.
 //!
 //! `--all` gives an approved phone every permission, Modes and Allow Always
 //! too.
@@ -90,6 +93,30 @@ enum Input {
         agent: String,
         worktree: bool,
     },
+}
+
+/// `n` sessions not open on the Mac, some of a project with no window.
+fn closed(n: u64) -> impl Iterator<Item = Session> {
+    (0..n).map(|i| {
+        let (project, name) = [("p1", "axum-service"), ("p4", "old-project")][(i % 2) as usize];
+        Session {
+            summary: SessionSummary {
+                id: sref(project, &format!("c{i}")),
+                project_name: name.into(),
+                agent: "Agent".into(),
+                title: format!("Closed session {}", i + 1),
+                state: SessionState::Idle,
+                waiting: 0,
+                updated: now() - 86_400 - i * 20_000,
+            },
+            entries: vec![entry(
+                1,
+                EntryBody::User {
+                    text: format!("What closed session {} was asked.", i + 1),
+                },
+            )],
+        }
+    })
 }
 
 /// The open projects and their agents; `p3` has no sessions yet, and
@@ -563,6 +590,7 @@ struct Opts {
     data: PathBuf,
     /// The preview's pictures: dark, light.
     pictures: Vec<PathBuf>,
+    closed: u64,
 }
 
 fn opts() -> Result<Opts, String> {
@@ -572,6 +600,7 @@ fn opts() -> Result<Opts, String> {
         scopes: Scopes::DEFAULT,
         data: std::env::temp_dir().join("oxide-fake-mac"),
         pictures: Vec::new(),
+        closed: 0,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -585,6 +614,10 @@ fn opts() -> Result<Opts, String> {
             "--all" => {
                 o.scopes.modes = true;
                 o.scopes.always = true;
+            }
+            "--closed" => {
+                let v = args.next().ok_or("--closed needs a number")?;
+                o.closed = v.parse().map_err(|_| format!("not a number: {v}"))?;
             }
             "--data" => o.data = args.next().ok_or("--data needs a folder")?.into(),
             "--pictures" => {
@@ -654,7 +687,7 @@ fn main() {
         o.data.display()
     );
     println!(
-        "Commands: p pair, o open a file, e add a message, s stream a reply, b add 30 long rows, w toggle working, r revoke all, f forget all, l list, q quit"
+        "Commands: p pair, o open a file, e add a message, s stream a reply, b add 30 long rows, w toggle working, x close or open the windows, r revoke all, f forget all, l list, q quit"
     );
     let stdin_tx = tx.clone();
     std::thread::spawn(move || {
@@ -667,6 +700,7 @@ fn main() {
     });
 
     let mut sessions = sessions();
+    sessions.extend(closed(o.closed));
     let projects = projects();
     let mut asks = asks();
     c.set_projects(projects.clone());
@@ -690,11 +724,23 @@ fn main() {
         show_invite(&c);
     }
     let mut pending: Option<u64> = None;
+    let mut away = false;
     let mut next_id = 100;
     let mut stream_id = 0;
     for input in rx {
         match input {
             Input::Line(line) => match line.trim() {
+                "x" => {
+                    away = !away;
+                    if away {
+                        c.set_projects(Vec::new());
+                        c.set_sessions(Vec::new());
+                    } else {
+                        c.set_projects(projects.clone());
+                        c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+                    }
+                    println!("windows {}", if away { "closed" } else { "open" });
+                }
                 "y" | "Y" if pending.is_some() => {
                     let p = pending.take().unwrap();
                     match c.approve_pairing(p, o.scopes, ProjectScope::All) {

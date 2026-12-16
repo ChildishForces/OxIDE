@@ -11,8 +11,8 @@ import UIKit
 
 /// A row of the transcript.
 enum ChatRow: Hashable {
-    /// "Saved copy", when the Mac can't be reached.
-    case cached
+    /// What's shown is a saved copy, and why.
+    case cached(String)
     /// "Loading…" or "Nothing saved", when there are no entries.
     case placeholder(String)
     case entry(UInt64)
@@ -312,10 +312,10 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     private func content(for row: ChatRow) -> some View {
         Group {
             switch row {
-            case .cached:
+            case .cached(let text):
                 HStack(spacing: 8) {
                     OxideIcon("queued")
-                    Note(text: "Saved copy. Your Mac can't be reached right now.")
+                    Note(text: text)
                 }
             case .placeholder(let text):
                 Note(text: text)

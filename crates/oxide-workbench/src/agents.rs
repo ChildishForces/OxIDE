@@ -772,6 +772,12 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// A new value for [`Agents::records_rev`].
+fn next_rev() -> u64 {
+    static REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Sessions to and from JSON (`agents.json` in the project's state
 /// folder).
 pub fn records_to_json(records: &[Record]) -> Value {
@@ -1601,6 +1607,12 @@ pub struct Agents {
     /// read under way.
     others: Vec<(PathBuf, Vec<Record>)>,
     others_seen: Option<u64>,
+    /// Phones list every project's sessions: the other projects' are read
+    /// though this window's list isn't shown.
+    for_phones: bool,
+    /// Moves whenever a remembered session, of any project, changes (never
+    /// the same for two `Agents`).
+    records_rev: u64,
     others_busy: bool,
     /// While it's here, this window owns its project's sessions file
     /// (other windows send it renames and deletes).
@@ -1761,6 +1773,7 @@ impl Agents {
             records,
             store,
             panel_dirty: true,
+            records_rev: next_rev(),
             shown_states: Vec::new(),
             ask_questions: true,
             ..Default::default()
@@ -1777,6 +1790,7 @@ impl Agents {
         next.file_matcher = self.file_matcher;
         next.open_files = self.open_files;
         next.held = self.held;
+        next.for_phones = self.for_phones;
         next.other_mcp = self.other_mcp;
         next.icon_for = self.icon_for;
         next.opened_once = self.opened_once;
@@ -2294,6 +2308,7 @@ impl Agents {
                         Some(r) => *r = rec.clone(),
                         None => rs.insert(0, rec.clone()),
                     }
+                    self.records_rev = next_rev();
                 }
                 let _ = self.other_op(&home, sessions::Op::Put(Box::new(rec)));
             }
@@ -2355,6 +2370,7 @@ impl Agents {
                 self.others_seen = Some(*saves);
                 if *others != self.others {
                     self.others = others.clone();
+                    self.records_rev = next_rev();
                     self.panel_dirty = true;
                 }
                 // Away chats (D-1084) take a title given in their own
@@ -2887,6 +2903,7 @@ impl Agents {
     }
 
     fn save(&mut self) {
+        self.records_rev = next_rev();
         if let Some(p) = &self.store {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -3092,18 +3109,23 @@ impl Agents {
             self.panel_dirty = true;
         }
         if behind {
-            let title = self.tab_title(i);
-            let c = &mut self.chats[i];
-            c.tab_title = title.clone();
-            return vec![Effect::AddTab {
-                container: c.container,
-                title,
-                icon: self.agents[c.agent].icon.clone(),
-            }];
+            return vec![self.add_effect(i)];
         }
         // Its prompt focused, to type in at once.
         tree.set_focus(Some(self.chats[i].composer));
         vec![self.show_effect(i)]
+    }
+
+    /// Chat `chat`'s tab, behind the one shown.
+    fn add_effect(&mut self, chat: usize) -> Effect {
+        let title = self.tab_title(chat);
+        let c = &mut self.chats[chat];
+        c.tab_title = title.clone();
+        Effect::AddTab {
+            container: c.container,
+            title,
+            icon: self.agents[c.agent].icon.clone(),
+        }
     }
 
     fn show_effect(&mut self, chat: usize) -> Effect {
@@ -3293,8 +3315,8 @@ impl Agents {
                 out.extend(self.apply_op(op));
             }
             // Other projects' sessions, read again whenever a window saved
-            // its own (while the list is shown).
-            if self.panel.borrow().is_some()
+            // its own (while the list is shown, here or on phones).
+            if (self.panel.borrow().is_some() || self.for_phones)
                 && !self.others_busy
                 && self.others_seen != Some(sessions::saves())
             {

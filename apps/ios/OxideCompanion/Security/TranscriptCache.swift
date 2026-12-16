@@ -1,5 +1,6 @@
-// The transcripts cache (ADR 0026, "On the phone"): only sessions the user
-// opened, only in files with Data Protection Complete (unreadable while the
+// The cache (ADR 0026, "On the phone"): the session list as the Mac last
+// gave it, so it's there as soon as the app shows it (D-1797446961), and the
+// transcripts of the sessions the user opened. Only in files with Data Protection Complete (unreadable while the
 // phone is locked), kept out of backups, one folder a Mac. It's erased on
 // revocation, on forgetting the Mac, and 30 days after the app last reached
 // that Mac, checked before anything cached is shown (D-1797200935).
@@ -17,6 +18,10 @@ struct CachedSession: Codable, Equatable, Sendable {
     var title: String
     var projectName: String
     var agent: String
+    // Not in lists cached by earlier versions of the app.
+    var state: String?
+    var waiting: UInt32?
+    var updated: UInt64?
 
     init(_ s: SessionSummary) {
         project = s.id.project
@@ -24,14 +29,43 @@ struct CachedSession: Codable, Equatable, Sendable {
         title = s.title
         projectName = s.projectName
         agent = s.agent
+        state = Self.word(s.state)
+        waiting = s.waiting
+        updated = s.updated
     }
 
     var ref: SessionRef { SessionRef(project: project, session: session) }
+
+    var summary: SessionSummary {
+        let state: SessionState =
+            switch state {
+            case "working": .working
+            case "waiting": .waiting
+            case "failed": .failed
+            default: .idle
+            }
+        return SessionSummary(
+            id: ref, projectName: projectName, agent: agent, title: title,
+            state: state, waiting: waiting ?? 0, updated: updated ?? 0)
+    }
+
+    private static func word(_ s: SessionState) -> String {
+        switch s {
+        case .idle: "idle"
+        case .working: "working"
+        case .waiting: "waiting"
+        case .failed: "failed"
+        }
+    }
 }
 
 enum TranscriptCache {
     /// How long a Mac's cache outlives the last time the app reached it.
     static let expiry: TimeInterval = 30 * 24 * 60 * 60
+
+    /// Writes, in order and off the main thread. An erasure waits for those
+    /// asked for before it, so none lands after it.
+    private static let queue = DispatchQueue(label: "transcript-cache", qos: .utility)
 
     private static var root: URL {
         URL.applicationSupportDirectory.appending(path: "Transcripts", directoryHint: .isDirectory)
@@ -64,19 +98,44 @@ enum TranscriptCache {
     }
 
     /// Keeps an opened session's transcript.
-    static func store(mac: String, summary: SessionSummary?, ref: SessionRef, entries: [Entry]) {
+    static func store(mac: String, ref: SessionRef, entries: [Entry]) {
+        queue.async { write(mac: mac, ref: ref, entries: entries) }
+    }
+
+    private static func write(mac: String, ref: SessionRef, entries: [Entry]) {
         guard let bytes = try? encodeTranscript(entries: entries) else { return }
         do {
             try prepare(mac)
             try bytes.write(to: file(mac, ref), options: [.atomic, .completeFileProtection])
-            if let summary {
-                var list = sessions(mac: mac).filter { $0.ref != ref }
-                list.append(CachedSession(summary))
-                let data = try JSONEncoder().encode(list)
-                try data.write(to: index(mac), options: [.atomic, .completeFileProtection])
-            }
         } catch {
             // A cache that can't be written is only a cache.
+        }
+    }
+
+    /// Keeps the session list, in place of the last one. The transcript of
+    /// a session no longer listed goes once it's `expiry` old (not at once:
+    /// a Mac that's starting lists only some for a moment).
+    static func store(mac: String, sessions: [SessionSummary]) {
+        queue.async { write(mac: mac, sessions: sessions) }
+    }
+
+    private static func write(mac: String, sessions: [SessionSummary]) {
+        do {
+            try prepare(mac)
+            let data = try JSONEncoder().encode(sessions.map(CachedSession.init))
+            try data.write(to: index(mac), options: [.atomic, .completeFileProtection])
+        } catch {
+            return
+        }
+        let listed = Set(sessions.map { file(mac, $0.id).lastPathComponent })
+        let files = try? FileManager.default.contentsOfDirectory(
+            at: folder(mac), includingPropertiesForKeys: [.contentModificationDateKey])
+        for f in files ?? [] where f.pathExtension == "transcript" && !listed.contains(f.lastPathComponent) {
+            let written = try? f.resourceValues(forKeys: [.contentModificationDateKey])
+                .contentModificationDate
+            if let written, Date.now.timeIntervalSince(written) > expiry {
+                try? FileManager.default.removeItem(at: f)
+            }
         }
     }
 
@@ -85,15 +144,16 @@ enum TranscriptCache {
         return try? decodeTranscript(bytes: data)
     }
 
-    /// The opened sessions kept for this Mac.
-    static func sessions(mac: String) -> [CachedSession] {
+    /// The session list as last kept for this Mac.
+    static func sessions(mac: String) -> [SessionSummary] {
         guard let data = try? Data(contentsOf: index(mac)) else { return [] }
-        return (try? JSONDecoder().decode([CachedSession].self, from: data)) ?? []
+        let list = (try? JSONDecoder().decode([CachedSession].self, from: data)) ?? []
+        return list.map(\.summary)
     }
 
     /// Erases everything cached for this Mac. Idempotent.
     static func erase(mac: String) {
-        try? FileManager.default.removeItem(at: folder(mac))
+        queue.sync { try? FileManager.default.removeItem(at: folder(mac)) }
     }
 
     /// Erases the Mac's cache if the app hasn't reached it for 30 days.

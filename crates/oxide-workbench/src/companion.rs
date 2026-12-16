@@ -13,7 +13,7 @@
 //! thread waking it).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::rc::Rc;
@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use oxide_companion::proto::act::{Act, ActKind};
 use oxide_companion::proto::msg::{
-    AgentChoice, Ask, AskDetail, Choices, Entry, MAX_ASK, MAX_FILES, MAX_NAME, MAX_TITLE,
-    OpenedFile, Preview, ProjectSummary, Refusal, Scopes, SessionRef, SessionSummary,
+    AgentChoice, Ask, AskDetail, Choices, Entry, EntryBody, MAX_ASK, MAX_FILES, MAX_NAME,
+    MAX_TITLE, OpenedFile, Preview, ProjectSummary, Refusal, Scopes, SessionRef, SessionSummary,
 };
 use oxide_companion::proto::pairing::format_code;
 use oxide_companion::{
@@ -149,7 +149,11 @@ struct Win {
     /// Its project as phones see it, with the agents a new session there
     /// may use (`None` until the window first runs).
     summary: Option<ProjectSummary>,
+    /// The sessions open in it.
     sessions: Vec<SessionSummary>,
+    /// Every session it remembers, its project's and the other recent
+    /// projects', open or not: shown idle where no window has it open.
+    remembered: Vec<SessionSummary>,
     /// What it's asking before it does something for an agent.
     asks: Vec<Ask>,
     /// What its Preview window shows, and its picture.
@@ -271,11 +275,55 @@ pub fn register(root: &Path, wake: Wake) -> Registration {
         project: project_id(root),
         summary: None,
         sessions: Vec::new(),
+        remembered: Vec::new(),
         asks: Vec::new(),
         preview: None,
         files: Vec::new(),
     });
     Registration(key)
+}
+
+impl Win {
+    fn has_open(&self, s: &SessionRef) -> bool {
+        self.sessions.iter().any(|x| x.id == *s)
+    }
+}
+
+/// The sessions phones list: the open ones, then those closed, the last
+/// used first (so what a limit cuts is the oldest).
+fn listed(windows: &[Win]) -> Vec<SessionSummary> {
+    let mut seen: HashSet<&SessionRef> = HashSet::new();
+    let mut all: Vec<SessionSummary> = windows
+        .iter()
+        .flat_map(|w| &w.sessions)
+        .filter(|s| seen.insert(&s.id))
+        .cloned()
+        .collect();
+    // Each window remembers every project's: one of each.
+    let mut closed: Vec<&SessionSummary> = windows
+        .iter()
+        .flat_map(|w| &w.remembered)
+        .filter(|s| seen.insert(&s.id))
+        .collect();
+    closed.sort_by_key(|s| std::cmp::Reverse(s.updated));
+    all.extend(closed.into_iter().cloned());
+    all
+}
+
+/// The window to open the closed session `s` in, by its key: its
+/// project's, else (none is open) the first that lists it. `None` when
+/// it's open somewhere, or no window knows it.
+fn opener(windows: &[Win], s: &SessionRef) -> Option<u64> {
+    if windows.iter().any(|w| w.has_open(s)) {
+        return None;
+    }
+    let knows = |w: &&Win| w.remembered.iter().any(|x| x.id == *s);
+    windows
+        .iter()
+        .filter(knows)
+        .find(|w| w.project == s.project)
+        .or_else(|| windows.iter().find(knows))
+        .map(|w| w.key)
 }
 
 /// Every window's sessions and projects to the companion, if they
@@ -289,16 +337,14 @@ fn republish(b: &mut Bridge) {
         }
         b.published_projects = projects;
     }
-    let all: Vec<SessionSummary> = b
-        .windows
-        .iter()
-        .flat_map(|w| w.sessions.iter().cloned())
-        .collect();
+    let all = listed(&b.windows);
     if all != b.published {
         if let Some(c) = &b.companion {
             c.set_sessions(all.clone());
         }
-        b.choices.retain(|s, _| all.iter().any(|x| x.id == *s));
+        let windows = &b.windows;
+        b.choices
+            .retain(|s, _| windows.iter().any(|w| w.has_open(s)));
         b.published = all;
     }
     let asks: Vec<Ask> = b.windows.iter().flat_map(|w| w.asks.clone()).collect();
@@ -652,8 +698,11 @@ fn companion() -> Option<Arc<Companion>> {
 /// sent of each transcript a phone has open.
 #[derive(Default)]
 pub struct Link {
-    reg: Option<Registration>,
+    pub(crate) reg: Option<Registration>,
     sent: Vec<SessionSummary>,
+    /// The sessions remembered as last given, by their revision
+    /// ([`crate::agents::Agents::records_rev`]).
+    remembered: Option<u64>,
     /// Per open session: the log's version sent, the entries, when.
     transcripts: HashMap<SessionRef, (u64, Vec<Entry>, Instant)>,
     /// A wake asked for, for a transcript held back by the rate.
@@ -808,11 +857,13 @@ impl Workbench {
         }
         self.run_pair_dialog(tree);
         self.run_devices_dialog(tree);
+        self.agents.set_for_phones(running());
         if !running() {
             if !self.companion.sent.is_empty() || !self.companion.transcripts.is_empty() {
                 self.companion.sent.clear();
                 self.companion.transcripts.clear();
             }
+            self.companion.remembered = None;
             self.companion.asks.clear();
             self.companion.preview = Default::default();
             // Their phone was told the connection closed.
@@ -841,13 +892,24 @@ impl Workbench {
             self.agents.phone_agents(),
             self.agents.can_make_worktrees(),
         );
-        let (acts, interest, wanted, notices, companion) = {
+        // Worked out again only when one changed: there may be hundreds.
+        let rev = self.agents.records_rev();
+        let remembered: Option<Vec<SessionSummary>> = (self.companion.remembered != Some(rev))
+            .then(|| self.agents.remote_records().iter().map(summary).collect());
+        self.companion.remembered = Some(rev);
+        let (acts, interest, wanted, reopen, notices, companion) = {
             let mut b = bridge();
             pump(&mut b);
             let project_changed = self.companion.project.as_ref() != Some(&project);
-            if (sessions != self.companion.sent || project_changed || asks != self.companion.asks)
+            if (sessions != self.companion.sent
+                || project_changed
+                || asks != self.companion.asks
+                || remembered.is_some())
                 && let Some(w) = b.windows.iter_mut().find(|w| w.key == key)
             {
+                if let Some(r) = remembered {
+                    w.remembered = r;
+                }
                 w.sessions = sessions.clone();
                 w.summary = Some(project.clone());
                 w.asks = asks.clone();
@@ -857,23 +919,44 @@ impl Workbench {
             let (mine, others): (Vec<ActIn>, Vec<ActIn>) = std::mem::take(&mut b.acts)
                 .into_iter()
                 .partition(|a| for_window(a, &sessions, &own));
-            // An act no window takes (its session closed meanwhile) is
-            // refused rather than left waiting.
+            // An act no window takes is refused rather than left waiting.
+            // On a session closed meanwhile, that session opens again.
             let (others, orphans): (Vec<ActIn>, Vec<ActIn>) = others.into_iter().partition(|a| {
                 b.windows
                     .iter()
                     .any(|w| w.key != key && for_window(a, &w.sessions, &w.project))
             });
             b.acts = others;
-            if let Some(c) = &b.companion {
-                for a in orphans {
-                    c.act_done(a.ticket, Err(Refusal::UnknownSession {}));
+            let mut reopen: Vec<SessionRef> = Vec::new();
+            for a in orphans {
+                let closed = a.act.session.as_ref().map(|s| (s, opener(&b.windows, s)));
+                let refusal = match closed {
+                    Some((s, Some(k))) if k == key => {
+                        reopen.push(s.clone());
+                        Refusal::Failed {
+                            message: "The session was closed on the Mac. It's opening again: try again in a moment."
+                                .into(),
+                        }
+                    }
+                    Some((_, Some(_))) => {
+                        b.acts.push(a);
+                        continue;
+                    }
+                    _ => Refusal::UnknownSession {},
+                };
+                if let Some(c) = &b.companion {
+                    c.act_done(a.ticket, Err(refusal));
                 }
             }
             // Whole transcripts asked for again, of this window's sessions.
             let (wanted, rest): (Vec<SessionRef>, Vec<SessionRef>) = std::mem::take(&mut b.wanted)
                 .into_iter()
                 .partition(|s| sessions.iter().any(|x| x.id == *s));
+            // A closed one's is its agent's to replay: it's opened for it.
+            let (closed, rest): (Vec<SessionRef>, Vec<SessionRef>) = rest
+                .into_iter()
+                .partition(|s| opener(&b.windows, s) == Some(key));
+            reopen.extend(closed);
             // (An ask for a session no window has any more is dropped.)
             b.wanted = rest
                 .into_iter()
@@ -883,6 +966,7 @@ impl Workbench {
                 mine,
                 b.interest.clone(),
                 wanted,
+                reopen,
                 std::mem::take(&mut b.notices),
                 b.companion.clone(),
             )
@@ -910,10 +994,46 @@ impl Workbench {
         for s in &wanted {
             self.companion.transcripts.remove(s);
         }
+        for s in &reopen {
+            self.reopen_for_phone(tree, &companion, s);
+        }
         self.send_transcripts(&companion, &remote, &interest);
         self.send_choices(&companion, &interest);
         if answered {
             self.tell_phones_asks(tree);
+        }
+    }
+
+    /// Opens a closed session a phone opened, behind the tab shown; or
+    /// tells the phone why not, in the transcript's place.
+    fn reopen_for_phone(&mut self, tree: &mut WidgetTree, c: &Companion, s: &SessionRef) {
+        let opened = match self.agents.root_by(|r| project_id(r) == s.project) {
+            None => Err("This session isn't on the Mac any more.".to_string()),
+            // An agent runs what its project's settings say (D-750), and no
+            // one at the Mac is asked here.
+            Some(r) if r != self.root_dir && !crate::trust::is_trusted(&r) => Err(
+                "The Mac doesn't trust this session's project: open the project there first."
+                    .into(),
+            ),
+            Some(r) => self.agents.remote_open(tree, &r, &s.session),
+        };
+        match opened {
+            Ok(effects) => {
+                for e in effects {
+                    self.agent_effect(tree, e);
+                }
+                // Its agent starts on the next pass, frame or not.
+                if let Some(w) = &self.waker {
+                    w.wake();
+                }
+            }
+            Err(text) => c.set_transcript(
+                s.clone(),
+                vec![Entry {
+                    id: 0,
+                    body: EntryBody::Notice { text },
+                }],
+            ),
         }
     }
 
@@ -1173,14 +1293,19 @@ impl Workbench {
     ) {
         let now = Instant::now();
         let link = &mut self.companion;
-        link.transcripts.retain(|s, _| interest.contains(s));
+        // Not a closed one's: open again, its log counts from the start.
+        let open: HashSet<&SessionRef> = link.sent.iter().map(|s| &s.id).collect();
+        link.transcripts
+            .retain(|s, _| interest.contains(s) && open.contains(s));
         let mut later: Option<Instant> = None;
         for s in remote {
             let r = SessionRef {
                 project: project_id(&s.home),
                 session: s.id.clone(),
             };
-            if !interest.contains(&r) {
+            // Being replayed: given whole once it has been, not as it grows
+            // over what the phone kept of it.
+            if !interest.contains(&r) || s.loading {
                 continue;
             }
             let prev = link.transcripts.get(&r);
@@ -2082,8 +2207,37 @@ mod platform {
     }
 }
 
+/// Runs `c` as the companion, asked for `session`'s transcript with `acts`
+/// waiting, without a phone.
+#[cfg(test)]
+pub(crate) fn ask_for_tests(
+    c: Option<Arc<Companion>>,
+    session: Option<SessionRef>,
+    acts: Vec<ActIn>,
+) {
+    let mut b = bridge();
+    RUNNING.store(c.is_some(), Ordering::SeqCst);
+    b.companion = c;
+    b.interest = session.iter().cloned().collect();
+    b.wanted = session.into_iter().collect();
+    b.acts = acts;
+}
+
+#[cfg(test)]
+pub(crate) fn take_for_tests() -> Option<Arc<Companion>> {
+    bridge().companion.take()
+}
+
+/// What phones are told is there, by its ids.
+#[cfg(test)]
+pub(crate) fn published_for_tests() -> Vec<SessionRef> {
+    bridge().published.iter().map(|s| s.id.clone()).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    use oxide_companion::proto::msg::SessionState;
+
     use super::*;
 
     #[test]
@@ -2104,6 +2258,78 @@ mod tests {
         assert_eq!(name_for_phones("Mac\u{202E}kooB"), "MackooB");
         assert_eq!(name_for_phones(" \n"), "OxIDE");
         assert_eq!(name_for_phones(&"x".repeat(500)).chars().count(), MAX_NAME);
+    }
+
+    fn listed_as(project: &str, id: &str, state: SessionState, updated: u64) -> SessionSummary {
+        SessionSummary {
+            id: SessionRef {
+                project: project.into(),
+                session: id.into(),
+            },
+            project_name: project.into(),
+            agent: "Agent".into(),
+            title: id.into(),
+            state,
+            waiting: 0,
+            updated,
+        }
+    }
+
+    fn window(key: u64, project: &str, open: &[SessionSummary], all: &[SessionSummary]) -> Win {
+        Win {
+            key,
+            project: project.into(),
+            summary: None,
+            sessions: open.to_vec(),
+            remembered: all.to_vec(),
+            asks: Vec::new(),
+            preview: None,
+            files: Vec::new(),
+        }
+    }
+
+    /// Phones list every remembered session once, though each window
+    /// remembers every project's: the open ones first, as they are, then
+    /// those closed, the last used first.
+    #[test]
+    fn phones_list_open_and_closed_sessions_once() {
+        use SessionState::{Idle, Working};
+        let remembered = [
+            listed_as("p1", "old", Idle, 10),
+            listed_as("p1", "busy", Idle, 20),
+            listed_as("p2", "other", Idle, 30),
+        ];
+        let busy = listed_as("p1", "busy", Working, 20);
+        let windows = [
+            window(1, "p3", &[], &remembered),
+            window(2, "p1", std::slice::from_ref(&busy), &remembered),
+        ];
+        assert_eq!(
+            listed(&windows),
+            [busy, remembered[2].clone(), remembered[0].clone()]
+        );
+        assert!(listed(&[]).is_empty());
+    }
+
+    /// A closed session opens in its project's window, else in one that
+    /// lists it; an open one, or one no window knows, in none.
+    #[test]
+    fn a_closed_session_opens_in_its_projects_window() {
+        use SessionState::Idle;
+        let remembered = [
+            listed_as("p1", "a", Idle, 1),
+            listed_as("p1", "open", Idle, 2),
+            listed_as("p9", "away", Idle, 3),
+        ];
+        let windows = [
+            window(1, "p3", &remembered[1..2], &remembered),
+            window(2, "p1", &[], &remembered),
+        ];
+        assert_eq!(opener(&windows, &remembered[0].id), Some(2));
+        assert_eq!(opener(&windows, &remembered[1].id), None, "open already");
+        assert_eq!(opener(&windows, &remembered[2].id), Some(1));
+        let gone = listed_as("p1", "gone", Idle, 1);
+        assert_eq!(opener(&windows, &gone.id), None);
     }
 
     #[test]

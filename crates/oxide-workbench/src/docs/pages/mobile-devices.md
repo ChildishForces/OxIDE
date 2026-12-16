@@ -5,7 +5,7 @@ group: Agents
 order: 72
 summary: Following and answering your coding agents' sessions from the OxIDE app on your phone: turning it on, pairing a phone, what a phone may do, revoking it, the audit log, and how it's kept safe.
 ---
-The OxIDE app on your iPhone lists your coding agents' sessions in every open project, shows their transcripts as they work, and lets you answer their permission requests and questions, send prompts, stop them and start new ones. Your phone connects directly to your Mac, over your local network or your VPN: nothing goes through anyone else's server.
+The OxIDE app on your iPhone lists your coding agents' sessions in every recent project, open here or not, shows their transcripts as they work, and lets you answer their permission requests and questions, send prompts, stop them and start new ones. Your phone connects directly to your Mac, over your local network or your VPN: nothing goes through anyone else's server.
 
 It's off until you turn it on, and only phones you pair here can connect.
 
@@ -32,7 +32,7 @@ Each phone has its own permissions, which you choose when you pair it and change
 
 | Permission | Lets the phone | On at first |
 |---|---|---|
-| **Watch** | List the sessions, show their transcripts, and show what the Preview window shows and the files agents open | Yes |
+| **Watch** | List the sessions of every recent project, show their transcripts, and show what the Preview window shows and the files agents open | Yes |
 | **Answer** | Answer permission requests and questions, and allow or refuse what agents ask OxIDE to do (run, build, debug, push) | Yes |
 | **Prompt** | Send prompts (with pictures and videos), stop a session, choose its model, start a session in an open project, change the preview | Yes |
 | **Modes** | Switch a session's mode, and prompt or answer a session in a mode that asks less, such as Auto or Accept Edits | No |
@@ -41,6 +41,14 @@ Each phone has its own permissions, which you choose when you pair it and change
 Each agent names the modes that still ask before it runs tools, and those that ask less but don't skip permission requests altogether (such as Auto or Accept Edits). A phone may drive a session in one that asks less, or switch to one, only with the **Modes** permission; without it, it can watch and stop the session, and tells you where to allow it.
 
 Whatever the permissions, a phone never switches a session to a mode that skips permission requests, and it can't prompt or answer a session that's already in one: it can only watch and stop it. An agent that names no modes can only be watched from a phone.
+
+## Find a session
+
+The app lists the sessions Agent Sessions lists here: those open in a tab and those closed, of the open project and your other recent ones, grouped by project with the last used first. It keeps the list, so the sessions are there as soon as you open the app, and brings it up to date when it has connected. While your Mac can't be reached, the list doesn't say what each session is doing.
+
+Tap a session that's closed on your Mac and OxIDE opens it there, in a tab behind the one you're working in, so its agent can load it. That can take a few seconds; meanwhile the app shows its saved copy, if you've read the session on this phone before. A session whose project you haven't trusted on your Mac doesn't open from a phone. If no project is open on your Mac, open one first.
+
+A session that runs in its agent's own interface, in a Terminal tab, isn't listed.
 
 ## Read a session
 

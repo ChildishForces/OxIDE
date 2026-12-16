@@ -113,8 +113,18 @@ struct TranscriptView: View {
     /// The rows above the entries.
     private func notices(_ entries: [Entry]?) -> [ChatRow] {
         var rows: [ChatRow] = []
-        if app.cachedOnly.contains(ref) { rows.append(.cached) }
+        if app.cachedOnly.contains(ref) {
+            rows.append(
+                .cached(
+                    app.link != .connected
+                        ? "Saved copy. Your Mac can't be reached right now."
+                        : app.listing == .noProjects
+                            ? "Saved copy. No project is open on your Mac."
+                            : "Saved copy. Your Mac is loading the session."))
+        }
         switch entries {
+        case nil where app.link == .connected && app.listing == .noProjects:
+            rows.append(.placeholder("Open a project in OxIDE on your Mac to load this session."))
         case nil:
             rows.append(.placeholder(app.link == .connected ? "Loading…" : "Nothing saved for this session."))
         case let e? where e.isEmpty:
