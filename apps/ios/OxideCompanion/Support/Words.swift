@@ -82,7 +82,7 @@ extension Scope {
         case .watch: "see sessions"
         case .answer: "answer cards and questions"
         case .prompt: "send prompts or stop a turn"
-        case .modes: "change modes"
+        case .modes: "change modes, or drive a session in one that asks less, such as Auto"
         case .always: "allow always"
         }
     }

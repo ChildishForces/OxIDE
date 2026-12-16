@@ -34,10 +34,12 @@ Each phone has its own permissions, which you choose when you pair it and change
 | **Watch** | List the sessions and show their transcripts | Yes |
 | **Answer** | Answer permission requests and questions | Yes |
 | **Prompt** | Send prompts, stop a session, choose its model, start a session in an open project | Yes |
-| **Modes** | Switch a session's mode | No |
+| **Modes** | Switch a session's mode, and prompt or answer a session in a mode that asks less, such as Auto or Accept Edits | No |
 | **Allow Always** | Answer a permission request with Allow Always | No |
 
-Whatever the permissions, a phone never switches a session to a mode that skips permission requests, and it can't prompt or answer a session that's already in one: it can only watch and stop it. Each agent names the modes that still ask before it runs tools; an agent that names none can only be watched from a phone.
+Each agent names the modes that still ask before it runs tools, and those that ask less but don't skip permission requests altogether (such as Auto or Accept Edits). A phone may drive a session in one that asks less, or switch to one, only with the **Modes** permission; without it, it can watch and stop the session, and tells you where to allow it.
+
+Whatever the permissions, a phone never switches a session to a mode that skips permission requests, and it can't prompt or answer a session that's already in one: it can only watch and stop it. An agent that names no modes can only be watched from a phone.
 
 ## Start a session from your phone
 

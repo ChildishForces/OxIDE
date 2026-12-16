@@ -18205,6 +18205,7 @@ impl Workbench {
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         });
         // Keys live as long as the settings (declared once a run).
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
@@ -51955,6 +51956,7 @@ but your token has only been granted the: ['repo'] scopes."
             api_key_env: None,
             terminal: None,
             phone_modes: &[],
+            phone_modes_ask_less: &[],
         }]);
         tree.set_focus(None);
         for e in wb.agents.new_session(&mut tree, Some(0)) {
