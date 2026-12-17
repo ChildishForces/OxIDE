@@ -1,7 +1,7 @@
 //! Pictures and videos in your messages, shown (D-1137): a message keeps
 //! each attached picture or video as a link to its file
-//! (`[shot.png](file:///…)`, as agents replay them too), and its bubble
-//! shows them as thumbnails above the text. Click one to open it: a
+//! (`[shot.png](file:///…)`, as agents replay them too), and shows them as
+//! thumbnails above its bubble. Click one to open it: a
 //! picture in the image viewer, a video (or a picture the viewer can't
 //! read) in the system's app for it.
 //!
@@ -155,6 +155,49 @@ pub(super) fn split(text: &str) -> (String, Vec<PathBuf>) {
         tidy.push_str(l);
     }
     (tidy, media)
+}
+
+/// A message taken apart to be shown.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Message {
+    /// What was typed.
+    pub text: String,
+    /// Its pictures and videos.
+    pub media: Vec<PathBuf>,
+    /// Its other attachments' names: files, selections, commits.
+    pub files: Vec<String>,
+}
+
+/// A message's typed text apart from everything attached to it. Its other
+/// attachments are on a line of their own after the text, or, in a session
+/// an agent replays, links at its end (`[@main.rs](file:///…)`).
+pub(super) fn message(text: &str) -> Message {
+    use oxide_companion_proto::msg::split_attached;
+    let (text, media) = split(text);
+    let mut rest = text.as_str();
+    let mut replayed = Vec::new();
+    while let Some((before, name)) = replayed_link(rest) {
+        replayed.insert(0, name.to_string());
+        rest = before;
+    }
+    let (rest, mut files) = split_attached(rest);
+    files.extend(replayed);
+    let text = if files.is_empty() {
+        rest.to_string()
+    } else {
+        rest.trim_end().to_string()
+    };
+    Message { text, media, files }
+}
+
+/// The link to a file an agent replayed at `text`'s end: what's before it,
+/// and the file's name.
+fn replayed_link(text: &str) -> Option<(&str, &str)> {
+    let t = text.trim_end();
+    let start = t.rfind("[@")?;
+    let (name, url) = t[start + 2..].strip_suffix(')')?.split_once("](file://")?;
+    (!name.is_empty() && !name.contains(['\n', ']']) && !url.contains(['\n', ')']))
+        .then_some((&t[..start], name))
 }
 
 /// The file a `file://` URL's path names, if it's a picture or a video:
@@ -523,11 +566,14 @@ impl MediaStrip {
         })
     }
 
-    /// Tiles in rows of at most `width` (one row with none).
+    /// Tiles in rows of at most `width` (one row with none), each row
+    /// against the right edge, as your messages are.
     fn lay_out(&self, width: Option<f32>) -> (Vec<Rect>, (f32, f32)) {
         let sizes = self.sizes();
         let mut rects = Vec::with_capacity(sizes.len());
         let (mut x, mut y, mut row_h, mut max_w) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        // Where each row starts in `rects`, and its width.
+        let mut rows: Vec<(usize, f32)> = Vec::new();
         for (w, h) in sizes {
             let w = width.map_or(w, |m| w.min(m.max(MIN_W)));
             if x > 0.0 && width.is_some_and(|m| x + w > m) {
@@ -535,10 +581,25 @@ impl MediaStrip {
                 x = 0.0;
                 row_h = 0.0;
             }
+            if x == 0.0 {
+                rows.push((rects.len(), 0.0));
+            }
             rects.push(Rect::new(x, y, w, h));
             x += w + GAP;
+            if let Some(row) = rows.last_mut() {
+                row.1 = x - GAP;
+            }
             row_h = row_h.max(h);
             max_w = max_w.max(x - GAP);
+        }
+        // The strip may be wider than its widest row: it's first measured
+        // with everything in one.
+        let edge = width.map_or(max_w, |m| m.max(max_w));
+        for (k, &(start, w)) in rows.iter().enumerate() {
+            let end = rows.get(k + 1).map_or(rects.len(), |r| r.0);
+            rects[start..end]
+                .iter_mut()
+                .for_each(|r| r.x += (edge - w).floor());
         }
         (rects, (max_w, y + row_h))
     }
@@ -553,6 +614,12 @@ impl MediaStrip {
     #[cfg(test)]
     pub(super) fn loading_for_test(&self) -> bool {
         self.loading()
+    }
+
+    /// Where the tiles go in a strip `width` wide.
+    #[cfg(test)]
+    pub(super) fn tiles_for_test(&self, width: f32) -> Vec<Rect> {
+        self.lay_out(Some(width)).0
     }
 
     #[cfg(test)]
@@ -781,6 +848,31 @@ mod tests {
         let (text, media) = split(&format!("Look at this\n\n{l}"));
         assert_eq!(text, "Look at this");
         assert_eq!(media, vec![p.to_path_buf()]);
+    }
+
+    #[test]
+    fn a_message_comes_apart_from_everything_attached() {
+        let of = |text: &str| {
+            let m = message(text);
+            (m.text, m.media.len(), m.files.join("|"))
+        };
+        assert_eq!(
+            of("Fix it\n\n📎 `main.rs`, `a.rs:3-9`\n\n[s.png](file:///tmp/s.png)"),
+            ("Fix it".into(), 1, "main.rs|a.rs:3-9".into())
+        );
+        // Nothing typed.
+        assert_eq!(of("\n\n📎 `main.rs`"), ("".into(), 0, "main.rs".into()));
+        // As an agent replays it.
+        assert_eq!(
+            of(
+                "Fix it[@main.rs](file:///p/main.rs)[@s.png](file:///tmp/s.png)[@b.rs](file:///p/b.rs)"
+            ),
+            ("Fix it".into(), 1, "main.rs|b.rs".into())
+        );
+        // Typed text stays as it is, links in it too.
+        for text in ["See [@a](file:///a.rs) there", "📎 is a clip", "Plain\n"] {
+            assert_eq!(of(text), (text.into(), 0, "".into()));
+        }
     }
 
     #[test]

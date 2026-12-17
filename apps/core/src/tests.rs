@@ -1135,6 +1135,7 @@ fn the_cache_reads_back_what_it_wrote_and_nothing_else() {
                     name: "shot.png".into(),
                     video: false,
                 }],
+                files: vec!["main.rs".into(), "lib.rs:3-9".into()],
             },
         },
     ];
@@ -1151,6 +1152,7 @@ fn the_cache_reads_back_what_it_wrote_and_nothing_else() {
             body: EntryBody::User {
                 text: "nul\0".into(),
                 media: Vec::new(),
+                files: Vec::new(),
             }
         }])
         .is_err()
@@ -1228,7 +1230,7 @@ fn a_messages_picture_arrives() {
         pm::Entry {
             id: 2,
             body: pm::EntryBody::User {
-                text: "Look".into(),
+                text: "Look\n\n📎 `main.rs`".into(),
                 media: vec![pm::EntryMedia {
                     id: 7,
                     name: "shot.png".into(),
@@ -1241,10 +1243,14 @@ fn a_messages_picture_arrives() {
         Heard::Entry(
             _,
             Entry {
-                body: EntryBody::User { media, .. },
+                body: EntryBody::User { text, media, files },
                 ..
             },
-        ) => media.first().cloned(),
+        ) => {
+            // What's attached comes apart from the text.
+            assert_eq!((text.as_str(), files.join("|")), ("Look", "main.rs".into()));
+            media.first().cloned()
+        }
         _ => None,
     });
     assert_eq!(media.name, "shot.png");

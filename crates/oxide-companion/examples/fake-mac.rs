@@ -398,7 +398,8 @@ fn sessions() -> Vec<Session> {
                 entry(
                     1,
                     EntryBody::User {
-                        text: "Split the Pratt parser out of parse.rs.".into(),
+                        text: "Split the Pratt parser out of parse.rs.\n\n📎 `parse.rs`, `grammar.rs:120-164`"
+                            .into(),
                         media: Vec::new(),
                     },
                 ),

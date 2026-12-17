@@ -24,17 +24,20 @@ use crate::companion::name_for_phones;
 
 /// A message as a phone shows it: its text, and its pictures and videos
 /// (kept as links to files on this Mac, which the phone can't open) to ask
-/// for by id. Past the most a message may list, they're named on a line
-/// each after the text.
+/// for by id. Its other attachments, and pictures past the most a message
+/// may list, are named on the line after the text.
 fn phone_message(text: &str) -> EntryBody {
-    let (mut text, files) = super::media::split(text);
+    let super::media::Message {
+        text,
+        media: files,
+        files: mut named,
+    } = super::media::message(text);
     let name = |p: &Path| {
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
         name_for_phones(&name.unwrap_or_default())
     };
-    for p in files.iter().skip(MAX_MESSAGE_MEDIA) {
-        text.push_str(&format!("\n📎 {}", name(p)));
-    }
+    named.extend(files.iter().skip(MAX_MESSAGE_MEDIA).map(|p| name(p)));
+    let text = remote::with_attached(&text, &named);
     EntryBody::User {
         text: cut(&text, MAX_TEXT),
         media: files
@@ -1344,7 +1347,7 @@ mod tests {
             .collect();
         let (text, media) = list(&many);
         assert_eq!(media.len(), MAX_MESSAGE_MEDIA);
-        assert_eq!(text.trim(), format!("📎 {MAX_MESSAGE_MEDIA}.png"));
+        assert_eq!(text.trim(), format!("📎 `{MAX_MESSAGE_MEDIA}.png`"));
     }
 
     /// A message's picture is made for the phone by its id, and no file but

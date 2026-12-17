@@ -507,6 +507,8 @@ pub struct Entry {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EntryBody {
     User {
+        /// What was typed, then a line naming its other attachments
+        /// ([`split_attached`]).
         text: String,
         /// Its pictures and videos, which are files on the Mac.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -562,6 +564,34 @@ pub enum EntryBody {
     Notice {
         text: String,
     },
+}
+
+/// `text` with the attachments that aren't shown as pictures named after it,
+/// on a line of their own (📎 and each name as code), as a message keeps
+/// them. [`split_attached`] undoes it.
+pub fn with_attached(text: &str, names: &[String]) -> String {
+    if names.is_empty() {
+        return text.to_string();
+    }
+    let gap = if text.is_empty() { "" } else { "\n\n" };
+    format!("{text}{gap}📎 `{}`", names.join("`, `"))
+}
+
+/// A message's text without its last line, when that names attachments
+/// ([`with_attached`]), and those names.
+pub fn split_attached(text: &str) -> (&str, Vec<String>) {
+    let (before, line) = match text.rfind("\n\n") {
+        Some(k) => (&text[..k], &text[k + 2..]),
+        None => ("", text),
+    };
+    match line
+        .strip_prefix("📎 `")
+        .and_then(|l| l.strip_suffix('`'))
+        .filter(|l| !l.is_empty() && !l.contains('\n'))
+    {
+        Some(names) => (before, names.split("`, `").map(str::to_string).collect()),
+        None => (text, Vec::new()),
+    }
 }
 
 /// A picture or video in a message, to ask for with
