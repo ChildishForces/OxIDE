@@ -51,6 +51,8 @@ pub const ADDRESSES_KEY: &str = "companion.addresses";
 pub const PORT_KEY: &str = "companion.port";
 /// `24h`, `8h`, `1h` or `never`.
 pub const AUTO_OFF_KEY: &str = "companion.auto_off";
+/// Closed sessions a phone opens load without a tab here (D-1797501492).
+pub const NO_TAB_KEY: &str = "companion.load_without_tab";
 /// What [`Want::parse`] reads, and Turn On and Pair applies.
 const KEYS: [&str; 4] = [ENABLED_KEY, ADDRESSES_KEY, PORT_KEY, AUTO_OFF_KEY];
 pub const DEFAULT_PORT: u16 = 47_800;
@@ -84,6 +86,15 @@ pub fn settings() -> Vec<SettingDef> {
                     ("never", "Never"),
                 ],
                 "24h",
+            )
+        },
+        SettingDef {
+            help: "When you open a closed session on your phone, its agent loads it without adding a tab here. Open it from Agent Sessions to see it on this Mac. Off: it opens in a tab behind the one you're working in.",
+            ..SettingDef::bool(
+                NO_TAB_KEY,
+                "Load sessions opened on a phone without a tab",
+                PAGE,
+                true,
             )
         },
         SettingDef::button("companion.pair", "Pair a Device…", PAGE, PAIR),
@@ -749,6 +760,8 @@ pub struct Link {
     transcripts: HashMap<SessionRef, (u64, Vec<Entry>, Instant)>,
     /// A wake asked for, for a transcript held back by the rate.
     wake_due: Option<Instant>,
+    /// A wake asked for, to let go of sessions phones have left.
+    release_due: Option<Instant>,
     /// The pairing dialog and the devices' dialog, when this window shows
     /// them, and the window each is over.
     pairing: Option<(Over, PairDialog)>,
@@ -813,6 +826,17 @@ enum Applied {
 /// A transcript is sent again at most this often while it changes (a
 /// reply streaming in changes it every frame).
 const TRANSCRIPT_EVERY: Duration = Duration::from_millis(200);
+
+/// `waker` woken at `due`.
+fn wake_at(waker: oxide_ui::Waker, due: Instant) {
+    let wait = due.saturating_duration_since(Instant::now());
+    let _ = std::thread::Builder::new()
+        .name("companion-later".into())
+        .spawn(move || {
+            std::thread::sleep(wait);
+            waker.wake();
+        });
+}
 
 /// How long a session a phone started may take to open (an agent fetched
 /// by its package manager the first time takes a while) before the phone
@@ -920,6 +944,7 @@ impl Workbench {
             // Their phone was told the connection closed.
             self.companion.starting.clear();
             self.companion.project = None;
+            self.release_left(tree, &[]);
             return;
         }
         let Some(key) = self.companion.reg.as_ref().map(|r| r.0) else {
@@ -1075,6 +1100,7 @@ impl Workbench {
         for s in &reopen {
             self.reopen_for_phone(tree, &companion, s);
         }
+        self.release_left(tree, &interest);
         self.send_transcripts(&companion, &remote, &interest);
         self.send_choices(&companion, &interest);
         if answered {
@@ -1082,8 +1108,40 @@ impl Workbench {
         }
     }
 
-    /// Opens a closed session a phone opened, behind the tab shown; or
-    /// tells the phone why not, in the transcript's place.
+    /// Lets go of the sessions without a tab that phones have left
+    /// (`interest`: those they have open), or gives them one if the
+    /// setting now says so.
+    fn release_left(&mut self, tree: &mut WidgetTree, interest: &[SessionRef]) {
+        if !self.agents.any_without_tab() {
+            return;
+        }
+        if !self.settings.bool(NO_TAB_KEY) {
+            for e in self.agents.remote_give_tabs() {
+                self.agent_effect(tree, e);
+            }
+        }
+        let now = Instant::now();
+        let due = self.agents.release_left(tree, now, |root, id| {
+            interest
+                .iter()
+                .any(|s| s.session == id && s.project == project_id(root))
+        });
+        let Some(due) = due else {
+            return;
+        };
+        // One at a time: a transcript's wakes come and go meanwhile.
+        let coming = self.companion.release_due;
+        if coming.is_none_or(|d| d <= now || d > due)
+            && let Some(w) = &self.waker
+        {
+            self.companion.release_due = Some(due);
+            wake_at(w.clone(), due);
+        }
+    }
+
+    /// Opens a closed session a phone opened, without a tab or behind the
+    /// one shown, as the setting says; or tells the phone why not, in the
+    /// transcript's place.
     fn reopen_for_phone(&mut self, tree: &mut WidgetTree, c: &Companion, s: &SessionRef) {
         let opened = match self.agents.root_by(|r| project_id(r) == s.project) {
             None => Err("This session isn't on the Mac any more.".to_string()),
@@ -1093,7 +1151,10 @@ impl Workbench {
                 "The Mac doesn't trust this session's project: open the project there first."
                     .into(),
             ),
-            Some(r) => self.agents.remote_open(tree, &r, &s.session),
+            Some(r) => {
+                let tab = !self.settings.bool(NO_TAB_KEY);
+                self.agents.remote_open(tree, &r, &s.session, tab)
+            }
         };
         match opened {
             Ok(effects) => {
@@ -1445,13 +1506,7 @@ impl Workbench {
             return;
         };
         link.wake_due = Some(due);
-        let wait = due.saturating_duration_since(now);
-        let _ = std::thread::Builder::new()
-            .name("companion-later".into())
-            .spawn(move || {
-                std::thread::sleep(wait);
-                w.wake();
-            });
+        wake_at(w, due);
     }
 
     /// The title bar's phone button: shown while the companion is on in

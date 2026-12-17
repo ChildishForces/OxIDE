@@ -62,7 +62,11 @@ The dot at the top left of the list shows the connection to your Mac: filled whe
 
 If the app says that OxIDE on your Mac and the app are versions that can't work together, one is newer than the other: update both, and restart OxIDE if it was open. The phone stays paired.
 
-Tap a session that's closed on your Mac and OxIDE opens it there, in a tab behind the one you're working in, so its agent can load it. That can take a few seconds; meanwhile the app shows its saved copy, if you've read the session on this phone before. A session whose project you haven't trusted on your Mac doesn't open from a phone. If no project is open on your Mac, open one first.
+Tap a session that's closed on your Mac and its agent loads it there, without adding a tab to your editor. That can take a few seconds; meanwhile the app shows its saved copy, if you've read the session on this phone before. A session whose project you haven't trusted on your Mac doesn't open from a phone. If no project is open on your Mac, open one first.
+
+What you do in it from the phone doesn't add a tab either, even while its agent works. The Agent Sessions window shows what it's doing, and opening it there gives it a tab, with everything done from the phone in its transcript. A session you only read is closed again 10 minutes after you leave it.
+
+To have these sessions open in a tab behind the one you're working in instead, turn off **Load sessions opened on a phone without a tab** in **Settings ▸ Tools ▸ Mobile Devices**. Sessions you [start from your phone](doc:mobile-devices#start-a-session-from-your-phone) always open in a tab.
 
 A session that runs in its agent's own interface, in a Terminal tab, isn't listed.
 
