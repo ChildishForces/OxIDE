@@ -382,6 +382,8 @@ When it opens, a notification names those that aren't installed, are turned off,
 
 ## Not yet (later versions)
 
+The whole list, in order, is in [the plugin API roadmap](plugin-roadmap.md). The main parts:
+
 - Code that reads project files or runs programs, such as finding a server, run configurations or test-output readers.
 - UI: tool windows and panels.
 - Installing, removing or switching without a restart.

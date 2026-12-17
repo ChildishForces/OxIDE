@@ -1,6 +1,6 @@
 # Roadmap
 
-What's still to come for OxIDE. Finished work isn't kept here: each item is removed in the commit that finishes it, and how it was done is in [`docs/decisions/`](docs/decisions/README.md), [`docs/contributing/`](docs/contributing/README.md) and the git history. This file replaces `PLAN.md` (the original plan, whose proposal is now built), `GAPS.md` (the 2026-11-29 review against RustRover's help) and the finished work plans in `docs/` (D-1100). Git keeps all of them.
+What's still to come for OxIDE. The plugin API's open work has a file of its own, [`docs/plugin-roadmap.md`](docs/plugin-roadmap.md). Finished work isn't kept here: each item is removed in the commit that finishes it, and how it was done is in [`docs/decisions/`](docs/decisions/README.md), [`docs/contributing/`](docs/contributing/README.md) and the git history. This file replaces `PLAN.md` (the original plan, whose proposal is now built), `GAPS.md` (the 2026-11-29 review against RustRover's help) and the finished work plans in `docs/` (D-1100). Git keeps all of them.
 
 ## Direction
 
@@ -148,49 +148,8 @@ Low gaps placed here by S19 (D-918):
 
 ## Plugins
 
-**Goal:** a plugin API that covers what IntelliJ's extension points do for a language, an inspection or a tool, inside D-043's sandbox (D-1797045893).
+The plugin API's open work is in [`docs/plugin-roadmap.md`](docs/plugin-roadmap.md), and only there: its guardrails, its stages in order, and what waits on the maintainers' decisions (D-1797524143). The marketplace is below, in P5b.
 
-**Notes:** ADR 0025 is accepted with A1 (capabilities declared and consented), B1 (one optional interface per feature) and C1 (host-drawn prompts) (D-1797084764). Items marked *(ADR 0025)* follow it; the rest follow ADR 0018's rule (a contribution goes into `LanguageContributions` first, then the manifest or WIT). Each item is its own PR, documented in `docs/plugins.md`, with an example in `plugins/` where it's code.
-
-- [ ] A design system and a public component API for plugins' UI, starting with an ADR (maintainer, D-061).
-
-### 1. v1's code made first-class, and data mirrored
-
-- [ ] Plugin settings: `[[setting]]` in the manifest as `SettingDef`s, shown under Settings ▸ Plugins ▸ the plugin and passed to its calls; a small key-value store per plugin for state.
-- [ ] Data contributions mirrored in the manifest: file types by name and `#!` (`file_types`), New ▸ file kinds and project templates, live templates and postfix templates, typed pairs, dictionary words, documentation pages, a debug adapter (consented like a server), server requests and Optimize Imports' action, Terminal commands.
-- [ ] Coding agents from a plugin: an ACP agent's command line as `[[agent]]`, consented like a server (ADR 0014's agents as data).
-
-### 2. Reading the project *(ADR 0025)*
-
-- [ ] Documents and syntax trees as WIT resources, not copied text: tree-sitter queries run by the host (D-043's rule).
-- [ ] The project's files read only: list, read, and search through the trigram index.
-- [ ] Events: a file opened, changed or saved; the project opened; a commit about to be made (`commit_checks`, IntelliJ's `CheckinHandler`).
-
-### 3. Language features in code *(ADR 0025, B)*
-
-- [ ] Completion (`CompletionContributor`), merged with the server's.
-- [ ] Inlay hints, gutter markers and documentation (`InlayHintsProvider`, `LineMarkerProvider`, `DocumentationProvider`).
-- [ ] Go to declaration and references (`GotoDeclarationHandler`, `ReferenceContributor`).
-- [ ] Typing handlers (Enter, typed characters; `keys`), paste and drop handlers.
-- [ ] Formatting: an external formatter's command as data, then a formatter in code.
-
-### 4. Run, debug and test *(ADR 0025, A)*
-
-- [ ] Run configuration templates and runnables (`config_types`, `runnables`; IntelliJ's `ConfigurationType`, `RunConfigurationProducer`).
-- [ ] Test output readers for the test tree (IntelliJ's SM test runner's converters).
-
-### 5. Profiles *(ADR 0025, A)*
-
-- [ ] Detecting a project by its marker files as data, with excluded folders, nested files, folder kinds and project-file icons.
-- [ ] Profiles in code: project sync, Run Anything, a REPL, Build, libraries, background tasks.
-
-### 6. Prompts *(ADR 0025, C)*
-
-- [ ] Notifications with actions, a text prompt, a choose-from-list popup and progress, drawn by the host.
-
-### 7. Lifecycle
-
-- [ ] Installing, removing and switching plugins without rebuilding the window: the language API's leaked `&'static str`s go first (D-378).
 - [ ] **On hold:** OxIDE's own languages as native components installed separately (ADR 0020, D-562 to D-567). The native interface (C ABI or Rust ABI) is undecided; a Rust-dylib spike comes first.
 
 ## Small follow-ups
@@ -209,9 +168,7 @@ Parts the finished stages left out, each for the reason its decision gives:
 - [ ] PDF export: subset fonts, footnotes at the page's foot (D-1017).
 - [ ] Workspace edits to closed files bound to the text they were computed for: the writer checks the file's bytes again before replacing it, so a change another program made after the check isn't overwritten (D-1797096544).
 - [ ] Workspace edits that survive a crash mid-apply: a record of the files and folders an edit touched, read at startup to finish or undo it and clear its `.oxide-undo-` links (D-1797100823).
-- [ ] Plugin discovery reading a plugin's manifest and component as one snapshot: a replacement landing between the two reads is still possible, though installs now stage in hidden folders (D-1797094242).
 - [ ] A long agent session's earlier rows loaded without a hitch: a page added above rebuilds every shown row (they're matched by position) and lays out the whole log, about 30 ms with 600 simple rows; and the per-frame full layout seen in the live app (about 1.7 ms), its caller not yet found (D-1797279653).
-- [ ] Plugin removals interrupted after the folder was moved aside: found at startup and put back (not deleted: what was moved wasn't yet checked to be what the user agreed to remove), or kept and shown if the slot was taken meanwhile (D-1797206982).
 
 ## Later
 

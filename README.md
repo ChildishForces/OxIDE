@@ -230,6 +230,7 @@ All of these are described under "Verification" in `CLAUDE.md`.
 |---|---|
 | [`crates/oxide-workbench/src/docs/pages/`](crates/oxide-workbench/src/docs/pages/) | The user documentation, shown in **Help ▸ OxIDE Documentation**. Each language's pages are in its crate's `docs/` |
 | [`ROADMAP.md`](ROADMAP.md) | The direction, and everything still to build |
+| [`docs/plugin-roadmap.md`](docs/plugin-roadmap.md) | What's still to build of the plugin API, and its guardrails |
 | [`docs/contributing/`](docs/contributing/README.md) | The contribution guides: the rules and designs that hold in each area, with why, citing the decisions behind them |
 | [`docs/decisions/`](docs/decisions/README.md) | Every decision since December 2026, one file each (`D-<unix epoch>.md`), with why and when to revisit |
 | [`docs/adr/`](docs/adr/) | Architecture decision records |
