@@ -130,6 +130,7 @@ struct SessionListView: View {
         .onChange(of: app.listing) {
             guard app.listing == .live else { return }
             let delay = DebugLaunch.openFirstDelay()
+            defer { DebugLaunch.switchIfAsked(app) { path = $0 } }
             guard delay > 0 else { return DebugLaunch.openFirstIfAsked(app, path: &path) }
             Task {
                 try? await Task.sleep(for: .seconds(delay))
