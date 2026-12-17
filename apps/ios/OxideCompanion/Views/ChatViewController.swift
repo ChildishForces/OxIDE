@@ -20,6 +20,8 @@ enum ChatRow: Hashable {
     case ask(String)
     /// Steps in a row as one line, by the first one's id.
     case run(UInt64)
+    /// What the agent is doing, last while it works.
+    case working
 }
 
 /// The transcript's list and composer, for SwiftUI.
@@ -28,6 +30,8 @@ struct ChatView: UIViewControllerRepresentable {
     let notices: [ChatRow]
     let entries: [Entry]
     let asks: [Ask]
+    /// What the agent is doing ("Running a command…"), while it works.
+    let working: String?
     let app: AppModel
     /// What a tapped link does (`LinkGuard`'s confirmation).
     let openURL: OpenURLAction
@@ -37,7 +41,7 @@ struct ChatView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: ChatViewController, context: Context) {
-        controller.show(notices: notices, entries: entries, asks: asks)
+        controller.show(notices: notices, entries: entries, asks: asks, working: working)
     }
 }
 
@@ -46,11 +50,13 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     private let app: AppModel
     private let openURL: OpenURLAction
     private let list = ChatCollectionView(frame: .zero, collectionViewLayout: ChatViewController.layout())
+    private lazy var listRef = TranscriptListRef(list)
     private var source: UICollectionViewDiffableDataSource<Int, ChatRow>!
     private var composer: UIHostingController<AnyView>!
     /// The entries shown, by id, as the rows were last configured.
     private var entries: [UInt64: Entry] = [:]
     private var asks: [String: Ask] = [:]
+    private var working: String?
     /// The entries that start someone's part of a turn, with who: "You",
     /// or the agent's name (the desktop's actor labels).
     private var actors: [UInt64: String] = [:]
@@ -228,7 +234,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
 
     /// Shows the transcript's rows; entries that changed are configured again
     /// in place.
-    func show(notices: [ChatRow], entries all: [Entry], asks waiting: [Ask]) {
+    func show(notices: [ChatRow], entries all: [Entry], asks waiting: [Ask], working now: String?) {
         var (nextRuns, folded) = Self.fold(all)
         var next: [UInt64: Entry] = [:]
         var rows = notices
@@ -268,12 +274,16 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         // What an id asks never changes, so these are never configured again.
         asks = Dictionary(waiting.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         rows += waiting.map { .ask($0.id) }
+        if now != nil { rows.append(.working) }
+        if now != nil, working != nil, now != working { changed.append(.working) }
+        working = now
         // Only a live row or two animates in. The whole transcript (a saved
         // copy replaced by the Mac's, pages, a session that moved on while
         // it wasn't open) appears in place, at the bottom: animated, it
         // would slide the list down to it as the screen opens.
-        let before = Set(source.snapshot().itemIdentifiers)
-        let after = Set(rows)
+        let shownRows = source.snapshot().itemIdentifiers
+        let before = Set(shownRows).subtracting([.working])
+        let after = Set(rows).subtracting([.working])
         let moved = before.subtracting(after).count + after.subtracting(before).count
         let animate =
             shown && moved <= 2 && view.window != nil && transitionCoordinator == nil
@@ -281,7 +291,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         snapshot.appendSections([0])
         snapshot.appendItems(rows)
         // Only rows still shown: an entry may have joined a run.
-        snapshot.reconfigureItems(changed.filter(after.contains))
+        snapshot.reconfigureItems(changed.filter(rows.contains))
         source.apply(snapshot, animatingDifferences: animate)
         if !all.isEmpty { shown = true }
         if animate { keepBottom() } else { settle() }
@@ -327,6 +337,8 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
                 if let entry = entries[id] { EntryView(entry: entry, session: session, actor: actors[id]) }
             case .ask(let id):
                 if let ask = asks[id] { AskCard(ask: ask) }
+            case .working:
+                if let working { WorkingLine(label: working) }
             case .run(let id):
                 if let run = runs[id] { StepsView(run: run, session: session, open: openRuns) }
             }
@@ -344,6 +356,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         .environment(app)
         .environment(\.openURL, openURL)
         .environment(\.folding, folds)
+        .environment(\.transcriptList, listRef)
     }
 
     private static func layout() -> UICollectionViewCompositionalLayout {
@@ -507,6 +520,17 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     }
 }
 
+/// The list a row is in, for a row that animates its own height
+/// (`ChatCollectionView.followRows`). Weak, as the list holds its rows.
+final class TranscriptListRef {
+    weak var list: ChatCollectionView?
+    init(_ list: ChatCollectionView) { self.list = list }
+}
+
+extension EnvironmentValues {
+    @Entry var transcriptList: TranscriptListRef? = nil
+}
+
 /// A collection view that says when its content size changes, so the list
 /// can keep its bottom as rows arrive and size themselves.
 final class ChatCollectionView: UICollectionView {
@@ -517,8 +541,19 @@ final class ChatCollectionView: UICollectionView {
     /// cell, would show by jumping.
     var folding = false
 
+    /// Until when rows' new heights are taken as they come.
+    private var followingUntil: CFTimeInterval = 0
+
+    /// A row is about to animate its own height (a question sliding in): for
+    /// as long as that takes, the list lays out without animating. UIKit
+    /// would animate to each frame's height as well, and the row's frame
+    /// would trail its content.
+    func followRows() {
+        followingUntil = CACurrentMediaTime() + 1
+    }
+
     override func layoutSubviews() {
-        if folding {
+        if folding || CACurrentMediaTime() < followingUntil {
             UIView.performWithoutAnimation { super.layoutSubviews() }
         } else {
             super.layoutSubviews()

@@ -358,6 +358,20 @@ struct StepsView: View {
     }
 }
 
+/// What the agent is doing, shimmering, at the transcript's end for as long
+/// as it works (the desktop's `WorkingLine`).
+struct WorkingLine: View {
+    let label: String
+
+    var body: some View {
+        Text(label)
+            .font(Oxide.small)
+            .foregroundStyle(Oxide.textMuted)
+            .shimmering(true)
+            .frame(minHeight: 30)
+    }
+}
+
 extension View {
     /// The desktop's working shimmer: a lighter band sweeping across the
     /// text while `on`.

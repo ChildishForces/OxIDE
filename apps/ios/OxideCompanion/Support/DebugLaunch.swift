@@ -19,9 +19,14 @@
 // - `-previewNumber N`: the Nth one (from 1) instead.
 // - `-changePreview device|light|refresh`: makes that change 4 s later.
 // - `-openSession N`: opens the Nth session (from 1) instead of the first.
+// - `-switchSessions SECS`: that long after the first session opens, goes
+//   back to the list, into the next session and back to the first, staying
+//   2 s at each, as taps would.
 // - `-fillQuestion TEXT`: in the first open question, picks each choice's
 //   first option, or "Other" with TEXT where it's taken, and puts 60 in text
 //   fields.
+// - `-stepQuestion SECS`: then goes through its questions to the last and
+//   back to the first, one every SECS, as Next and Previous would.
 // - `-submitQuestion YES`: then submits it, 4 s later.
 // - `-composerText TEXT`: puts TEXT in the composer when a session opens.
 // - `-chatTop YES`: shows a session's transcript from its top, not pinned
@@ -48,7 +53,7 @@
 //   (and by `-startSession`), where the project can have one.
 
 #if DEBUG && targetEnvironment(simulator)
-import Foundation
+import SwiftUI
 
 @MainActor
 enum DebugLaunch {
@@ -163,6 +168,16 @@ enum DebugLaunch {
                 }
             }
             app.drafts[request] = draft
+            let pause = defaults.double(forKey: "stepQuestion")
+            if pause > 0 {
+                Task {
+                    let last = fields.count - 1
+                    for step in Array(0...last).dropFirst() + (0..<last).reversed() {
+                        try? await Task.sleep(for: .seconds(pause))
+                        withAnimation(QuestionCard.slide) { app.drafts[request]?.step = step }
+                    }
+                }
+            }
             guard defaults.bool(forKey: "submitQuestion") else { return }
             Task {
                 try? await Task.sleep(for: .seconds(4))
@@ -261,6 +276,23 @@ enum DebugLaunch {
             NewSession(
                 project: project.id, agent: agent.id, worktree: worktree && project.worktrees,
                 prompt: prompt == "-" ? "" : prompt))
+    }
+
+    private static var switched = false
+
+    /// `-switchSessions SECS`: another session, then the first again.
+    static func switchIfAsked(_ app: AppModel, show: @escaping ([SessionRef]) -> Void) {
+        let delay = UserDefaults.standard.double(forKey: "switchSessions")
+        guard delay > 0, opened, !switched, app.sessions.count > 1 else { return }
+        switched = true
+        let (first, second) = (app.sessions[0].id, app.sessions[1].id)
+        Task {
+            try? await Task.sleep(for: .seconds(delay))
+            for path in [[], [second], [], [first]] {
+                show(path)
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
     }
 
     static func openFirstIfAsked(_ app: AppModel, path: inout [SessionRef]) {

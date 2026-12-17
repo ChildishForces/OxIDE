@@ -32,7 +32,9 @@ struct SettingsView: View {
                             }
                         }
                         .swipeActions {
-                            Button("Forget", role: .destructive) { forgetting = mac }
+                            // Not `role: .destructive`: the list would take the
+                            // row away at once, before the dialog is answered.
+                            Button("Forget") { forgetting = mac }.tint(.red)
                         }
                     }
                     Button("Pair Another Mac", systemImage: "plus") { pairing = true }
@@ -63,7 +65,7 @@ struct SettingsView: View {
                 isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }),
                 titleVisibility: .visible, presenting: forgetting
             ) { mac in
-                Button("Forget", role: .destructive) { app.forget(mac.id) }
+                Button("Forget", role: .destructive) { withAnimation { app.forget(mac.id) } }
             } message: { _ in
                 Text("This iPhone's keys and saved transcripts for it are erased. To use it again, pair again.")
             }

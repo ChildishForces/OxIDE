@@ -52,7 +52,7 @@ A session that runs in its agent's own interface, in a Terminal tab, isn't liste
 
 ## Read a session
 
-A session's transcript reads as it does here. Steps the agent takes one after another are folded into one line that says what they did, such as "Ran 3 commands · Read 2 files"; tap it to list them, and tap a step to see what it printed. While the agent works, the line names the step it's on. Changes to files always stay in sight.
+A session's transcript reads as it does here. Steps the agent takes one after another are folded into one line that says what they did, such as "Ran 3 commands · Read 2 files"; tap it to list them, and tap a step to see what it printed. While the agent works, the line names the step it's on. Changes to files always stay in sight. While the agent works, the last line says what it's doing, such as "Running a command…" or "Thinking…", or that it's waiting for your answer.
 
 When an agent asks you to approve its plan, the whole plan shows above the buttons.
 
@@ -62,7 +62,7 @@ Above the app's message field, as beside the prompt here, are the session's mode
 
 ## Answer questions
 
-With the **Answer** permission, an agent's questions show in the transcript as they do on your Mac: each with its choices, what each one means and which is recommended. Tap your answers, or **Other** to type one of your own where the question takes it, then **Submit**; it turns on once every question has an answer. **Skip** declines the questions. Whichever of your Mac and your phone answers first counts.
+With the **Answer** permission, an agent's questions show in the transcript as they do on your Mac: each with its choices, what each one means and which is recommended. Tap your answers, or **Other** to type one of your own where the question takes it, then **Submit**; it turns on once every question has an answer. Several questions come one at a time: **Next** and **Previous** go between them, as does tapping the bars at the top, which are colored for the questions you've answered. **Skip** declines the questions. Whichever of your Mac and your phone answers first counts.
 
 ## Allow what agents ask OxIDE to do
 
