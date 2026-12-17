@@ -55,6 +55,8 @@
 //   on Start would.
 // - `-startWorktree YES`: New Worktree is chosen in the New Session sheet
 //   (and by `-startSession`), where the project can have one.
+// - `-showToasts N`: pushes N made-up toasts, one a second, from 3 s after
+//   the list appears (for many at once, or a whole stack in a screenshot).
 
 #if DEBUG && targetEnvironment(simulator)
 import SwiftUI
@@ -306,6 +308,33 @@ enum DebugLaunch {
             NewSession(
                 project: project.id, agent: agent.id, worktree: worktree && project.worktrees,
                 prompt: prompt == "-" ? "" : prompt))
+    }
+
+    private static var toasted = false
+
+    /// `-showToasts N`.
+    static func showToastsIfAsked(_ app: AppModel) async {
+        let n = UserDefaults.standard.integer(forKey: "showToasts")
+        guard n > 0, !toasted else { return }
+        toasted = true
+        try? await Task.sleep(for: .seconds(3))
+        let samples = [
+            Toast(key: "", level: .info, title: "Split the parser", body: "Agent has finished.", icon: "agentClaude"),
+            Toast(
+                key: "", level: .error, title: "Update the docs", body: "Agent stopped with an error."),
+            Toast(
+                key: "", level: .done, title: "Prompt sent to Fake Mac",
+                body: "Find out why the login test fails about one run in ten, and fix it without making the suite slower."),
+            Toast(
+                key: "", level: .attention, title: "Add rate limiting", body: "Agent is waiting for a response.",
+                icon: "agentClaude", action: .init(title: "Open") {}),
+        ]
+        for i in 0..<n {
+            var t = samples[i % samples.count]
+            t.key = "sample\(i)"
+            app.toaster.push(t)
+            try? await Task.sleep(for: .seconds(1))
+        }
     }
 
     private static var switched = false

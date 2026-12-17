@@ -16,7 +16,8 @@
 //! session started two seconds after it's asked for). Type a
 //! command and Return: `p` pairs again, `e` adds an agent message, `b`
 //! adds 30 long rows (for the chat's scrolling), `w` toggles the first
-//! session between working and waiting, `t` runs another command in it
+//! session between working and waiting (`w 2` the second, and so on),
+//! `i N` ends the Nth session's turn, `t` runs another command in it
 //! (its steps fold into one line), `d` adds a command that printed a lot to it,
 //! and a reply after it (for opening and closing it), `o` opens a file for the user to see in
 //! it, `s` streams a
@@ -705,7 +706,7 @@ fn main() {
         o.data.display()
     );
     println!(
-        "Commands: p pair, o open a file, e add a message, s stream a reply, b add 30 long rows, d add a long command, w toggle working, x close or open the windows, r revoke all, f forget all, l list, q quit"
+        "Commands: p pair, o open a file, e add a message, s stream a reply, b add 30 long rows, d add a long command, w [N] toggle working, i [N] end a turn, x close or open the windows, r revoke all, f forget all, l list, q quit"
     );
     let stdin_tx = tx.clone();
     std::thread::spawn(move || {
@@ -879,14 +880,23 @@ fn main() {
                     c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
                     println!("running step {next_id}");
                 }
-                "w" => {
-                    let s = &mut sessions[0].summary;
+                cmd if matches!(cmd.split(' ').next(), Some("w" | "i")) => {
+                    let mut words = cmd.split_whitespace();
+                    let ends = words.next() == Some("i");
+                    let n = words.next().and_then(|n| n.parse().ok()).unwrap_or(1usize);
+                    let Some(s) = n.checked_sub(1).and_then(|i| sessions.get_mut(i)) else {
+                        println!("no session {n}");
+                        continue;
+                    };
+                    let s = &mut s.summary;
                     s.state = match s.state {
+                        _ if ends => SessionState::Idle,
                         SessionState::Working => SessionState::Waiting,
                         _ => SessionState::Working,
                     };
+                    s.waiting = u32::from(s.state == SessionState::Waiting);
                     s.updated = now();
-                    println!("session 1 is {:?}", s.state);
+                    println!("session {n} is {:?}", s.state);
                     c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
                 }
                 "r" => {

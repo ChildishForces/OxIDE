@@ -15,8 +15,6 @@ struct TranscriptView: View {
     @State private var previewed: PreviewedProject?
     @State private var reading: OpenedFile?
     @State private var shown = false
-    /// The file the agent just opened, offered for a moment.
-    @State private var offered: OpenedFile?
 
     var body: some View {
         let entries = app.transcripts[ref] ?? []
@@ -71,7 +69,10 @@ struct TranscriptView: View {
         .onChange(of: app.files(of: ref).first) { old, new in
             // Not those there already as the session opens or reconnects.
             guard let new, shown, (old?.id ?? 0) < new.id else { return }
-            offered = new
+            app.toaster.push(
+                Toast(
+                    key: "file", level: .info, title: "Opened \(new.name)", icon: "docRead",
+                    action: .init(title: "Show") { reading = new }))
             #if DEBUG && targetEnvironment(simulator)
             if DebugLaunch.readOpened() {
                 Task {
@@ -85,34 +86,16 @@ struct TranscriptView: View {
             app.open(ref)
             shown = true
         }
-        .onDisappear { app.close(ref) }
-        .overlay(alignment: .top) {
-            VStack(spacing: 8) {
-                Toast()
-                if let f = offered {
-                    Button {
-                        offered = nil
-                        reading = f
-                    } label: {
-                        HStack(spacing: 6) {
-                            OxideIcon("docRead", size: 16)
-                            Text("Opened \(f.name)").lineLimit(1)
-                            Text("Show").foregroundStyle(Oxide.link)
-                        }
-                        .font(Oxide.smallMedium)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(.thinMaterial, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 8).padding(.horizontal, 24)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .task(id: f.id) {
-                        try? await Task.sleep(for: .seconds(6))
-                        if offered?.id == f.id { offered = nil }
-                    }
-                }
-            }
-            .animation(.snappy(duration: 0.25), value: offered)
+        .onDisappear {
+            app.close(ref)
+            // Its link shows the file here.
+            app.toaster.dismiss(key: "file")
+        }
+        // A toast's link led elsewhere: what's over the chat goes.
+        .onChange(of: app.destination) {
+            previewed = nil
+            reading = nil
+            app.viewedMedia = nil
         }
     }
 
@@ -164,26 +147,6 @@ struct TranscriptView: View {
             break
         }
         return rows
-    }
-}
-
-/// "Allow sent to My Mac." for a moment after an act is done.
-struct Toast: View {
-    @Environment(AppModel.self) private var app
-
-    var body: some View {
-        if let text = app.toast {
-            Text(text)
-                .font(Oxide.smallMedium)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(.thinMaterial, in: Capsule())
-                .padding(.top, 8)
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .task(id: text) {
-                    try? await Task.sleep(for: .seconds(2))
-                    app.toast = nil
-                }
-        }
     }
 }
 
