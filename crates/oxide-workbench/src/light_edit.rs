@@ -40,6 +40,8 @@ impl Workbench {
         }
         // Nothing to run: no configurations, no ▶ in the gutter.
         tree.set_hidden(self.run_widget, true);
+        // Nor a companion: it keeps no state.
+        self.companion.turned_on = None;
         self.run_markers.clear();
         for a in 0..self.areas.len() {
             if self.area_visible(tree, a) {

@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use oxide_render::{Icon, Quad, Rect, ShapedLine};
-use oxide_ui::kit::taffy::{Dimension, LengthPercentageAuto, Position, Style};
+use oxide_ui::kit::taffy::Style;
 use oxide_ui::kit::widgets::ui_style;
 use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
 use oxide_ui::theme;
@@ -59,7 +59,7 @@ pub enum Choice {
 }
 
 /// Between the parts.
-const PART_GAP: f32 = 4.0;
+pub const PART_GAP: f32 = 4.0;
 /// The chooser's insets, left and right (`MainToolbar.Dropdown`'s 10 and
 /// 6, D-188).
 const PAD: (f32, f32) = (10.0, 6.0);
@@ -289,23 +289,10 @@ impl Widget for RunWidget {
         })
     }
 
+    /// In the title bar's right group, which places it.
     fn style(&self) -> Style {
-        // Right-aligned over the title bar, whatever else is in its row.
         Style {
-            position: Position::Absolute,
-            inset: oxide_ui::kit::taffy::Rect {
-                left: LengthPercentageAuto::auto(),
-                // Left of the gear (D-327).
-                right: LengthPercentageAuto::length(
-                    crate::gear::right() + crate::gear::size() + crate::gear::GAP,
-                ),
-                top: LengthPercentageAuto::length(0.0),
-                bottom: LengthPercentageAuto::length(0.0),
-            },
-            size: oxide_ui::kit::taffy::Size {
-                width: Dimension::auto(),
-                height: Dimension::auto(),
-            },
+            flex_shrink: 0.0,
             ..Default::default()
         }
     }

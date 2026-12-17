@@ -20,7 +20,7 @@ When OxIDE starts while VoiceOver is running and screen reader support is off, a
 
 The widgets in the title bar and the status bar aren't in the usual Tab order, as in IntelliJ. To reach them:
 
-- {{action:ide.focusMainToolbar}} ({{keys:ide.focusMainToolbar}}) puts the keyboard focus on the title bar's first widget: the project, then the Git branch, the profile, the run configuration, Run, Debug and Stop, and the settings gear.
+- {{action:ide.focusMainToolbar}} ({{keys:ide.focusMainToolbar}}) puts the keyboard focus on the title bar's first widget: the project, then the Git branch, the profile, the phone button if it shows, the run configuration, Run, Debug and Stop, and the settings gear.
 - {{action:ide.focusStatusBar}} ({{keys:ide.focusStatusBar}}) does the same for the status bar: the breadcrumbs, background tasks, language services, and the file's line ending, encoding, indent and other buttons.
 
 A blue frame shows which widget has the focus, and a screen reader reads its name. Then:

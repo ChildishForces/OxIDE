@@ -331,6 +331,16 @@ section = "the-agent-sessions-window"
 settle = 5
 input = "action:toolwindow.agents;wait:1500"
 
+[[shot]]
+name = "phone-button"
+crop = [800, 0, 400, 44]
+page = "mobile-devices"
+section = "see-whether-a-phone-is-connected"
+input = "wait:500"
+[shot.env]
+# A connected phone stood in for: a snapshot never listens.
+OXIDE_SNAPSHOT_PHONE = "connected"
+
 # ── Customizing ────────────────────────────────────────────────────────
 
 [[shot]]

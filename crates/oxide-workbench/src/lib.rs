@@ -154,6 +154,7 @@ mod pair_dialog;
 mod params;
 mod partial;
 mod paste_checks;
+mod phone_button;
 pub mod plugins_page;
 pub mod postfix;
 mod pr_files;
@@ -1567,6 +1568,27 @@ impl EditorLook {
     }
 }
 
+/// The title bar's right group: right-aligned over the title bar, whatever
+/// else is in its row, left of the gear (D-327).
+fn right_group_style() -> Style {
+    Style {
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::CENTER,
+        gap: oxide_ui::kit::taffy::Size {
+            width: LengthPercentage::length(run_widget::PART_GAP),
+            height: LengthPercentage::length(0.0),
+        },
+        position: oxide_ui::kit::taffy::Position::Absolute,
+        inset: oxide_ui::kit::taffy::Rect {
+            left: LengthPercentageAuto::auto(),
+            right: LengthPercentageAuto::length(gear::right() + gear::size() + gear::GAP),
+            top: LengthPercentageAuto::length(0.0),
+            bottom: LengthPercentageAuto::length(0.0),
+        },
+        ..Default::default()
+    }
+}
+
 /// The status bar's widgets (S21), as its menu lists them: id, title.
 const STATUS_WIDGETS: &[(&str, &str)] = &[
     ("tasks", "Background Tasks"),
@@ -1580,7 +1602,6 @@ const STATUS_WIDGETS: &[(&str, &str)] = &[
     ("file_choices", "File's Language Choices"),
     ("power_save", "Power Save Mode"),
     ("errors", "IDE Internal Errors"),
-    ("companion", "Connected Phones"),
 ];
 
 /// The indent a Code Style ▸ Indents by language entry gives `path`
@@ -3431,6 +3452,11 @@ pub struct Workbench {
     /// Run…/Debug…).
     run_configs: run_configs::RunConfigs,
     run_widget: WidgetId,
+    /// The title bar's right group: the phones' button (D-1797498707), its
+    /// click, and the run widget.
+    right_group: WidgetId,
+    phone_button: WidgetId,
+    phone_clicked: Rc<std::cell::Cell<bool>>,
     /// The title bar's gear (D-327), its click, and its open menu.
     gear: WidgetId,
     /// Configure Format's form (S26): the file and its language's format.
@@ -4388,7 +4414,17 @@ impl Workbench {
         tree.set_hidden(safe_button, true);
         // The run widget, right-aligned in the title bar (ADR 0010).
         let run_clicks: Rc<RefCell<Vec<run_widget::Click>>> = Rc::default();
-        let run_widget = tree.add_child(title_row, run_widget::RunWidget::new(run_clicks.clone()));
+        // The phones' button (D-1797498707) left of it, hidden while the
+        // mobile companion is off.
+        let right_group = tree.add_child(title_row, Panel::new(right_group_style()).pass_through());
+        let phone_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
+        let phone_button = tree.add_child(
+            right_group,
+            phone_button::PhoneButton::new(phone_clicked.clone()),
+        );
+        tree.set_hidden(phone_button, true);
+        let run_widget =
+            tree.add_child(right_group, run_widget::RunWidget::new(run_clicks.clone()));
         // The gear, at the title bar's right end (D-327).
         let gear_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>> = Rc::default();
         let gear = tree.add_child(title_row, gear::Gear::new(gear_clicked.clone()));
@@ -5535,6 +5571,9 @@ impl Workbench {
             settings_gen: 0,
             debug_adapters: Vec::new(),
             run_configs: run_configs::RunConfigs::default(),
+            right_group,
+            phone_button,
+            phone_clicked,
             run_widget,
             gear,
             gear_clicked,
@@ -6508,6 +6547,10 @@ impl Workbench {
         };
         if let Some(p) = tree.get_mut::<Panel>(self.title_row) {
             p.style.size.height = Dimension::length(header);
+        }
+        // Left of the gear, whose size follows the density.
+        if let Some(p) = tree.get_mut::<Panel>(self.right_group) {
+            p.style = right_group_style();
         }
         // Its font follows the density: measured again.
         let _ = tree.get_mut::<project_widget::ProjectWidget>(self.project_widget);
@@ -12556,6 +12599,7 @@ impl Workbench {
                 if let Some(b) = self.safe.button {
                     single(tree, b, "Safe Mode", &mut out);
                 }
+                single(tree, self.phone_button, "Mobile devices", &mut out);
                 if let Some(w) = tree.get_mut_quiet::<run_widget::RunWidget>(self.run_widget) {
                     out.extend(w.items());
                 }
@@ -26743,10 +26787,6 @@ impl Workbench {
                 self.perform_action_without_cx(tree, &TOGGLE_READ_ONLY);
                 continue;
             }
-            if b == Button::Companion {
-                self.companion_status_clicked(tree);
-                continue;
-            }
             if b == Button::Errors {
                 if self.errors_dialog.is_none() {
                     self.errors_dialog =
@@ -26756,11 +26796,7 @@ impl Workbench {
             }
             let Some(f) = format else { continue };
             match b {
-                Button::Choice(_)
-                | Button::FileChoice(_)
-                | Button::Errors
-                | Button::ReadOnly
-                | Button::Companion => {}
+                Button::Choice(_) | Button::FileChoice(_) | Button::Errors | Button::ReadOnly => {}
                 Button::Position => self.show_goto_line(tree),
                 Button::LineEnding => {
                     let rows = vec![
@@ -35030,12 +35066,6 @@ impl Workbench {
                 Button::Errors,
             ));
         }
-        // Phones connected to the mobile companion (ADR 0026).
-        if shown("companion")
-            && let Some(text) = self.companion_status()
-        {
-            segments.push(Segment::button(text, Button::Companion));
-        }
         // The Git branch is the title bar's (D-257); not here too (D-560).
         if tree
             .get_mut_quiet::<status::Segments>(self.status_right)
@@ -38306,6 +38336,7 @@ impl WindowDelegate for Workbench {
         self.run_settings(tree);
         self.run_tasks(tree, Some(cx.waker()));
         self.run_companion(tree);
+        self.run_phone_button(tree);
         let gotos: Vec<Goto> = self.handle.goto_queue.borrow_mut().drain(..).collect();
         for (path, at) in gotos {
             self.jump(tree, &path, Some(at));
@@ -38766,6 +38797,7 @@ impl WindowDelegate for Workbench {
         self.run_tasks(tree, None);
         step.done("wake: run_tasks");
         self.run_companion(tree);
+        self.run_phone_button(tree);
         step.done("wake: run_companion");
         // Something held in Safe Mode asks to trust the project (D-750).
         self.run_safe_mode(tree);
@@ -53423,6 +53455,61 @@ but your token has only been granted the: ['repo'] scopes."
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The title bar's phone button (D-1797498707): there only while the
+    /// companion is on in Settings, left of the run widget, which keeps its
+    /// place; it says how the companion stands, and a click opens the
+    /// devices.
+    #[test]
+    fn the_title_bar_shows_the_phones_while_the_companion_is_on() {
+        use phone_button::{PhoneButton, PhoneStatus};
+        let (mut tree, mut wb, dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        wb.title_height = 40.0;
+        wb.apply_density(&mut tree);
+        wb.run_phone_button(&mut tree);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        assert!(tree.is_hidden(wb.phone_button), "off");
+        let run = tree.frame(wb.run_widget);
+        let gear = tree.frame(wb.gear);
+        assert_eq!(run.x + run.w + gear::GAP, gear.x);
+
+        let stopped = PhoneStatus::Stopped("Not listening: no network".into());
+        for s in [
+            PhoneStatus::Waiting { paired: true },
+            PhoneStatus::Connected(vec!["My iPhone".into()]),
+            stopped,
+        ] {
+            wb.companion.turned_on = Some(companion::TurnedOn::StandIn(s.clone()));
+            wb.run_phone_button(&mut tree);
+            let b = tree.get_mut_quiet::<PhoneButton>(wb.phone_button).unwrap();
+            assert_eq!(*b.status(), s);
+        }
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        assert!(!tree.is_hidden(wb.phone_button));
+        assert_eq!(tree.frame(wb.run_widget), run, "the run widget stays");
+        let b = tree.frame(wb.phone_button);
+        assert_eq!(b.x + b.w + run_widget::PART_GAP, run.x);
+        let items = wb.bar_items(&mut tree, bar_focus::Bar::Title);
+        assert!(
+            items
+                .iter()
+                .any(|(_, n)| n == "Mobile devices: Not listening: no network"),
+            "{items:?}"
+        );
+
+        let overlays = tree.overlays().len();
+        let at = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+        tree.mouse_down(at, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(at, winit::event::MouseButton::Left);
+        wb.run_phone_button(&mut tree);
+        assert_eq!(tree.overlays().len(), overlays + 1, "the devices");
+
+        wb.companion.turned_on = None;
+        wb.run_phone_button(&mut tree);
+        assert!(tree.is_hidden(wb.phone_button), "off again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A closed session is listed for phones; one a phone opens opens here
     /// in a tab behind the one shown, once, its project's window doing it,
     /// and so does one closed since that a phone's act is for.
@@ -53494,6 +53581,16 @@ but your token has only been granted the: ['repo'] scopes."
         )
         .unwrap();
         companion::ask_for_tests(Some(std::sync::Arc::new(c)), None, Vec::new());
+        // The title bar's button, of a companion that runs (D-1797498707).
+        wb.companion.turned_on = Some(companion::TurnedOn::Listening);
+        wb.run_phone_button(&mut tree);
+        assert_eq!(
+            *tree
+                .get_mut_quiet::<phone_button::PhoneButton>(wb.phone_button)
+                .unwrap()
+                .status(),
+            phone_button::PhoneStatus::Waiting { paired: false }
+        );
         let tabs = wb.editors.docs.len();
         let shown = wb.editors.active().map(|d| d.path.clone());
         wb.run_companion(&mut tree);

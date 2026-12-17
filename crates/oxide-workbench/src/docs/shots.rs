@@ -153,6 +153,13 @@ pub const SCREENSHOTS: &[Screenshot] = &[
         video: None,
     },
     Screenshot {
+        page: "mobile-devices",
+        name: "phone-button",
+        light: include_bytes!("images/phone-button.light.png"),
+        dark: include_bytes!("images/phone-button.dark.png"),
+        video: None,
+    },
+    Screenshot {
         page: "problems",
         name: "problems-window",
         light: include_bytes!("images/problems-window.light.png"),

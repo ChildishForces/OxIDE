@@ -164,6 +164,7 @@ A project window has these parts:
 - **The project**, at the left: its initials and name. Click it for the projects popup: **Search projects**, **New Project…**, **Open…**, **Clone Repository…**, and your [recent projects](doc:getting-started#the-welcome-screen) (this one left out). Click a project, or select it with ↑ and ↓ and press Enter, to open it in a window of its own. Right-click one for **Open**, **Show in Finder**, **Copy Path** and **Remove from Recent Projects**.
 - **The Git branch**, after the project: click it for the Branches popup. See [Git](doc:git).
 - **The profile picker**, after the branch: **Automatic** uses every [profile](doc:languages-and-profiles) that fits the project; choose one profile to use only that one. The choice is remembered with the project and applies at once.
+- **The phone button**, left of the run widget while phones may connect: whether one is connected. See [Mobile devices](doc:mobile-devices#see-whether-a-phone-is-connected).
 - **The run widget**, at the right: the selected run configuration, with Run, Debug and Stop. See [Run configurations](doc:run-configurations).
 - **The gear**, at the far right: **Settings…**, **Theme ▸**, **Keymap ▸** and **View Mode ▸ Full Screen**.
 

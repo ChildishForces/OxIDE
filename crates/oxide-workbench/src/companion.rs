@@ -3,7 +3,7 @@
 //! says, gives it every window's agent sessions and the transcripts a
 //! phone has open, hands each phone's act to the window whose session it
 //! is (`Agents::remote_act`, the chat tab's own paths), and shows pairing,
-//! the devices, the status bar's indicator and the notices.
+//! the devices, the title bar's phone button and the notices.
 //!
 //! One companion serves every project window (it listens on one port);
 //! each window registers, publishes its sessions, and takes the acts for
@@ -39,6 +39,7 @@ use oxide_ui::theme;
 use crate::Workbench;
 use crate::mcp_pages::{column, row};
 use crate::pair_dialog::{self, Badge, Chosen, ScopeField};
+use crate::phone_button::{PhoneButton, PhoneStatus};
 use crate::settings::{Scope, SettingDef};
 
 /// Settings ▸ Tools ▸ Mobile Devices.
@@ -215,7 +216,8 @@ type Confirm = (WidgetId, Rc<Cell<Option<usize>>>, DeviceId);
 
 static WAKERS: LazyLock<Mutex<Vec<(u64, Wake)>>> = LazyLock::new(Mutex::default);
 static NEXT: AtomicU64 = AtomicU64::new(1);
-/// Bumped whenever what the dialogs and the status bar show changes.
+/// Bumped whenever what the dialogs and the title bar's button show
+/// changes.
 static VERSION: AtomicU64 = AtomicU64::new(0);
 /// A companion is running (checked each frame without a lock).
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -441,7 +443,7 @@ pub(crate) fn previews_watched() -> bool {
 }
 
 /// The companion's events, sorted: acts to their windows, the rest to
-/// the dialogs, the status bar and the notices.
+/// the dialogs, the title bar's button and the notices.
 fn pump(b: &mut Bridge) {
     let Some(c) = b.companion.clone() else {
         return;
@@ -655,7 +657,7 @@ pub(crate) fn name_for_phones(s: &str) -> String {
     }
 }
 
-/// What the Settings page and the status bar say of it.
+/// What the devices' dialog says of it.
 pub fn state_text() -> String {
     let b = bridge();
     if let Some(e) = &b.error {
@@ -680,12 +682,34 @@ pub fn state_text() -> String {
     }
 }
 
-/// How many phones are connected now.
-pub fn connected() -> usize {
-    if !RUNNING.load(Ordering::SeqCst) {
-        return 0;
+/// How the companion stands, for the title bar's button.
+fn phone_status(b: &Bridge) -> PhoneStatus {
+    if let Some(e) = &b.error {
+        return PhoneStatus::Stopped(format!("Not listening: {e}"));
     }
-    bridge().connected.len()
+    if b.turned_off {
+        return PhoneStatus::Stopped("Turned off: no phone connected for a while.".into());
+    }
+    if b.busy || b.companion.is_none() {
+        return PhoneStatus::Starting;
+    }
+    if b.connected.is_empty() {
+        return PhoneStatus::Waiting {
+            paired: b.devices.iter().any(|d| !d.is_revoked()),
+        };
+    }
+    let mut names: Vec<String> = b
+        .connected
+        .keys()
+        .map(|id| {
+            b.devices
+                .iter()
+                .find(|d| d.id == *id)
+                .map_or_else(|| "A phone".to_string(), |d| d.name.clone())
+        })
+        .collect();
+    names.sort();
+    PhoneStatus::Connected(names)
 }
 
 pub fn running() -> bool {
@@ -698,11 +722,25 @@ fn companion() -> Option<Arc<Companion>> {
 
 // --- A window's part --------------------------------------------------------
 
+/// What a window's settings made of the companion, when they turn it on.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TurnedOn {
+    Listening,
+    /// They can't be followed: why.
+    Failed(String),
+    /// A snapshot's (`OXIDE_SNAPSHOT_PHONE`): nothing listens.
+    StandIn(PhoneStatus),
+}
+
 /// A window's link to the bridge: its registration, and what it last
 /// sent of each transcript a phone has open.
 #[derive(Default)]
 pub struct Link {
     pub(crate) reg: Option<Registration>,
+    /// `None`: off in Settings, or a window that doesn't run it.
+    pub(crate) turned_on: Option<TurnedOn>,
+    /// What the title bar's button was last worked out from.
+    button_shown: Option<(u64, Option<TurnedOn>)>,
     sent: Vec<SessionSummary>,
     /// The sessions remembered as last given, by their revision
     /// ([`crate::agents::Agents::records_rev`]).
@@ -827,17 +865,26 @@ impl Workbench {
     /// The companion turned on or off as the settings say. Only a window
     /// that keeps its state runs it (not a headless snapshot's).
     pub(crate) fn apply_companion_settings(&mut self) {
+        if let Ok(name) = std::env::var("OXIDE_SNAPSHOT_PHONE") {
+            self.companion.turned_on = PhoneStatus::stand_in(&name).map(TurnedOn::StandIn);
+            return;
+        }
         if !self.persist || self.waker.is_none() {
             return;
         }
+        self.companion.turned_on = None;
         let want = if self.settings.bool(ENABLED_KEY) {
             match Want::parse(
                 &self.settings.text(ADDRESSES_KEY),
                 self.settings.int(PORT_KEY),
                 &self.settings.text(AUTO_OFF_KEY),
             ) {
-                Ok(w) => Some(w),
+                Ok(w) => {
+                    self.companion.turned_on = Some(TurnedOn::Listening);
+                    Some(w)
+                }
                 Err(e) => {
+                    self.companion.turned_on = Some(TurnedOn::Failed(e.clone()));
                     self.notice = Some(format!("Mobile Devices: {e}"));
                     None
                 }
@@ -1407,21 +1454,33 @@ impl Workbench {
             });
     }
 
-    /// The status bar's phone indicator: shown while a phone is connected.
-    pub(crate) fn companion_status(&mut self) -> Option<String> {
-        let n = connected();
-        (n > 0).then(|| {
-            if n == 1 {
-                "Phone connected".into()
-            } else {
-                format!("{n} phones connected")
-            }
-        })
-    }
-
-    /// The status bar's indicator clicked: the devices.
-    pub(crate) fn companion_status_clicked(&mut self, tree: &mut WidgetTree) {
-        self.show_devices_dialog(tree);
+    /// The title bar's phone button: shown while the companion is on in
+    /// Settings, as it stands now; a click opens the devices. Worked out
+    /// again only when something changed.
+    pub(crate) fn run_phone_button(&mut self, tree: &mut WidgetTree) {
+        if self.phone_clicked.take() {
+            self.show_devices_dialog(tree);
+        }
+        let key = (version(), self.companion.turned_on.clone());
+        if self.companion.button_shown.as_ref() == Some(&key) {
+            return;
+        }
+        let status = match &key.1 {
+            None => None,
+            Some(TurnedOn::Listening) => Some(phone_status(&bridge())),
+            Some(TurnedOn::Failed(e)) => Some(PhoneStatus::Stopped(format!("Not listening: {e}"))),
+            Some(TurnedOn::StandIn(s)) => Some(s.clone()),
+        };
+        self.companion.button_shown = Some(key);
+        tree.set_hidden(self.phone_button, status.is_none());
+        if let Some(status) = status
+            && tree
+                .get_mut_quiet::<PhoneButton>(self.phone_button)
+                .is_some_and(|b| *b.status() != status)
+            && let Some(b) = tree.get_mut::<PhoneButton>(self.phone_button)
+        {
+            b.set_status(status);
+        }
     }
 
     // --- Pairing ------------------------------------------------------------
@@ -1828,7 +1887,25 @@ impl Workbench {
                 .map(|c| c.devices())
                 .unwrap_or_else(|| bridge().devices.clone());
             let connected: Vec<DeviceId> = bridge().connected.keys().copied().collect();
-            build_devices(tree, body, &devices, &connected, &d.reqs, c.is_none());
+            // Not listening: what to do about it, after the line saying why.
+            let (state, off) = match &self.companion.turned_on {
+                Some(TurnedOn::Failed(e)) => (
+                    format!("Not listening: {e}"),
+                    Some("Correct it in Settings ▸ Tools ▸ Mobile Devices."),
+                ),
+                _ if c.is_some() => (state_text(), None),
+                Some(_) => (
+                    state_text(),
+                    Some(
+                        "To start it again, turn it off and on in Settings ▸ Tools ▸ Mobile Devices, with Apply after each.",
+                    ),
+                ),
+                None => (
+                    state_text(),
+                    Some("Turn on Mobile Devices in Settings to manage the paired phones."),
+                ),
+            };
+            build_devices(tree, body, &devices, &connected, &d.reqs, &state, off);
         }
         self.companion.devices = Some((over, d));
         if let Some(path) = open_log {
@@ -2118,27 +2195,21 @@ fn build_devices(
     devices: &[Device],
     connected: &[DeviceId],
     reqs: &Rc<RefCell<Vec<DeviceReq>>>,
-    off: bool,
+    state: &str,
+    off: Option<&str>,
 ) {
     for c in tree.children(body).to_vec() {
         tree.remove(c);
     }
-    tree.add_child(
-        body,
-        Label::new(state_text()).color(theme::UI_TEXT_SECONDARY),
-    );
-    if off {
-        tree.add_child(
-            body,
-            Label::new("Turn on Mobile Devices in Settings to manage the paired phones.")
-                .color(theme::UI_TEXT_SECONDARY),
-        );
+    tree.add_child(body, Label::new(state).color(theme::UI_TEXT_SECONDARY));
+    if let Some(hint) = off {
+        tree.add_child(body, Label::new(hint).color(theme::UI_TEXT_SECONDARY));
         return;
     }
     if devices.is_empty() {
         tree.add_child(
             body,
-            Label::new("No phone is paired. Use Pair a Device… to add one."),
+            Label::new("No phone is paired. Add one with Pair a Device… in Settings ▸ Tools ▸ Mobile Devices."),
         );
     }
     for d in devices {
@@ -2361,6 +2432,27 @@ mod tests {
         assert_eq!(opener(&windows, &remembered[2].id), Some(1));
         let gone = listed_as("p1", "gone", Idle, 1);
         assert_eq!(opener(&windows, &gone.id), None);
+    }
+
+    #[test]
+    fn the_button_says_how_the_companion_stands() {
+        let mut b = Bridge {
+            busy: true,
+            ..Default::default()
+        };
+        assert_eq!(phone_status(&b), PhoneStatus::Starting);
+        b.busy = false;
+        b.turned_off = true;
+        assert!(matches!(phone_status(&b), PhoneStatus::Stopped(w) if w.starts_with("Turned off")));
+        b.error = Some("the port is taken".into());
+        assert_eq!(
+            phone_status(&b),
+            PhoneStatus::Stopped("Not listening: the port is taken".into())
+        );
+        let names = |n: &[&str]| PhoneStatus::Connected(n.iter().map(|s| s.to_string()).collect());
+        assert_eq!(names(&["A"]).text(), "A is connected");
+        assert_eq!(names(&["A", "B"]).text(), "A and B are connected");
+        assert_eq!(names(&["A", "B", "C"]).text(), "3 phones are connected");
     }
 
     #[test]
