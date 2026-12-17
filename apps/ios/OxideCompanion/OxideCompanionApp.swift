@@ -25,7 +25,15 @@ struct OxideCompanionApp: App {
                 .environment(app)
                 .environment(lock)
                 .overlay {
-                    if phase != .active { PrivacyCover() }
+                    if phase != .active {
+                        // Still opening: the launch screen stays, behind
+                        // Face ID's prompt too.
+                        if lock.state == .locked || lock.state == .unlocking {
+                            LaunchView()
+                        } else {
+                            PrivacyCover()
+                        }
+                    }
                 }
                 .task {
                     await app.start()
@@ -64,8 +72,8 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if !app.ready {
-                ProgressView("Starting…")
+            if !app.ready || lock.state == .unlocking {
+                LaunchView(spins: !app.ready)
             } else if lock.state != .unlocked {
                 LockView()
             } else if app.macs.isEmpty {
@@ -99,6 +107,32 @@ struct RootView: View {
     }
 }
 
+/// The launch screen (`UILaunchScreen` in `Config/Info.plist`), drawn by the
+/// app until it's ready: the app icon at the same size in the middle of the
+/// whole screen, so nothing moves when one takes over from the other.
+struct LaunchView: View {
+    /// Whether a spinner joins the icon when this takes over a second.
+    var spins = false
+    @State private var slow = false
+
+    var body: some View {
+        ZStack {
+            Oxide.background
+            Image("appIcon")
+                .overlay(alignment: .bottom) {
+                    if spins && slow { ProgressView().offset(y: 52) }
+                }
+        }
+        .ignoresSafeArea()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Starting…")
+        .task {
+            try? await Task.sleep(for: .seconds(1))
+            slow = !Task.isCancelled
+        }
+    }
+}
+
 struct LockView: View {
     @Environment(AppLock.self) private var lock
 
@@ -113,8 +147,6 @@ struct LockView: View {
             case .failed(let why):
                 Text(why).foregroundStyle(Oxide.textSecondary).multilineTextAlignment(.center)
                 Button("Unlock") { lock.unlock() }.buttonStyle(.borderedProminent)
-            case .unlocking:
-                ProgressView()
             default:
                 Button("Unlock") { lock.unlock() }.buttonStyle(.borderedProminent)
             }
