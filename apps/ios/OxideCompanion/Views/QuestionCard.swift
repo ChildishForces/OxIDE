@@ -2,8 +2,9 @@
 // (`crates/oxide-workbench/src/agents/question.rs`): each question with its
 // header, its options with their descriptions and "Recommended", "Other"
 // with a field for an answer of your own; Skip, or Submit once every
-// question has an answer. The desktop pages through several questions with
-// tabs; here they're one under another, as a phone scrolls.
+// question has an answer. Several questions are steps, one shown at a time:
+// the next slides in from the side while the card takes its height. The
+// desktop's tabs are the bars at the top here, one for each question.
 
 import SwiftUI
 
@@ -16,6 +17,8 @@ struct QuestionDraft: Equatable {
     var other: Set<String> = []
     /// What's typed, by field: a text field's, or "Other"'s.
     var texts: [String: String] = [:]
+    /// The question shown, by position.
+    var step = 0
 
     func text(_ field: Field) -> String {
         (texts[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -75,8 +78,27 @@ struct QuestionCard: View {
     @Environment(AppModel.self) private var app
     /// The field being typed in.
     @FocusState private var typing: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.transcriptList) private var transcriptList
+
+    /// The card's padding, which the questions slide across.
+    private static let padding: CGFloat = 12
+    /// A question sliding in, and the card's height with it.
+    static let slide = Animation.smooth(duration: 0.35)
 
     private var draft: QuestionDraft { app.drafts[request] ?? QuestionDraft() }
+
+    private var step: Int { max(0, min(draft.step, fields.count - 1)) }
+
+    /// Shows the question at `next`. The keyboard stays up only if there's
+    /// something to type there too.
+    private func go(to next: Int) {
+        guard next != step, fields.indices.contains(next) else { return }
+        if typing != nil {
+            if case .text = fields[next].kind { typing = fields[next].id } else { typing = nil }
+        }
+        withAnimation(reduceMotion ? nil : Self.slide) { change { $0.step = next } }
+    }
 
     private func change(_ edit: (inout QuestionDraft) -> Void) {
         edit(&app.drafts[request, default: QuestionDraft()])
@@ -97,40 +119,107 @@ struct QuestionCard: View {
                         Text("Sending…").font(Oxide.small).foregroundStyle(Oxide.textGrey)
                     }
                 } else {
-                    ForEach(fields, id: \.id) { field in
-                        question(field)
-                    }
-                    if app.scopes.answer {
-                        buttons
-                    } else {
+                    if fields.count > 1 { steps }
+                    pages
+                    if app.scopes.answer || fields.count > 1 { buttons }
+                    if !app.scopes.answer {
                         Note(text: "This iPhone isn't allowed to answer.")
                     }
                 }
             }
-            .padding(12)
+            .padding(Self.padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Oxide.card, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Oxide.borderStrong))
         }
     }
 
+    /// A bar for each question, the one shown and those answered colored,
+    /// and which one this is. Tapping a bar goes to its question.
+    private var steps: some View {
+        HStack(spacing: 4) {
+            ForEach(Array(fields.enumerated()), id: \.element.id) { index, field in
+                let answered = draft.answers(field)
+                Button { go(to: index) } label: {
+                    Capsule()
+                        .fill(
+                            index == step
+                                ? Oxide.accent : answered ? Oxide.accent.opacity(0.45) : Oxide.fillStrong)
+                        .frame(height: 4)
+                        .padding(.vertical, 12)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Question \(index + 1) of \(fields.count): \(field.header ?? field.label)")
+                .accessibilityValue(answered ? "Answered" : "Not answered")
+                .accessibilityAddTraits(index == step ? .isSelected : [])
+            }
+            Text("\(step + 1) / \(fields.count)")
+                .font(Oxide.caption).monospacedDigit()
+                .foregroundStyle(Oxide.textMuted)
+                .padding(.leading, 6)
+                .accessibilityHidden(true)
+        }
+        // The bars' room for a finger isn't space round them.
+        .padding(.vertical, -10)
+    }
+
+    /// The questions side by side, the one shown in view. They slide across
+    /// the card's whole width, so its padding is each question's own.
+    private var pages: some View {
+        StepPages(position: Double(step)) {
+            ForEach(Array(fields.enumerated()), id: \.element.id) { index, field in
+                question(field)
+                    .padding(.horizontal, Self.padding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // Moves as one, not each text and box on its own.
+                    .geometryGroup()
+                    .allowsHitTesting(index == step)
+                    .accessibilityHidden(index != step)
+            }
+        }
+        // A picked option's outline is half outside its row.
+        .clipShape(Rectangle().inset(by: -1))
+        .padding(.horizontal, -Self.padding)
+        .onChange(of: step) { transcriptList?.list?.followRows() }
+    }
+
     private var buttons: some View {
         HStack(spacing: 8) {
-            Spacer()
-            Button("Skip") {
-                app.act(.decline(request: request), session: session, request: request, label: "Skip")
+            if app.scopes.answer {
+                Button("Skip") {
+                    app.act(.decline(request: request), session: session, request: request, label: "Skip")
+                }
+                .buttonStyle(OxideButtonStyle())
+                .disabled(!app.canAct)
             }
-            .buttonStyle(OxideButtonStyle())
-            Button("Submit") {
-                typing = nil
-                app.act(
-                    .answerQuestion(request: request, answers: fields.map(draft.answer)),
-                    session: session, request: request, label: "Answer")
+            Spacer(minLength: 0)
+            // The same buttons at every step: one taken away as the card
+            // changes height would fade out where it was, outside the card.
+            if fields.count > 1 {
+                Button("Previous") { go(to: step - 1) }
+                    .buttonStyle(OxideButtonStyle())
+                    .opacity(step > 0 ? 1 : 0)
+                    .disabled(step == 0)
+                    .accessibilityHidden(step == 0)
+            }
+            let last = step == fields.count - 1
+            let hidden = last && !app.scopes.answer
+            Button(last ? "Submit" : "Next") {
+                if last { submit() } else { go(to: step + 1) }
             }
             .buttonStyle(OxideButtonStyle(primary: true))
-            .disabled(!fields.allSatisfy(draft.answers))
+            .opacity(hidden ? 0 : 1)
+            .disabled(hidden || last && (!app.canAct || !fields.allSatisfy(draft.answers)))
+            .accessibilityHidden(hidden)
         }
-        .disabled(!app.canAct)
+    }
+
+    private func submit() {
+        typing = nil
+        app.act(
+            .answerQuestion(request: request, answers: fields.map(draft.answer)),
+            session: session, request: request, label: "Answer")
     }
 
     private func question(_ field: Field) -> some View {
@@ -190,6 +279,37 @@ struct QuestionCard: View {
             RoundedRectangle(cornerRadius: 6)
                 .stroke(typing == field.id ? Oxide.accent : Oxide.border))
         .accessibilityLabel(field.label)
+    }
+}
+
+/// Pages side by side, as tall as the one at `position`. Between two, they
+/// are part of the way across and the height part of the way from one's to
+/// the other's: one animated number moves both, and the transcript's row is
+/// measured again with each frame of it.
+private struct StepPages: Layout {
+    var position: Double
+
+    var animatableData: Double {
+        get { position }
+        set { position = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let width = proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        let at = min(max(position, 0), Double(subviews.count - 1))
+        let page = ProposedViewSize(width: width, height: nil)
+        let from = subviews[Int(at.rounded(.down))].sizeThatFits(page).height
+        let to = subviews[Int(at.rounded(.up))].sizeThatFits(page).height
+        return CGSize(width: width, height: from + (to - from) * (at - at.rounded(.down)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (index, page) in subviews.enumerated() {
+            page.place(
+                at: CGPoint(x: bounds.minX + (Double(index) - position) * bounds.width, y: bounds.minY),
+                proposal: ProposedViewSize(width: bounds.width, height: nil))
+        }
     }
 }
 

@@ -25,6 +25,8 @@
 // - `-fillQuestion TEXT`: in the first open question, picks each choice's
 //   first option, or "Other" with TEXT where it's taken, and puts 60 in text
 //   fields.
+// - `-stepQuestion SECS`: then goes through its questions to the last and
+//   back to the first, one every SECS, as Next and Previous would.
 // - `-submitQuestion YES`: then submits it, 4 s later.
 // - `-composerText TEXT`: puts TEXT in the composer when a session opens.
 // - `-chatTop YES`: shows a session's transcript from its top, not pinned
@@ -49,7 +51,7 @@
 //   (and by `-startSession`), where the project can have one.
 
 #if DEBUG && targetEnvironment(simulator)
-import Foundation
+import SwiftUI
 
 @MainActor
 enum DebugLaunch {
@@ -164,6 +166,16 @@ enum DebugLaunch {
                 }
             }
             app.drafts[request] = draft
+            let pause = defaults.double(forKey: "stepQuestion")
+            if pause > 0 {
+                Task {
+                    let last = fields.count - 1
+                    for step in Array(0...last).dropFirst() + (0..<last).reversed() {
+                        try? await Task.sleep(for: .seconds(pause))
+                        withAnimation(QuestionCard.slide) { app.drafts[request]?.step = step }
+                    }
+                }
+            }
             guard defaults.bool(forKey: "submitQuestion") else { return }
             Task {
                 try? await Task.sleep(for: .seconds(4))

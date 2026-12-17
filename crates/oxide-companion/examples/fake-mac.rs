@@ -352,6 +352,19 @@ fn sessions() -> Vec<Session> {
                                 },
                             },
                             Field {
+                                id: "routes".into(),
+                                label: "Which routes should be limited?".into(),
+                                header: Some("Routes".into()),
+                                kind: FieldKind::Choice {
+                                    options: vec![
+                                        choice("/login", "Slows down guessing passwords.", true),
+                                        choice("/search", "The costliest query.", false),
+                                    ],
+                                    multiple: true,
+                                    other: false,
+                                },
+                            },
+                            Field {
                                 id: "rate".into(),
                                 label: "How many requests per minute?".into(),
                                 header: Some("Rate".into()),
