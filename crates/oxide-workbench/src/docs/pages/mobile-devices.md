@@ -18,6 +18,18 @@ OxIDE listens on your Mac's address on its local network. To reach it over a VPN
 
 **Turn off after** stops listening when no phone has connected for that long (24 hours unless you change it). Turn it on again on the same page.
 
+## See whether a phone is connected
+
+While **Allow paired phones to connect** is on, a phone button shows in the title bar, left of the run configurations. Its dot says how things stand:
+
+- **filled green:** a phone is connected;
+- **a ring:** OxIDE is listening, and no phone is connected;
+- **amber, with the phone dimmed:** OxIDE isn't listening, because it turned itself off or couldn't start.
+
+![The phone button in the title bar, left of the run configurations, with a green dot: a phone is connected](screenshot:phone-button)
+
+Point at it to see which phone is connected, or why OxIDE isn't listening. Click it to [manage your devices](doc:mobile-devices#manage-devices).
+
 ## Pair a phone
 
 1. In **Settings ▸ Tools ▸ Mobile Devices**, click **Pair a Device…** ({{action:ide.companionPair}}). If OxIDE isn't listening yet, click **Turn On and Pair**: it turns on **Allow paired phones to connect**, with the addresses and port shown on the page. A QR code shows, good for two minutes and one phone; the time left is under it, and **New Code** shows another once it expires.
@@ -115,7 +127,7 @@ Everything the phone does shows in the session's transcript ("Answered “Allow�
 
 ## Manage devices
 
-**Manage Devices…** in **Settings ▸ Tools ▸ Mobile Devices** (or click **Phone connected** in the status bar) lists the paired phones: whether each is connected, when it last was, and its permissions, which you can change there.
+**Manage Devices…** in **Settings ▸ Tools ▸ Mobile Devices** (or click the phone button in the title bar) lists the paired phones: whether each is connected, when it last was, and its permissions, which you can change there.
 
 - **Revoke** stops a phone at once: its connections close and it can't connect again. The next time it tries, OxIDE tells it it was revoked, and the app erases what it keeps of your sessions and its keys. The list says whether that's **pending** (the phone hasn't connected since), **sent**, or **received** by the phone.
 - **Forget** removes the phone from the list. Forget a revoked phone only once it has received the revocation: after that OxIDE can't tell it to erase anything, and only the app's own expiry (30 days without reaching your Mac) clears what it keeps.
