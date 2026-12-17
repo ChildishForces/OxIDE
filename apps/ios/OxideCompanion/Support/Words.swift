@@ -24,6 +24,8 @@ extension CompanionError {
             "Something answered at your Mac's address, but it isn't the Mac this iPhone paired with. Nothing was sent."
         case .Protocol(let message):
             "The connection was closed because of an unexpected message (\(message))."
+        case .OtherVersion:
+            "OxIDE on your Mac and this app are versions that can't work together. Update OxIDE on your Mac and this app to their latest versions."
         case .Closed(let reason):
             reason.plainWords
         case .Revoked:

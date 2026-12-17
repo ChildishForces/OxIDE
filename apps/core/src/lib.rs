@@ -55,6 +55,9 @@ pub enum CompanionError {
     WrongMac,
     /// The Mac broke the protocol, or a message was malformed.
     Protocol { message: String },
+    /// The Mac's OxIDE speaks another version of the protocol: one of the
+    /// two needs updating.
+    OtherVersion,
     /// The Mac closed the connection, saying why.
     Closed { reason: ByeReason },
     /// The Mac revoked this device; the cache has been erased (see
@@ -84,6 +87,9 @@ impl std::fmt::Display for CompanionError {
             Self::Protocol { message } => {
                 write!(f, "The connection broke the protocol ({message}).")
             }
+            Self::OtherVersion => {
+                f.write_str("The Mac's OxIDE and this app are versions that can't work together.")
+            }
             Self::Closed { reason } => write!(f, "The Mac closed the connection ({reason:?})."),
             Self::Revoked { .. } => f.write_str("This iPhone's access was revoked on the Mac."),
             Self::Key { message } => write!(f, "A key couldn't be used ({message})."),
@@ -95,6 +101,20 @@ impl std::fmt::Display for CompanionError {
 }
 
 impl std::error::Error for CompanionError {}
+
+/// Why the Mac said `Bye` instead of `Welcome`. Our `Hello` is always
+/// well formed, so a protocol error in answer to it is the Mac not
+/// speaking our version (D-1797498590).
+pub(crate) fn hello_refused(reason: oxide_companion_proto::msg::ByeReason) -> CompanionError {
+    use oxide_companion_proto::msg::ByeReason;
+    match reason {
+        ByeReason::ProtocolError => CompanionError::OtherVersion,
+        ByeReason::PairingRefused => CompanionError::Refused,
+        other => CompanionError::Closed {
+            reason: other.into(),
+        },
+    }
+}
 
 impl From<oxide_companion_proto::Error> for CompanionError {
     fn from(e: oxide_companion_proto::Error) -> Self {
