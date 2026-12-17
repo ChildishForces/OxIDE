@@ -145,7 +145,7 @@ private struct ToastCard: View {
     let height: CGFloat?
     @GestureState private var dragging = false
 
-    private static let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+    private static let shape = OxideShape.rect(OxideShape.card)
 
     var body: some View {
         let toast = card.toast

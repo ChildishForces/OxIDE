@@ -82,7 +82,9 @@ struct QuestionCard: View {
     @Environment(\.transcriptList) private var transcriptList
 
     /// The card's padding, which the questions slide across.
-    private static let padding: CGFloat = 12
+    private static let padding = OxideShape.boxPadding
+    /// How much further in its text is, level with the other cards'.
+    private static let textInset = OxideShape.cardPadding.leading - OxideShape.boxPadding
     /// A question sliding in, and the card's height with it.
     static let slide = Animation.smooth(duration: 0.35)
 
@@ -112,25 +114,29 @@ struct QuestionCard: View {
                 // The form's title is its first question's text.
                 if !fields.contains(where: { $0.label == title }) {
                     Text(title).font(Oxide.bodyBold).foregroundStyle(Oxide.text).textSelection(.enabled)
+                        .padding(.horizontal, Self.textInset)
                 }
                 if app.isPending(request: request) {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text("Sending…").font(Oxide.small).foregroundStyle(Oxide.textGrey)
                     }
+                    .padding(.horizontal, Self.textInset)
                 } else {
-                    if fields.count > 1 { steps }
+                    if fields.count > 1 { steps.padding(.horizontal, Self.textInset) }
                     pages
                     if app.scopes.answer || fields.count > 1 { buttons }
                     if !app.scopes.answer {
                         Note(text: "This iPhone isn't allowed to answer.")
+                            .padding(.horizontal, Self.textInset)
                     }
                 }
             }
-            .padding(Self.padding)
+            .padding(.horizontal, Self.padding)
+            // Its first line is text, its last the buttons.
+            .padding(.top, OxideShape.cardPadding.top).padding(.bottom, Self.padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Oxide.card, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Oxide.borderStrong))
+            .oxideCard()
         }
     }
 
@@ -178,8 +184,7 @@ struct QuestionCard: View {
                     .accessibilityHidden(index != step)
             }
         }
-        // A picked option's outline is half outside its row.
-        .clipShape(Rectangle().inset(by: -1))
+        .clipped()
         .padding(.horizontal, -Self.padding)
         .onChange(of: step) { transcriptList?.list?.followRows() }
     }
@@ -223,14 +228,15 @@ struct QuestionCard: View {
     }
 
     private func question(_ field: Field) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             if let header = field.header {
-                Tag(text: header)
+                Tag(text: header).padding(.leading, Self.textInset)
             }
             Text(field.label)
                 .font(Oxide.bodyBold).foregroundStyle(Oxide.text)
                 .textSelection(.enabled)
-                .padding(.bottom, 2)
+                .padding(.horizontal, Self.textInset)
+                .padding(.bottom, 4)
             switch field.kind {
             case .text(let multiline, let number):
                 input(field, multiline: multiline, number: number)
@@ -253,7 +259,6 @@ struct QuestionCard: View {
                     }
                     if on {
                         input(field, multiline: true, number: false)
-                            .padding(.leading, 30)
                     }
                 }
             }
@@ -273,11 +278,11 @@ struct QuestionCard: View {
         .keyboardType(number ? .numbersAndPunctuation : .default)
         .focused($typing, equals: field.id)
         .font(Oxide.body)
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(Oxide.background, in: RoundedRectangle(cornerRadius: 6))
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(Oxide.background, in: OxideShape.rect(OxideShape.box))
         .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(typing == field.id ? Oxide.accent : Oxide.border))
+            OxideShape.rect(OxideShape.box)
+                .strokeBorder(typing == field.id ? Oxide.accent : Oxide.border))
         .accessibilityLabel(field.label)
     }
 }
@@ -345,9 +350,9 @@ private struct OptionRow: View {
             }
             .font(Oxide.body)
             .multilineTextAlignment(.leading)
-            .padding(.horizontal, 10).padding(.vertical, 9)
-            .background(Oxide.fillSubtle, in: RoundedRectangle(cornerRadius: 6))
-            .overlay { if on { RoundedRectangle(cornerRadius: 6).stroke(Oxide.accent) } }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .background(Oxide.fillSubtle, in: OxideShape.rect(OxideShape.box))
+            .overlay { if on { OxideShape.rect(OxideShape.box).strokeBorder(Oxide.accent) } }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -369,8 +374,8 @@ private struct Tag: View {
         Text(text)
             .font(Oxide.caption)
             .foregroundStyle(Oxide.textMuted)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Oxide.fill, in: RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Oxide.borderStrong))
+            .padding(.horizontal, 9).padding(.vertical, 3)
+            .background(Oxide.fill, in: Capsule())
+            .overlay(Capsule().strokeBorder(Oxide.borderStrong))
     }
 }

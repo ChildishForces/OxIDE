@@ -269,8 +269,6 @@ const COLORS: &[(&str, &str)] = &[
     ("diffAddedText", "agent.diff_added_text"),
     ("diffRemoved", "agent.diff_removed"),
     ("diffRemovedText", "agent.diff_removed_text"),
-    ("buttonBackground", "button.background"),
-    ("buttonBorder", "button.border"),
     ("buttonText", "button.text"),
     ("buttonDefault", "button.default"),
     ("buttonDefaultText", "button.default_text"),

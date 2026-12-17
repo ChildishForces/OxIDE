@@ -48,8 +48,6 @@ enum Oxide {
     static let diffAddedText = Color("diffAddedText")  // agent.diff_added_text
     static let diffRemoved = Color("diffRemoved")  // agent.diff_removed
     static let diffRemovedText = Color("diffRemovedText")  // agent.diff_removed_text
-    static let buttonBackground = Color("buttonBackground")  // button.background
-    static let buttonBorder = Color("buttonBorder")  // button.border
     static let buttonText = Color("buttonText")  // button.text
     static let buttonDefault = Color("buttonDefault")  // button.default
     static let buttonDefaultText = Color("buttonDefaultText")  // button.default_text
@@ -121,6 +119,43 @@ enum Oxide {
         let bar = UINavigationBar.appearance()
         bar.titleTextAttributes = [.font: title, .foregroundColor: UIColor(named: "text") ?? .label]
         bar.largeTitleTextAttributes = [.font: large, .foregroundColor: UIColor(named: "text") ?? .label]
+    }
+}
+
+/// iOS's shapes, where the desktop has its own: the colours, type and icons
+/// are OxIDE's, the rounding and padding the phone's. A shape inside another
+/// is concentric with it: its radius is the outer one's less the padding
+/// between them.
+enum OxideShape {
+    /// A card, as rounded as a section of an inset grouped list.
+    static let card: CGFloat = 26
+    /// A card's padding round its text: a list row's at the sides.
+    static let cardPadding = EdgeInsets(top: 16, leading: 20, bottom: 16, trailing: 20)
+    /// A card's padding round boxes in it (a question's options).
+    static let boxPadding: CGFloat = 12
+    /// A box in a card, at `boxPadding` from its edge.
+    static let box: CGFloat = card - boxPadding
+    /// A block of its own in the transcript: code, a diff.
+    static let block: CGFloat = 14
+    /// A message's bubble, as Messages': a line of text makes a capsule.
+    static let bubble: CGFloat = 20
+    /// A bubble's padding round pictures, and theirs within it.
+    static let mediaPadding: CGFloat = 6
+    static let media: CGFloat = bubble - mediaPadding
+
+    static func rect(_ radius: CGFloat) -> RoundedRectangle {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+    }
+}
+
+extension View {
+    /// A card's surface: one container, as rounded as the system's, with its
+    /// edge on it (the accent when it asks for an answer).
+    func oxideCard(fill: Color = Oxide.card, edge: Color = Oxide.borderStrong) -> some View {
+        let shape = OxideShape.rect(OxideShape.card)
+        return self
+            .background(fill, in: shape)
+            .overlay(shape.strokeBorder(edge, lineWidth: 1))
     }
 }
 
