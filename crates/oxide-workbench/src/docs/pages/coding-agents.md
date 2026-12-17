@@ -122,7 +122,7 @@ You can also click a link in a message or a plan. A web address opens in your br
 
 Attachments show as chips above your text; click a chip's ✕ to remove it.
 
-Once sent, pictures and videos show as thumbnails in your message, above its text (a video by a frame from it, with a play mark), and the other attachments are named under it. Click a thumbnail to open it: a picture in OxIDE's image viewer, a video in your system's video player. Sessions you reopen show their pictures the same way, as long as the files are still there.
+Once sent, attachments show above your message: pictures and videos as thumbnails (a video by a frame from it, with a play mark), and the others by name. Click a thumbnail to open it: a picture in OxIDE's image viewer, a video in your system's video player. Sessions you reopen show their pictures the same way, as long as the files are still there.
 
 ## Permission requests
 

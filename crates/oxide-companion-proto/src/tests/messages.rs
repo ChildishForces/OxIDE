@@ -870,6 +870,22 @@ fn a_page_far_over_a_frame_stops_being_written_at_the_limit() {
     }
 }
 
+/// A message's other attachments are named on its last line, and only a
+/// line written so is read as one.
+#[test]
+fn a_messages_attachments_come_apart_from_its_text() {
+    use crate::msg::{split_attached, with_attached};
+    let names = vec!["main.rs".to_string(), "a b.rs:3-9".to_string()];
+    for text in ["", "Fix it", "Two\n\nparagraphs"] {
+        let kept = with_attached(text, &names);
+        assert_eq!(split_attached(&kept), (text, names.clone()));
+        assert_eq!(with_attached(text, &[]), text);
+    }
+    for text in ["", "📎 main.rs", "📎 `", "📎 ``", "📎 `a`\n\nafter"] {
+        assert_eq!(split_attached(text), (text, Vec::new()));
+    }
+}
+
 /// A message lists a bounded number of files, by names that can't disguise
 /// themselves, and its picture fits a frame.
 #[test]

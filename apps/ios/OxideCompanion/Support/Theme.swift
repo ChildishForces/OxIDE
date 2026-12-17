@@ -138,10 +138,8 @@ enum OxideShape {
     /// A block of its own in the transcript: code, a diff.
     static let block: CGFloat = 14
     /// A message's bubble, as Messages': a line of text makes a capsule.
+    /// The pictures above it are as rounded.
     static let bubble: CGFloat = 20
-    /// A bubble's padding round pictures, and theirs within it.
-    static let mediaPadding: CGFloat = 6
-    static let media: CGFloat = bubble - mediaPadding
 
     static func rect(_ radius: CGFloat) -> RoundedRectangle {
         RoundedRectangle(cornerRadius: radius, style: .continuous)

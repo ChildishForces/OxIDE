@@ -32,8 +32,8 @@ struct EntryView: View {
     @ViewBuilder
     private var content: some View {
         switch entry.body {
-        case .user(let text, let media):
-            UserBubble(text: text, media: media, session: session)
+        case .user(let text, let media, let files):
+            UserMessage(text: text, media: media, files: files, session: session)
         case .agent(let markdown):
             MarkdownText(markdown: markdown)
         case .thought(let text):
@@ -72,29 +72,51 @@ struct ActorLabel: View {
     }
 }
 
-/// Your message: Markdown in a bubble at the right, only as wide as its
-/// text: the desktop's colour (`user_bubble`: `ui.fill_subtle`, no border)
-/// in Messages' shape, its pictures and videos above the text.
-struct UserBubble: View {
+/// Your message: what's attached to it, then its text as Markdown in a
+/// bubble at the right, only as wide as the text: the desktop's colour
+/// (`user_bubble`: `ui.fill_subtle`, no border) in Messages' shape. With
+/// nothing typed there's no bubble.
+struct UserMessage: View {
     let text: String
     let media: [EntryMedia]
+    let files: [String]
     let session: SessionRef
 
     var body: some View {
         HStack {
             Spacer(minLength: 56)
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .trailing, spacing: 6) {
                 if !media.isEmpty {
-                    MessageMedia(media: media, session: session).padding(OxideShape.mediaPadding)
+                    MessageMedia(media: media, session: session)
                 }
-                if !text.isEmpty || media.isEmpty {
+                ForEach(Array(files.enumerated()), id: \.offset) { AttachedFile(name: $0.element) }
+                if !text.isEmpty || (media.isEmpty && files.isEmpty) {
                     MarkdownText(markdown: text)
                         .padding(.horizontal, 14)
-                        .padding(.top, media.isEmpty ? 9 : 4).padding(.bottom, 9)
+                        .padding(.vertical, 9)
+                        .background(Oxide.fillSubtle, in: OxideShape.rect(OxideShape.bubble))
                 }
             }
-            .background(Oxide.fillSubtle, in: OxideShape.rect(OxideShape.bubble))
         }
+    }
+}
+
+/// An attachment that isn't a picture, by its name: a file, lines of one, a
+/// commit. It's on the Mac, so there's nothing to open here.
+private struct AttachedFile: View {
+    let name: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            OxideIcon("attach")
+            Text(name)
+                .font(Oxide.small)
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .padding(.leading, 10).padding(.trailing, 12).padding(.vertical, 6)
+        .background(Oxide.fill, in: Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Attached: \(name)")
     }
 }
 

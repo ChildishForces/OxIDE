@@ -3219,8 +3219,9 @@ fn actor_label(tree: &mut WidgetTree, parent: WidgetId, name: &str, right: bool)
     row
 }
 
-/// Your message: "You" (or who it's `from`) over a bubble at the right,
-/// as wide as its text up to 80 % of the log's (D-277).
+/// Your message: "You" (or who it's `from`), what's attached to it, then a
+/// bubble at the right, as wide as its text up to 80 % of the log's
+/// (D-277). With nothing typed there's no bubble.
 fn user_bubble(
     tree: &mut WidgetTree,
     parent: WidgetId,
@@ -3228,37 +3229,89 @@ fn user_bubble(
     from: Option<&str>,
     clicks: &Rc<RefCell<Vec<ChatClick>>>,
 ) -> WidgetId {
-    // Its pictures and videos as thumbnails above the text (D-1137).
-    let (text, files) = super::media::split(text);
-    let column = tree.add_child(parent, Panel::new(column_style(4.0)));
+    let super::media::Message { text, media, files } = super::media::message(text);
+    let bare = media.is_empty() && files.is_empty();
+    // Attachments as far apart as thumbnails are.
+    let gap = if bare { 4.0 } else { 6.0 };
+    let column = tree.add_child(parent, Panel::new(column_style(gap)));
     actor_label(tree, column, from.unwrap_or("You"), true);
-    let row = tree.add_child(
-        column,
-        Panel::new(Style {
-            flex_direction: FlexDirection::Row,
-            flex_shrink: 0.0,
-            justify_content: oxide_ui::kit::taffy::JustifyContent::FLEX_END,
-            size: oxide_ui::kit::taffy::Size {
-                width: Dimension::percent(1.0),
-                height: Dimension::auto(),
-            },
-            ..Default::default()
-        }),
-    );
+    let at_right = || Style {
+        flex_direction: FlexDirection::Row,
+        flex_shrink: 0.0,
+        justify_content: oxide_ui::kit::taffy::JustifyContent::FLEX_END,
+        size: oxide_ui::kit::taffy::Size {
+            width: Dimension::percent(1.0),
+            height: Dimension::auto(),
+        },
+        ..Default::default()
+    };
+    let at_most = oxide_ui::kit::taffy::Size {
+        width: LengthPercentageAuto::percent(0.8),
+        height: LengthPercentageAuto::auto(),
+    };
+    // Its pictures and videos as thumbnails (D-1137).
+    if !media.is_empty() {
+        let row = tree.add_child(column, Panel::new(at_right()));
+        let holder = tree.add_child(
+            row,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Column,
+                flex_shrink: 1.0,
+                max_size: at_most,
+                ..Default::default()
+            }),
+        );
+        let c = clicks.clone();
+        super::media::MediaStrip::add(tree, holder, media, move |path| {
+            c.borrow_mut().push(ChatClick::OpenMedia(path))
+        });
+    }
+    // Its other attachments by name, as the composer's chips.
+    if !files.is_empty() {
+        let row = tree.add_child(column, Panel::new(at_right()));
+        let chips = tree.add_child(
+            row,
+            Panel::new(Style {
+                flex_wrap: oxide_ui::kit::taffy::FlexWrap::Wrap,
+                flex_shrink: 1.0,
+                justify_content: oxide_ui::kit::taffy::JustifyContent::FLEX_END,
+                max_size: at_most,
+                gap: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentage::length(6.0),
+                    height: LengthPercentage::length(4.0),
+                },
+                ..Default::default()
+            }),
+        );
+        for name in files {
+            let chip = tree.add_child(
+                chips,
+                Panel::new(Style {
+                    padding: oxide_ui::kit::taffy::Rect {
+                        left: LengthPercentage::length(6.0),
+                        right: LengthPercentage::length(8.0),
+                        top: LengthPercentage::length(3.0),
+                        bottom: LengthPercentage::length(3.0),
+                    },
+                    ..row_style(4.0)
+                })
+                .background(oxide_ui::theme::FILL)
+                .rounded(6.0),
+            );
+            tree.add_child(chip, IconView(oxide_ui::icons::attach().clone()));
+            tree.add_child(chip, Label::new(name).color(theme::UI_TEXT));
+        }
+    }
+    if text.is_empty() && !bare {
+        return column;
+    }
+    let row = tree.add_child(column, Panel::new(at_right()));
     let bubble = tree.add_child(
         row,
         Panel::new(Style {
             flex_direction: FlexDirection::Column,
             flex_shrink: 1.0,
-            // Thumbnails apart from the text (D-1137).
-            gap: oxide_ui::kit::taffy::Size {
-                width: LengthPercentage::length(0.0),
-                height: LengthPercentage::length(8.0),
-            },
-            max_size: oxide_ui::kit::taffy::Size {
-                width: LengthPercentageAuto::percent(0.8),
-                height: LengthPercentageAuto::auto(),
-            },
+            max_size: at_most,
             padding: oxide_ui::kit::taffy::Rect {
                 left: LengthPercentage::length(10.0),
                 right: LengthPercentage::length(10.0),
@@ -3270,15 +3323,7 @@ fn user_bubble(
         .background(HOVER)
         .rounded(6.0),
     );
-    if !files.is_empty() {
-        let c = clicks.clone();
-        super::media::MediaStrip::add(tree, bubble, files, move |path| {
-            c.borrow_mut().push(ChatClick::OpenMedia(path))
-        });
-    }
-    if !text.is_empty() {
-        tree.add_child(bubble, linked(&text, clicks).fit());
-    }
+    tree.add_child(bubble, linked(&text, clicks).fit());
     column
 }
 

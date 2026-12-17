@@ -361,6 +361,8 @@ pub enum EntryBody {
     User {
         text: String,
         media: Vec<EntryMedia>,
+        /// The names of its other attachments (files, selections, commits).
+        files: Vec<String>,
     },
     Agent {
         markdown: String,
@@ -539,17 +541,21 @@ impl From<pm::Entry> for Entry {
     fn from(e: pm::Entry) -> Self {
         use pm::EntryBody as B;
         let body = match e.body {
-            B::User { text, media } => EntryBody::User {
-                text,
-                media: media
-                    .into_iter()
-                    .map(|m| EntryMedia {
-                        id: m.id,
-                        name: m.name,
-                        video: m.video,
-                    })
-                    .collect(),
-            },
+            B::User { text, media } => {
+                let (text, files) = pm::split_attached(&text);
+                EntryBody::User {
+                    text: text.to_string(),
+                    media: media
+                        .into_iter()
+                        .map(|m| EntryMedia {
+                            id: m.id,
+                            name: m.name,
+                            video: m.video,
+                        })
+                        .collect(),
+                    files,
+                }
+            }
             B::Agent { markdown } => EntryBody::Agent { markdown },
             B::Thought { text } => EntryBody::Thought { text },
             B::Tool {
@@ -654,8 +660,8 @@ impl From<Entry> for pm::Entry {
     fn from(e: Entry) -> Self {
         use pm::EntryBody as B;
         let body = match e.body {
-            EntryBody::User { text, media } => B::User {
-                text,
+            EntryBody::User { text, media, files } => B::User {
+                text: pm::with_attached(&text, &files),
                 media: media
                     .into_iter()
                     .map(|m| pm::EntryMedia {

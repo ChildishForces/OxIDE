@@ -4968,8 +4968,8 @@ impl Agents {
             .iter()
             .partition(|a| matches!(a, Attachment::File(p) if media::kind(p).is_some()));
         if !rest.is_empty() {
-            let names: Vec<String> = rest.iter().map(|a| format!("`{}`", a.label())).collect();
-            shown.push_str(&format!("\n\n📎 {}", names.join(", ")));
+            let names: Vec<String> = rest.iter().map(|a| a.label()).collect();
+            shown = oxide_companion_proto::msg::with_attached(&shown, &names);
         }
         if !media.is_empty() {
             let links: Vec<String> = media
@@ -5333,7 +5333,7 @@ impl Agents {
                             let composer = self.chats[i].composer;
                             // Without the attachments' line it was sent with;
                             // its pictures and videos attached again.
-                            let text = text.split("\n\n📎").next().unwrap_or(&text);
+                            let text = oxide_companion_proto::msg::split_attached(&text).0;
                             set_composer(tree, composer, text);
                             for f in files.into_iter().filter(|f| f.exists()) {
                                 self.attach(i, Attachment::File(f));
@@ -5341,7 +5341,9 @@ impl Agents {
                             tree.set_focus(Some(composer));
                         }
                         MessageAct::RunAgain => {
-                            let text = text.split("\n\n📎").next().unwrap_or(&text).to_string();
+                            let text = oxide_companion_proto::msg::split_attached(&text)
+                                .0
+                                .to_string();
                             let att = files
                                 .into_iter()
                                 .filter(|f| f.exists())
@@ -11107,7 +11109,7 @@ done"#,
                 vec![shot.clone(), clip.clone()]
             )
         );
-        // Its bubble: the thumbnails, decoded on the worker.
+        // Above its bubble: the thumbnails, decoded on the worker.
         let strips = |tree: &mut WidgetTree, root: WidgetId| {
             let mut out = Vec::new();
             let mut stack = vec![root];
@@ -11140,6 +11142,25 @@ done"#,
             .sizes_for_test();
         // The picture fitted in 240×120, the video (unreadable) by its name.
         assert_eq!(sizes, [(240.0, 120.0), (180.0, 48.0)]);
+        // Each row of them ends at the strip's right edge.
+        let mut ends = |width| {
+            let strip = tree.get_mut_quiet::<media::MediaStrip>(strip).unwrap();
+            let tiles = strip.tiles_for_test(width);
+            [tiles[0].x + tiles[0].w, tiles[1].x + tiles[1].w]
+        };
+        assert_eq!(ends(300.0), [300.0, 300.0]);
+        assert_eq!(ends(500.0), [500.0 - 186.0, 500.0]);
+        // Over its bubble, not in it: the strip's message has the text
+        // in a later row.
+        let message = {
+            let holder = tree.parent(strip).unwrap();
+            tree.parent(tree.parent(holder).unwrap()).unwrap()
+        };
+        let rows = tree.children(message).to_vec();
+        // "You", the thumbnails, the file's chip, the bubble.
+        assert_eq!(rows.len(), 4);
+        assert_eq!(strips(&mut tree, rows[1]), [strip]);
+        assert!(strips(&mut tree, rows[3]).is_empty());
         // A replayed inline picture: a link, then a thumbnail.
         agents.chats[0].loading = true;
         agents.update(0, SessionUpdate::AgentChunk("It's a red square.".into()));

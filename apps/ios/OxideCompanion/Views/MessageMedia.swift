@@ -1,7 +1,7 @@
 // The pictures and videos in a message (the desktop's `MediaStrip`): files on
 // the Mac, which sends a picture of each, shrunk, when a message with it is
 // shown. Alone, one keeps its shape; several are square tiles, three to a
-// row. Their heights are known before the pictures come, so the transcript
+// row, against the right edge as your messages are. Their heights are known before the pictures come, so the transcript
 // doesn't move as they do. A tap shows a picture over the whole screen; of a
 // video there's only a frame.
 
@@ -18,7 +18,7 @@ struct MessageMedia: View {
         if media.count == 1 {
             MediaTile(media: media[0], session: session, alone: true)
         } else {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .trailing, spacing: 6) {
                 ForEach(Array(stride(from: 0, to: media.count, by: Self.perRow)), id: \.self) { row in
                     HStack(spacing: 6) {
                         ForEach(media[row..<min(row + Self.perRow, media.count)]) {
@@ -74,7 +74,7 @@ private struct MediaTile: View {
                         .background(.black.opacity(0.5), in: Circle())
                 }
             }
-            .clipShape(OxideShape.rect(OxideShape.media))
+            .clipShape(OxideShape.rect(OxideShape.bubble))
             .contentShape(.rect)
     }
 
@@ -93,13 +93,13 @@ private struct MediaTile: View {
         }
         .padding(8)
         .frame(width: size.width, height: size.height)
-        .background(Oxide.fill, in: OxideShape.rect(OxideShape.media))
+        .background(Oxide.fill, in: OxideShape.rect(OxideShape.bubble))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(media.video ? "Video" : "Picture") \(media.name)")
     }
 
     /// A tile's size: one alone is always as tall, and as wide as its shape
-    /// makes it, within the bubble.
+    /// makes it.
     private static func size(_ picture: CGSize?, alone: Bool) -> CGSize {
         guard alone else { return CGSize(width: 84, height: 84) }
         let height: CGFloat = 160

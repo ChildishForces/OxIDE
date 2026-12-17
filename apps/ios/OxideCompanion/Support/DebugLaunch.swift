@@ -201,7 +201,7 @@ enum DebugLaunch {
     static func openMediaIfAsked(_ app: AppModel, ref: SessionRef) {
         guard UserDefaults.standard.bool(forKey: "openMedia"), !mediaOpened else { return }
         for entry in app.transcripts[ref] ?? [] {
-            guard case .user(_, let media) = entry.body,
+            guard case .user(_, let media, _) = entry.body,
                 let first = media.first(where: {
                     if case .image = app.thumbnails[$0.id] { return !$0.video }
                     return false
