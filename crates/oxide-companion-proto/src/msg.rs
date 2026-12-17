@@ -54,6 +54,12 @@ pub const MAX_MEDIA: u64 = 100 << 20;
 pub const MAX_CHUNK: usize = 512 << 10;
 /// Pictures and videos one prompt carries at most.
 pub const MAX_PROMPT_MEDIA: usize = 8;
+/// Pictures and videos one message in a transcript lists at most (the rest
+/// are named in its text).
+pub const MAX_MESSAGE_MEDIA: usize = 64;
+/// A message's picture as it's sent to the phone (PNG or JPEG) at most, in
+/// bytes: one frame holds it.
+pub const MAX_THUMBNAIL: usize = MAX_CHUNK;
 
 /// Checks a message against the protocol's limits and rules.
 pub trait Validate {
@@ -127,6 +133,12 @@ pub enum ToMac {
     /// [`ToPhone::File`].
     GetFile {
         file: u64,
+    },
+    /// What to show of a picture or video in an open session's message
+    /// ([`EntryMedia::id`]), answered with [`ToPhone::Thumbnail`].
+    GetThumbnail {
+        session: SessionRef,
+        media: u64,
     },
     /// Something to do, signed.
     Act {
@@ -209,6 +221,14 @@ pub enum ToPhone {
         text: Option<String>,
         /// There's more of it than this.
         truncated: bool,
+    },
+    /// A message's picture, shrunk, or a frame of its video (PNG or JPEG);
+    /// empty when there's none (the file is gone, or can't be read).
+    Thumbnail {
+        session: SessionRef,
+        media: u64,
+        #[serde(with = "crate::b64::chunk")]
+        data: Vec<u8>,
     },
     /// The models and modes an open session may be switched to
     /// ([`crate::act::ActKind::SetModel`], [`crate::act::ActKind::SetMode`]):
@@ -488,6 +508,9 @@ pub struct Entry {
 pub enum EntryBody {
     User {
         text: String,
+        /// Its pictures and videos, which are files on the Mac.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<EntryMedia>,
     },
     Agent {
         markdown: String,
@@ -539,6 +562,18 @@ pub enum EntryBody {
     Notice {
         text: String,
     },
+}
+
+/// A picture or video in a message, to ask for with
+/// [`ToMac::GetThumbnail`]. The id is the same each time the Mac gives the
+/// transcript, so the phone can keep what it got.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntryMedia {
+    pub id: u64,
+    /// The file's name, never its path.
+    pub name: String,
+    pub video: bool,
 }
 
 /// What a tool call does, as the agent says (ACP's kinds, those the chat
@@ -859,7 +894,16 @@ impl Validate for SessionSummary {
 impl Validate for Entry {
     fn validate(&self) -> Result<(), Error> {
         match &self.body {
-            EntryBody::User { text } | EntryBody::Thought { text } | EntryBody::Notice { text } => {
+            EntryBody::User { text, media } => {
+                check_text(text, MAX_TEXT, "text")?;
+                if media.len() > MAX_MESSAGE_MEDIA {
+                    return invalid("message's media");
+                }
+                media
+                    .iter()
+                    .try_for_each(|m| check_name(&m.name, "file name"))
+            }
+            EntryBody::Thought { text } | EntryBody::Notice { text } => {
                 check_text(text, MAX_TEXT, "text")
             }
             EntryBody::Agent { markdown } => check_text(markdown, MAX_TEXT, "text"),
@@ -949,7 +993,9 @@ impl Validate for ToMac {
                 check_name(name, "device name")?;
                 crate::tls::point_of(act_key).map(|_| ())
             }
-            ToMac::Open { session } | ToMac::Close { session } => session.validate(),
+            ToMac::Open { session }
+            | ToMac::Close { session }
+            | ToMac::GetThumbnail { session, .. } => session.validate(),
             ToMac::Act { act } => act.act.validate(),
             ToMac::Upload {
                 name,
@@ -1034,6 +1080,7 @@ impl Validate for ToPhone {
                 }
                 asks.iter().try_for_each(Validate::validate)
             }
+            ToPhone::Thumbnail { session, .. } => session.validate(),
             ToPhone::SessionChanged { summary } => summary.validate(),
             ToPhone::Transcript {
                 session, entries, ..

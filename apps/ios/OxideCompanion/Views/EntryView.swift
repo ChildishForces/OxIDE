@@ -32,8 +32,8 @@ struct EntryView: View {
     @ViewBuilder
     private var content: some View {
         switch entry.body {
-        case .user(let text):
-            UserBubble(text: text)
+        case .user(let text, let media):
+            UserBubble(text: text, media: media, session: session)
         case .agent(let markdown):
             MarkdownText(markdown: markdown)
         case .thought(let text):
@@ -73,15 +73,21 @@ struct ActorLabel: View {
 }
 
 /// Your message: Markdown in a bubble at the right, only as wide as its
-/// text (`user_bubble`: `ui.fill_subtle`, radius 6, no border).
+/// text (`user_bubble`: `ui.fill_subtle`, radius 6, no border), its pictures
+/// and videos above the text.
 struct UserBubble: View {
     let text: String
+    let media: [EntryMedia]
+    let session: SessionRef
 
     var body: some View {
         HStack {
             Spacer(minLength: 56)
-            MarkdownText(markdown: text)
-                .padding(.horizontal, 12).padding(.vertical, 8)
+            VStack(alignment: .leading, spacing: 8) {
+                if !media.isEmpty { MessageMedia(media: media, session: session) }
+                if !text.isEmpty || media.isEmpty { MarkdownText(markdown: text) }
+            }
+                .padding(.horizontal, 12).padding(.vertical, media.isEmpty ? 8 : 12)
                 .background(Oxide.fillSubtle, in: RoundedRectangle(cornerRadius: 6))
         }
     }

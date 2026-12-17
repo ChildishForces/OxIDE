@@ -1,7 +1,8 @@
 // The cache (ADR 0026, "On the phone"): the session list as the Mac last
 // gave it, so it's there as soon as the app shows it (D-1797446961), and the
-// transcripts of the sessions the user opened. Only in files with Data Protection Complete (unreadable while the
-// phone is locked), kept out of backups, one folder a Mac. It's erased on
+// transcripts of the sessions the user opened, with their messages' pictures
+// (D-1797451023). Only in files with Data Protection Complete (unreadable
+// while the phone is locked), kept out of backups, one folder a Mac. It's erased on
 // revocation, on forgetting the Mac, and 30 days after the app last reached
 // that Mac, checked before anything cached is shown (D-1797200935).
 //
@@ -130,12 +131,35 @@ enum TranscriptCache {
         let listed = Set(sessions.map { file(mac, $0.id).lastPathComponent })
         let files = try? FileManager.default.contentsOfDirectory(
             at: folder(mac), includingPropertiesForKeys: [.contentModificationDateKey])
-        for f in files ?? [] where f.pathExtension == "transcript" && !listed.contains(f.lastPathComponent) {
+        // A picture that old goes too: it's asked for again if it's shown.
+        for f in files ?? []
+        where f.pathExtension == "thumbnail"
+            || (f.pathExtension == "transcript" && !listed.contains(f.lastPathComponent))
+        {
             let written = try? f.resourceValues(forKeys: [.contentModificationDateKey])
                 .contentModificationDate
             if let written, Date.now.timeIntervalSince(written) > expiry {
                 try? FileManager.default.removeItem(at: f)
             }
+        }
+    }
+
+    private static func thumbnail(_ mac: String, _ id: UInt64) -> URL {
+        folder(mac).appending(path: "\(id).thumbnail")
+    }
+
+    /// Keeps the picture of a message's media, as the Mac sent it.
+    static func store(mac: String, thumbnail id: UInt64, data: Data) {
+        queue.async {
+            guard (try? prepare(mac)) != nil else { return }
+            try? data.write(to: thumbnail(mac, id), options: [.atomic, .completeFileProtection])
+        }
+    }
+
+    /// That picture, if it's kept. Read off the main thread.
+    static func thumbnail(mac: String, id: UInt64) async -> Data? {
+        await withCheckedContinuation { done in
+            queue.async { done.resume(returning: try? Data(contentsOf: thumbnail(mac, id))) }
         }
     }
 

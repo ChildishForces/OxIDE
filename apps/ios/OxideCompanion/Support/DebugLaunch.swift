@@ -39,6 +39,8 @@
 //   which the simulator reads from the Mac) to the composer, as a pick
 //   from the library would.
 // - `-composerSend YES`: taps Send 4 s after the composer appears.
+// - `-openMedia YES`: opens the open session's first picture, 4 s after it
+//   comes.
 // - `-tapJump SECS`: taps Jump to Latest that long after the chat appears
 //   (with `-chatTop`).
 // - `-composerFocus YES`: focuses the composer 3 s after it appears, once
@@ -184,6 +186,27 @@ enum DebugLaunch {
                 app.act(
                     .answerQuestion(request: request, answers: fields.map(draft.answer)),
                     session: ref, request: request, label: "Answer")
+            }
+            return
+        }
+    }
+
+    private static var mediaOpened = false
+
+    /// `-openMedia YES`: taps the first picture in the transcript.
+    static func openMediaIfAsked(_ app: AppModel, ref: SessionRef) {
+        guard UserDefaults.standard.bool(forKey: "openMedia"), !mediaOpened else { return }
+        for entry in app.transcripts[ref] ?? [] {
+            guard case .user(_, let media) = entry.body,
+                let first = media.first(where: {
+                    if case .image = app.thumbnails[$0.id] { return !$0.video }
+                    return false
+                })
+            else { continue }
+            mediaOpened = true
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                app.viewedMedia = first
             }
             return
         }

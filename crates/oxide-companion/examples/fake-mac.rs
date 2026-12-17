@@ -46,7 +46,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use oxide_companion::proto::act::{ActKind, PreviewChange};
 use oxide_companion::proto::msg::{
     AgentChoice, Ask, AskDetail, Choice, ChoiceKind, ChoiceOption, Choices, Entry, EntryBody,
-    Field, FieldKind, OpenedFile, PermissionChoice, PlanStep, Preview, PreviewDevice,
+    EntryMedia, Field, FieldKind, OpenedFile, PermissionChoice, PlanStep, Preview, PreviewDevice,
     PreviewPicture, PreviewState, ProjectSummary, Refusal, Scopes, SessionRef, SessionState,
     SessionSummary, StepStatus, ToolKind, ToolStatus,
 };
@@ -114,6 +114,7 @@ fn closed(n: u64) -> impl Iterator<Item = Session> {
                 1,
                 EntryBody::User {
                     text: format!("What closed session {} was asked.", i + 1),
+                    media: Vec::new(),
                 },
             )],
         }
@@ -211,6 +212,7 @@ fn sessions() -> Vec<Session> {
                     EntryBody::User {
                         text: "The login test fails about one run in ten. Find out why and fix it."
                             .into(),
+                        media: Vec::new(),
                     },
                 ),
                 entry(
@@ -330,6 +332,7 @@ fn sessions() -> Vec<Session> {
                     1,
                     EntryBody::User {
                         text: "Add rate limiting to the API.".into(),
+                        media: Vec::new(),
                     },
                 ),
                 entry(
@@ -395,6 +398,7 @@ fn sessions() -> Vec<Session> {
                     1,
                     EntryBody::User {
                         text: "Split the Pratt parser out of parse.rs.".into(),
+                        media: Vec::new(),
                     },
                 ),
                 entry(
@@ -739,6 +743,8 @@ fn main() {
     }
     let mut pending: Option<u64> = None;
     let mut away = false;
+    // The files phones sent, by the id (from 1) messages list them with.
+    let mut sent: Vec<PathBuf> = Vec::new();
     let mut next_id = 100;
     let mut stream_id = 0;
     for input in rx {
@@ -798,6 +804,7 @@ fn main() {
                         } else {
                             EntryBody::User {
                                 text: format!("Message {next_id}: carry on with the next step."),
+                                media: Vec::new(),
                             }
                         };
                         let e = entry(next_id, body);
@@ -948,6 +955,26 @@ fn main() {
                                 }
                             }
                         }
+                        // The file as it is, if it's small enough to send; for
+                        // a video, the first picture sent stands in for a frame.
+                        Event::ThumbnailWanted { session, media } => {
+                            let video = |f: &PathBuf| {
+                                f.extension().is_some_and(|e| {
+                                    ["mov", "mp4"].iter().any(|v| e.eq_ignore_ascii_case(v))
+                                })
+                            };
+                            let data = sent
+                                .get(media as usize - 1)
+                                .and_then(|f| {
+                                    if video(f) {
+                                        sent.iter().find(|f| !video(f))
+                                    } else {
+                                        Some(f)
+                                    }
+                                })
+                                .and_then(|f| std::fs::read(f).ok());
+                            c.set_thumbnail(session, media, data.unwrap_or_default());
+                        }
                         Event::TranscriptWanted { session } => {
                             if let Some(s) = sessions.iter().find(|s| s.summary.id == session) {
                                 c.set_transcript(session, s.entries.clone());
@@ -1029,7 +1056,7 @@ fn main() {
                             if let Some(sid) = &act.session
                                 && let Some(s) = sessions.iter_mut().find(|s| &s.summary.id == sid)
                             {
-                                apply(&c, s, &act.kind, &media, &mut next_id);
+                                apply(&c, s, &act.kind, &media, &mut sent, &mut next_id);
                             }
                             c.act_done(ticket, Ok(()));
                             c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
@@ -1103,6 +1130,7 @@ fn apply(
     s: &mut Session,
     kind: &ActKind,
     media: &[oxide_companion::Media],
+    sent: &mut Vec<PathBuf>,
     next_id: &mut u64,
 ) {
     let id = s.summary.id.clone();
@@ -1163,12 +1191,19 @@ fn apply(
             }
         }
         ActKind::Prompt { text, .. } => {
-            // As the chat writes a message's media: a link to each file.
-            let mut text = text.clone();
-            for m in media {
-                text.push_str(&format!("\n[{}](file://{})", m.name, m.path.display()));
-            }
-            put(s, entry(*next_id, EntryBody::User { text: text.clone() }));
+            let listed = media.iter().map(|m| {
+                sent.push(m.path.clone());
+                EntryMedia {
+                    id: sent.len() as u64,
+                    name: m.name.clone(),
+                    video: m.media_type.starts_with("video/"),
+                }
+            });
+            let body = EntryBody::User {
+                text: text.clone(),
+                media: listed.collect(),
+            };
+            put(s, entry(*next_id, body));
             *next_id += 1;
             put(
                 s,

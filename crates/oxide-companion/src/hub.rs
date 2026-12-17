@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use oxide_companion_proto::act::{self, Scope, SignedAct};
 use oxide_companion_proto::msg::{
-    Ask, ByeReason, ChoiceKind, Choices, Entry, EntryBody, MAX_CHUNK, OpenedFile, Preview,
-    ProjectSummary, Refusal, Scopes, SessionRef, SessionSummary, ToMac, ToPhone, Validate,
+    Ask, ByeReason, ChoiceKind, Choices, Entry, EntryBody, MAX_CHUNK, MAX_THUMBNAIL, OpenedFile,
+    Preview, ProjectSummary, Refusal, Scopes, SessionRef, SessionSummary, ToMac, ToPhone, Validate,
 };
 use oxide_companion_proto::pairing::{Invite, verify_proof};
 use oxide_companion_proto::tls::{self, P256Key, Peer, SoftwareKey};
@@ -145,6 +145,9 @@ pub(crate) struct State {
     /// Sessions open on a phone whose transcript was asked for again
     /// ([`Event::TranscriptWanted`]), until it's given.
     wanted: HashSet<SessionRef>,
+    /// Messages' pictures asked of the workbench, and the connections
+    /// waiting for each.
+    thumbnails: HashMap<(SessionRef, u64), Vec<u64>>,
     tickets: HashMap<u64, Ticket>,
     throttle: Throttle,
     acts: HashMap<DeviceId, Bucket>,
@@ -421,6 +424,7 @@ impl Hub {
                 transcripts: HashMap::new(),
                 interest: Vec::new(),
                 wanted: HashSet::new(),
+                thumbnails: HashMap::new(),
                 tickets: HashMap::new(),
                 throttle: Throttle::default(),
                 acts: HashMap::new(),
@@ -1193,6 +1197,27 @@ impl Hub {
         }
     }
 
+    /// A message's picture, to the connections that asked and still have
+    /// its session open.
+    pub(crate) fn set_thumbnail(&self, session: SessionRef, media: u64, mut data: Vec<u8>) {
+        if data.len() > MAX_THUMBNAIL {
+            data.clear();
+        }
+        let mut st = lock(&self.state);
+        let waiting = st.thumbnails.remove(&(session.clone(), media));
+        for id in waiting.unwrap_or_default() {
+            if let Some(c) = st.conns.get(&id)
+                && c.open.contains_key(&session)
+            {
+                c.push(Input::Send(ToPhone::Thumbnail {
+                    session: session.clone(),
+                    media,
+                    data: data.clone(),
+                }));
+            }
+        }
+    }
+
     /// The models and modes a session offers a phone, to those with it
     /// open; one opening it later is told then. Not sent if it isn't valid.
     pub(crate) fn set_choices(
@@ -1369,6 +1394,33 @@ impl Hub {
                     _ => out.push(chunk(&[], true)),
                 }
                 Ok(out)
+            }
+            ToMac::GetThumbnail { session, media } => {
+                // Only what a transcript it was given lists.
+                let c = st.conns.get(&conn).expect("found above");
+                let listed = c.open.get(&session) == Some(&true)
+                    && st.transcripts.get(&session).is_some_and(|t| {
+                        t.iter().any(|e| {
+                            matches!(&e.body, EntryBody::User { media: m, .. }
+                                if m.iter().any(|m| m.id == media))
+                        })
+                    });
+                if !listed {
+                    return Ok(vec![Out::Msg(ToPhone::Thumbnail {
+                        session,
+                        media,
+                        data: Vec::new(),
+                    })]);
+                }
+                let waiting = st.thumbnails.entry((session.clone(), media)).or_default();
+                let first = waiting.is_empty();
+                if !waiting.contains(&conn) {
+                    waiting.push(conn);
+                }
+                if first {
+                    self.emit(Event::ThumbnailWanted { session, media });
+                }
+                Ok(Vec::new())
             }
             ToMac::Open { session } => {
                 if !dev.scopes.watch || !st.sees(&dev, &session) {

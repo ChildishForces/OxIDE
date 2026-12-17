@@ -7,8 +7,8 @@ use std::time::Duration;
 use common::*;
 use oxide_companion::proto::act::{self, Act, ActKind, PreviewChange, Scope};
 use oxide_companion::proto::msg::{
-    AgentChoice, Ask, AskDetail, Entry, EntryBody, Preview, PreviewPicture, PreviewState,
-    ProjectSummary, Refusal, Scopes, SessionRef, ToMac, ToPhone,
+    AgentChoice, Ask, AskDetail, Entry, EntryBody, EntryMedia, MAX_THUMBNAIL, Preview,
+    PreviewPicture, PreviewState, ProjectSummary, Refusal, Scopes, SessionRef, ToMac, ToPhone,
 };
 use oxide_companion::{Event, Limits, ProjectScope};
 
@@ -1014,4 +1014,70 @@ fn opened_files_reach_the_devices_of_their_project() {
     }
     mac.c.set_files(vec![file(4, "p", "p")], Default::default());
     assert_eq!(files(&mut p), [4]);
+}
+
+/// A message's picture is asked of the workbench once however many phones
+/// want it, only for what an open transcript lists, and only goes to those
+/// that still have the session open.
+#[test]
+fn a_messages_pictures_are_sent_to_the_phones_that_ask() {
+    let mac = Mac::start(quick());
+    let (mut p, s) = watching(&mac, Scopes::DEFAULT);
+    let ask = |media| ToMac::GetThumbnail {
+        session: session("p", "s"),
+        media,
+    };
+    let thumbnail = |p: &mut Phone| {
+        p.recv_until(|m| match m {
+            ToPhone::Thumbnail { media, data, .. } => Some((*media, data.len())),
+            _ => None,
+        })
+    };
+    let wanted = |m: u64| {
+        mac.expect("thumbnail", |e| match e {
+            Event::ThumbnailWanted { media, .. } if *media == m => Some(()),
+            _ => None,
+        })
+    };
+    let none_wanted = || {
+        assert!(!mac.sees(Duration::from_millis(200), |e| matches!(
+            e,
+            Event::ThumbnailWanted { .. }
+        )))
+    };
+    // Nothing lists it.
+    p.send(&ask(7)).unwrap();
+    assert_eq!(thumbnail(&mut p), (7, 0));
+    let file = |id| EntryMedia {
+        id,
+        name: "shot.png".into(),
+        video: false,
+    };
+    mac.c.put_entry(
+        s.clone(),
+        Entry {
+            id: 2,
+            body: EntryBody::User {
+                text: "Look".into(),
+                media: vec![file(7), file(8)],
+            },
+        },
+    );
+    p.send(&ask(7)).unwrap();
+    p.send(&ask(7)).unwrap();
+    wanted(7);
+    none_wanted();
+    mac.c.set_thumbnail(s.clone(), 7, vec![1; MAX_THUMBNAIL]);
+    assert_eq!(thumbnail(&mut p), (7, MAX_THUMBNAIL));
+    // One too big to send is none.
+    p.send(&ask(8)).unwrap();
+    wanted(8);
+    mac.c
+        .set_thumbnail(s.clone(), 8, vec![1; MAX_THUMBNAIL + 1]);
+    assert_eq!(thumbnail(&mut p), (8, 0));
+    // Closed: not its to ask for any more.
+    p.send(&ToMac::Close { session: s }).unwrap();
+    p.send(&ask(7)).unwrap();
+    assert_eq!(thumbnail(&mut p), (7, 0));
+    none_wanted();
 }

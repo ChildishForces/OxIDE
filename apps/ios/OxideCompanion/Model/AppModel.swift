@@ -47,6 +47,13 @@ struct PreviewImage: Equatable {
     var image: UIImage
 }
 
+/// What the Mac sent to show of a message's picture or video.
+enum Thumbnail {
+    case image(UIImage)
+    /// It has none: the file is gone, or can't be read.
+    case missing
+}
+
 /// A new session asked for from the New Session sheet.
 struct NewSession: Equatable {
     var project: String
@@ -112,6 +119,10 @@ final class AppModel {
     /// those looked at here: in memory only.
     var files: [OpenedFile] = []
     var fileTexts: [UInt64: FileText] = [:]
+    /// The pictures of messages' media, by id, while a session is open.
+    private(set) var thumbnails: [UInt64: Thumbnail] = [:]
+    /// The message's picture shown over the whole screen.
+    var viewedMedia: EntryMedia?
     /// What opened sessions may be switched to.
     var choices: [SessionRef: SessionChoices] = [:]
     /// Sessions showing cached transcripts, not live ones.
@@ -148,6 +159,14 @@ final class AppModel {
     private(set) var previewScreens = 0
     /// Pictures asked for, by id: whose they are.
     private var askedPictures: [UInt64: Preview] = [:]
+    /// Open sessions whose transcript this connection has given: only of
+    /// those does the Mac send pictures.
+    private var live: Set<SessionRef> = []
+    /// Messages' pictures to ask for, and those asked for, by id: a few at a
+    /// time, so a transcript full of them doesn't hold up the rest.
+    private var thumbnailQueue: [(id: UInt64, session: SessionRef)] = []
+    private var askedThumbnails: [UInt64: SessionRef] = [:]
+    private static let thumbnailsAtOnce = 4
     private var cacheWrites: [SessionRef: Task<Void, Never>] = [:]
     private var listWrite: Task<Void, Never>?
     /// The list changed since it was last written, or is being.
@@ -279,6 +298,7 @@ final class AppModel {
                 // No longer allowed to see them: nor what was kept.
                 sessions = []
                 transcripts = [:]
+                forgetThumbnails()
                 TranscriptCache.erase(mac: id)
             }
             c.listSessions()
@@ -325,6 +345,11 @@ final class AppModel {
         // The Mac counts its pictures again when it starts again.
         pictures = [:]
         askedPictures = [:]
+        live = []
+        thumbnailQueue = []
+        askedThumbnails = [:]
+        // The next connection may have them.
+        thumbnails = thumbnails.filter { if case .missing = $0.value { false } else { true } }
         // Their outcomes would come from the connection just dropped.
         pending = [:]
     }
@@ -348,6 +373,16 @@ final class AppModel {
             fileTexts = fileTexts.filter { t in list.contains { $0.id == t.key } }
         case .file(let id, let text):
             if files.contains(where: { $0.id == id }) { fileTexts[id] = text }
+        case .thumbnail(let id, let data):
+            // Not one of a session closed meanwhile.
+            guard askedThumbnails.removeValue(forKey: id) != nil else { return }
+            askThumbnails()
+            guard !data.isEmpty else {
+                thumbnails[id] = .missing
+                return
+            }
+            if let mac { TranscriptCache.store(mac: mac.id, thumbnail: id, data: data) }
+            Task { await show(thumbnail: id, data) }
         case .choices(let ref, let offered):
             choices[ref] = offered
         case .previews(let list):
@@ -380,6 +415,7 @@ final class AppModel {
             if first { pages[ref] = [] }
             pages[ref, default: []].append(contentsOf: entries)
             if last {
+                if opened.contains(ref) { live.insert(ref) }
                 transcripts[ref] = pages.removeValue(forKey: ref) ?? []
                 cachedOnly.remove(ref)
                 cache(ref)
@@ -494,6 +530,7 @@ final class AppModel {
         previews = []
         pictures = [:]
         transcripts = [:]
+        forgetThumbnails()
         drafts = [:]
         opened = []
     }
@@ -559,6 +596,7 @@ final class AppModel {
         started = nil
         newSession = nil
         transcripts = [:]
+        forgetThumbnails()
         cachedOnly = []
         drafts = [:]
         opened = []
@@ -644,6 +682,11 @@ final class AppModel {
 
     func close(_ ref: SessionRef) {
         opened.remove(ref)
+        live.remove(ref)
+        thumbnailQueue.removeAll { $0.session == ref }
+        askedThumbnails = askedThumbnails.filter { $0.value != ref }
+        // Kept in the cache, not in memory.
+        if opened.isEmpty { thumbnails = [:] }
         connection?.close(session: ref)
     }
 
@@ -710,6 +753,50 @@ final class AppModel {
 
     func readFile(_ id: UInt64) {
         if fileTexts[id] == nil { connection?.getFile(id: id) }
+    }
+
+    // MARK: Messages' pictures
+
+    /// Whether the Mac can be asked for the pictures in `ref`'s messages.
+    func isLive(_ ref: SessionRef) -> Bool { live.contains(ref) }
+
+    /// The picture of a message's media that came into view: from the
+    /// cache, else asked of the Mac.
+    func loadThumbnail(_ id: UInt64, of ref: SessionRef) async {
+        guard thumbnails[id] == nil, let mac else { return }
+        if let data = await TranscriptCache.thumbnail(mac: mac.id, id: id) {
+            if await show(thumbnail: id, data) { return }
+        }
+        guard live.contains(ref), thumbnails[id] == nil, askedThumbnails[id] == nil,
+            !thumbnailQueue.contains(where: { $0.id == id })
+        else { return }
+        thumbnailQueue.append((id, ref))
+        askThumbnails()
+    }
+
+    private func forgetThumbnails() {
+        thumbnails = [:]
+        viewedMedia = nil
+    }
+
+    private func askThumbnails() {
+        guard let connection else { return }
+        while askedThumbnails.count < Self.thumbnailsAtOnce, !thumbnailQueue.isEmpty {
+            let next = thumbnailQueue.removeFirst()
+            askedThumbnails[next.id] = next.session
+            connection.getThumbnail(session: next.session, media: next.id)
+        }
+    }
+
+    /// Decodes a picture off the main thread, and shows it if the same Mac's
+    /// sessions are still open; false if it isn't a picture.
+    @discardableResult
+    private func show(thumbnail id: UInt64, _ data: Data) async -> Bool {
+        let of = selected
+        let image = await Task.detached { UIImage(data: data)?.preparingForDisplay() }.value
+        guard selected == of, !opened.isEmpty else { return true }
+        thumbnails[id] = image.map(Thumbnail.image) ?? .missing
+        return image != nil
     }
 
     // MARK: Models and modes
@@ -825,6 +912,7 @@ fileprivate enum News {
     case asks([Ask])
     case files([OpenedFile])
     case file(UInt64, FileText)
+    case thumbnail(UInt64, Data)
     case choices(SessionRef, SessionChoices)
     case previews([Preview])
     case picture(UInt64, Data)
@@ -859,6 +947,7 @@ private final class Listener: ConnectionListener, @unchecked Sendable {
     func asks(asks: [Ask]) { tell(.asks(asks)) }
     func files(files: [OpenedFile]) { tell(.files(files)) }
     func file(id: UInt64, text: FileText) { tell(.file(id, text)) }
+    func thumbnail(session: SessionRef, media: UInt64, data: Data) { tell(.thumbnail(media, data)) }
     func choices(session: SessionRef, model: Choices?, mode: Choices?) {
         tell(.choices(session, SessionChoices(model: model, mode: mode)))
     }

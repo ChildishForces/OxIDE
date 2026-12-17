@@ -117,6 +117,13 @@ pub enum Event {
     WatchingPreviews {
         on: bool,
     },
+    /// A phone asked for a picture or video of a message in a transcript it
+    /// has open: answer with [`Companion::set_thumbnail`], always (each is
+    /// asked for once until then).
+    ThumbnailWanted {
+        session: SessionRef,
+        media: u64,
+    },
     /// An act that passed the companion's checks. Apply it (checking the
     /// scopes again, and refusing a session in a mode that skips
     /// permissions) and answer with [`Companion::act_done`] (or, for a
@@ -288,6 +295,13 @@ impl Companion {
     /// An entry added to a session's transcript, or changed (same id).
     pub fn put_entry(&self, session: SessionRef, entry: Entry) {
         self.hub.put_entry(session, entry);
+    }
+
+    /// The picture of a message's media ([`Event::ThumbnailWanted`]): a PNG
+    /// or JPEG of at most [`MAX_THUMBNAIL`](proto::msg::MAX_THUMBNAIL)
+    /// bytes, or empty when there's none.
+    pub fn set_thumbnail(&self, session: SessionRef, media: u64, data: Vec<u8>) {
+        self.hub.set_thumbnail(session, media, data);
     }
 
     /// The models and the modes a phone may switch a session to; each

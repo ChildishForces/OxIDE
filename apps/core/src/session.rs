@@ -50,6 +50,9 @@ pub trait ConnectionListener: Send + Sync {
     fn files(&self, files: Vec<OpenedFile>);
     /// A file asked for with `get_file`.
     fn file(&self, id: u64, text: FileText);
+    /// A message's picture asked for with `get_thumbnail` (PNG or JPEG);
+    /// empty when the Mac has none to show.
+    fn thumbnail(&self, session: SessionRef, media: u64, data: Vec<u8>);
     /// The models and modes an open session may be switched to, both
     /// whenever either changes; `None`: nothing to choose.
     fn choices(&self, session: SessionRef, model: Option<Choices>, mode: Option<Choices>);
@@ -193,6 +196,15 @@ impl Connection {
     /// Asks for an opened file's text (`ConnectionListener::file`).
     pub fn get_file(&self, id: u64) {
         let _ = self.tx.send(Input::Send(ToMac::GetFile { file: id }));
+    }
+
+    /// Asks for the picture of a message's media, in a session whose
+    /// transcript has come (`ConnectionListener::thumbnail`).
+    pub fn get_thumbnail(&self, session: SessionRef, media: u64) {
+        let _ = self.tx.send(Input::Send(ToMac::GetThumbnail {
+            session: session.into(),
+            media,
+        }));
     }
 
     /// Asks the Mac to do something: requests a nonce, has the act key
@@ -668,6 +680,11 @@ impl Owner {
                     truncated,
                 },
             ),
+            ToPhone::Thumbnail {
+                session,
+                media,
+                data,
+            } => self.listener.thumbnail(session.into(), media, data),
             ToPhone::Choices {
                 session,
                 model,
