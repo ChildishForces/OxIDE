@@ -16,6 +16,14 @@ enum LinkState: Equatable {
     case connected
     /// Not connected; retrying after `retry` seconds.
     case offline(String, retry: Int?)
+
+    var title: String {
+        switch self {
+        case .connected: "Connected"
+        case .connecting, .idle: "Connecting…"
+        case .offline: "Not connected"
+        }
+    }
 }
 
 struct PendingAct: Equatable {
@@ -250,6 +258,10 @@ final class AppModel {
     }
 
     // MARK: Connecting
+
+    /// The connection as the screen shows it: still up for the moment a
+    /// return from the background takes (`resuming`).
+    var shownLink: LinkState { resuming ? .connected : link }
 
     func connect() {
         reconnect?.cancel()

@@ -17,10 +17,6 @@ struct SessionListView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                Section {
-                    ConnectionRow()
-                }
-                .listRowBackground(Oxide.background)
                 let asks = app.otherAsks
                 if !asks.isEmpty {
                     Section {
@@ -86,6 +82,7 @@ struct SessionListView: View {
                 TranscriptView(ref: ref)
             }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) { ConnectionButton() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showSettings = true
@@ -163,37 +160,94 @@ struct SessionListView: View {
     }
 }
 
-struct ConnectionRow: View {
+/// The connection to the Mac, in the list's toolbar: its state as a dot,
+/// and what there is to say about it in a dropdown.
+struct ConnectionButton: View {
+    @Environment(AppModel.self) private var app
+    @State private var open = false
+
+    var body: some View {
+        Button {
+            open = true
+        } label: {
+            HStack(spacing: 5) {
+                ConnectionDot(link: app.shownLink)
+                OxideIcon("chevronDown", size: 14)
+            }
+        }
+        .accessibilityLabel("Connection")
+        .accessibilityValue(app.shownLink.title)
+        .popover(isPresented: $open) {
+            ConnectionDetails()
+                .oxideStyle()
+                // A dropdown on the iPhone too, not a sheet.
+                .presentationCompactAdaptation(.popover)
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {
+            let delay = DebugLaunch.openConnection()
+            guard delay > 0 else { return }
+            try? await Task.sleep(for: .seconds(delay))
+            open = true
+        }
+        #endif
+    }
+}
+
+/// Filled when connected, a ring when not (told apart without color), a
+/// spinner between.
+struct ConnectionDot: View {
+    let link: LinkState
+
+    var body: some View {
+        Group {
+            switch link {
+            case .connected: Circle().fill(Oxide.success).frame(width: 10, height: 10)
+            case .connecting, .idle: ProgressView().controlSize(.small)
+            case .offline:
+                Circle().strokeBorder(Oxide.attention, lineWidth: 2.5).frame(width: 10, height: 10)
+            }
+        }
+        .frame(width: 18, height: 18)
+    }
+}
+
+/// The dropdown: kept current while it's open.
+struct ConnectionDetails: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        switch app.resuming ? .connected : app.link {
-        case .connected:
-            HStack(spacing: 10) {
-                Circle().fill(Oxide.success).frame(width: 8, height: 8)
-                Text(app.listing == .noProjects ? "Connected. No project is open on your Mac." : "Connected")
-                    .font(Oxide.small).foregroundStyle(Oxide.textSecondary)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                ConnectionDot(link: app.shownLink).accessibilityHidden(true)
+                Text(app.shownLink.title).font(Oxide.smallBold).foregroundStyle(Oxide.text)
             }
-        case .connecting, .idle:
-            HStack(spacing: 10) {
-                ProgressView().controlSize(.small)
-                Text("Connecting…").font(Oxide.small).foregroundStyle(Oxide.textSecondary)
-            }
-        case .offline(let why, let retry):
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 10) {
-                    Circle().fill(Oxide.attention).frame(width: 8, height: 8)
-                    Text("Not connected").font(Oxide.smallBold).foregroundStyle(Oxide.text)
-                }
-                Text(why).font(Oxide.small).foregroundStyle(Oxide.textGrey)
-                if let retry {
-                    Text("Trying again in \(retry) s.").font(Oxide.small).foregroundStyle(Oxide.textGrey)
-                }
+            switch app.shownLink {
+            case .connected:
+                if app.listing == .noProjects { detail("No project is open on your Mac.") }
+            case .connecting, .idle:
+                EmptyView()
+            case .offline(let why, let retry):
+                detail(why)
+                if let retry { detail("Trying again in \(retry) s.") }
                 Button("Try Again") { app.retryNow() }
                     .buttonStyle(OxideButtonStyle())
-                    .padding(.top, 2)
+                    .padding(.top, 4)
             }
         }
+        // The popover takes its height from the ideal size, where text
+        // that wraps counts as one line unless the width is fixed.
+        .frame(width: wraps ? 280 : nil, alignment: .leading)
+        .padding(16)
+    }
+
+    private var wraps: Bool {
+        if case .offline = app.shownLink { true } else { false }
+    }
+
+    private func detail(_ text: String) -> some View {
+        Text(text).font(Oxide.small).foregroundStyle(Oxide.textGrey)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
