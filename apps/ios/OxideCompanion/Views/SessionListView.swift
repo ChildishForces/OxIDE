@@ -1,6 +1,7 @@
 // The session list: every agent session the Mac remembers and lets this
 // iPhone see, open there or not, its project, agent and state, and how many
 // cards wait for an answer. Shown from the cache until the Mac answers.
+// The toolbar's search field filters them.
 
 import SwiftUI
 
@@ -13,19 +14,16 @@ struct SessionListView: View {
     /// The file an agent opened that's being read.
     @State private var reading: OpenedFile?
     @State private var path: [SessionRef] = []
+    /// What's in the search field, and whether it's being used.
+    @State private var search = ""
+    @State private var searching = false
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                let asks = app.otherAsks
-                // A section each: the card is the section's own container.
-                ForEach(asks, id: \.id) { ask in
-                    Section { AskCard(ask: ask, showsProject: true) }
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-                if !app.previews.isEmpty {
+                let words = SessionSearch.words(search)
+                if words.isEmpty { askCards }
+                if words.isEmpty, !app.previews.isEmpty {
                     Section {
                         ForEach(app.previews, id: \.project) { p in
                             Button { previewed = PreviewedProject(id: p.project) } label: { PreviewRow(preview: p) }
@@ -37,7 +35,7 @@ struct SessionListView: View {
                     .listRowSeparatorTint(Oxide.fill)
                 }
                 let files = app.otherFiles
-                if !files.isEmpty {
+                if words.isEmpty, !files.isEmpty {
                     Section {
                         ForEach(files, id: \.id) { f in
                             Button { reading = f } label: { OpenedFileRow(file: f) }
@@ -49,8 +47,15 @@ struct SessionListView: View {
                     .listRowBackground(Oxide.background)
                     .listRowSeparatorTint(Oxide.fill)
                 }
-                let sessions = app.listed
-                if sessions.isEmpty {
+                let all = app.listed
+                let sessions = words.isEmpty ? all : all.filter { SessionSearch.matches($0, words) }
+                if !all.isEmpty, sessions.isEmpty {
+                    Section {
+                        Text("No sessions match “\(words.joined(separator: " "))”.")
+                            .font(Oxide.small).foregroundStyle(Oxide.textGrey)
+                    }
+                    .listRowBackground(Oxide.background)
+                } else if sessions.isEmpty {
                     Section {
                         Text(emptyText).font(Oxide.small).foregroundStyle(Oxide.textGrey)
                         if app.canStart {
@@ -73,6 +78,9 @@ struct SessionListView: View {
                         .listRowSeparatorTint(Oxide.fill)
                     }
                 }
+                // Not filtered out, as an agent waits for each, but under
+                // what was found: the keyboard leaves little room.
+                if !words.isEmpty { askCards }
             }
             .scrollContentBackground(.hidden)
             .background { Oxide.shell.ignoresSafeArea() }
@@ -83,6 +91,12 @@ struct SessionListView: View {
                 // second.
                 TranscriptView(ref: ref).id(ref)
             }
+            // In the bottom toolbar on an iPhone, where a thumb reaches it.
+            .searchable(
+                text: $search, isPresented: $searching, placement: .toolbar, prompt: "Search sessions"
+            )
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { ConnectionButton() }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -127,14 +141,16 @@ struct SessionListView: View {
                 reading = nil
                 path = to.session.map { [$0] } ?? []
             }
-            // Nothing here takes text: a keyboard left up by a session's
-            // composer, as a swipe back reveals the list under it, mustn't
-            // shrink the list and show the window's black below it.
-            .ignoresSafeArea(.keyboard)
+            // Only the search field's keyboard makes room for itself: one
+            // left up by a session's composer, as a swipe back reveals the
+            // list under it, mustn't shrink the list and show the window's
+            // black below it.
+            .ignoresSafeArea(searching && path.isEmpty ? [] : .keyboard)
             .refreshable { app.retryNow() }
         }
         #if DEBUG && targetEnvironment(simulator)
         .task { await DebugLaunch.showToastsIfAsked(app) }
+        .task { await DebugLaunch.searchIfAsked(text: $search, searching: $searching) }
         .onChange(of: app.listing) {
             guard app.listing == .live else { return }
             let delay = DebugLaunch.openFirstDelay()
@@ -149,6 +165,17 @@ struct SessionListView: View {
         .onChange(of: app.previews) { DebugLaunch.openPreviewIfAsked(app, show: &previewed) }
         .onChange(of: app.projects) { DebugLaunch.newSessionIfAsked(app, show: &newSession) }
         #endif
+    }
+
+    /// What's asked by no session listed, a section each: the card is the
+    /// section's own container.
+    private var askCards: some View {
+        ForEach(app.otherAsks, id: \.id) { ask in
+            Section { AskCard(ask: ask, showsProject: true) }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+        }
     }
 
     private var emptyText: String {
@@ -169,6 +196,25 @@ struct SessionListView: View {
         for s in sessions where !seen.contains(s.projectName) { seen.append(s.projectName) }
         return seen
     }
+}
+
+/// What the search field finds: the sessions with every word typed somewhere
+/// in what their rows and headings say (the title, the project, the agent),
+/// in any order, whatever the case and accents.
+enum SessionSearch {
+    static func words(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    static func matches(_ session: SessionSummary, _ words: [String]) -> Bool {
+        let texts = [session.shownTitle, session.projectName, session.agent]
+        return words.allSatisfy { word in texts.contains { $0.localizedStandardContains(word) } }
+    }
+}
+
+extension SessionSummary {
+    /// Its title as the list says it.
+    var shownTitle: String { title.isEmpty ? "Untitled session" : title }
 }
 
 /// The connection to the Mac, in the list's toolbar: its state as a dot,
@@ -275,7 +321,7 @@ struct SessionRow: View {
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(session.title.isEmpty ? "Untitled session" : session.title)
+                    Text(session.shownTitle)
                         .font(Oxide.body)
                         .foregroundStyle(Oxide.text)
                         .lineLimit(2)
