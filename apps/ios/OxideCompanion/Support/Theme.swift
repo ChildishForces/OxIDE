@@ -137,6 +137,10 @@ enum OxideShape {
     static let boxPadding: CGFloat = 12
     /// A box in a card, at `boxPadding` from its edge.
     static let box: CGFloat = card - boxPadding
+    /// A list row's padding round its content, as the system's.
+    static let rowPadding = EdgeInsets(top: 15, leading: 20, bottom: 15, trailing: 20)
+    /// The room round the button a swiped row shows.
+    static let actionPadding: CGFloat = 6
     /// A table's cell's padding round its text.
     static let cellPadding = EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
     /// A block of its own in the transcript: code, a diff, a table.

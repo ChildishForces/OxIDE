@@ -8,15 +8,23 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var pairing = false
     @State private var forgetting: StoredMac?
+    /// The Mac whose row is swiped open.
+    @State private var swiped: StoredMac.ID?
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
                     ForEach(app.macs) { mac in
-                        Button {
+                        // Forgetting asks first: the row stays until then.
+                        SlidingRow(
+                            id: mac.id, open: $swiped, isFirst: mac.id == app.macs.first?.id,
+                            title: "Forget"
+                        ) {
                             app.select(mac.id)
-                        } label: {
+                        } action: {
+                            forgetting = mac
+                        } content: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(mac.name).foregroundStyle(Oxide.text)
@@ -30,11 +38,6 @@ struct SettingsView: View {
                                     Image(systemName: "checkmark").foregroundStyle(Oxide.checked)
                                 }
                             }
-                        }
-                        .swipeActions {
-                            // Not `role: .destructive`: the list would take the
-                            // row away at once, before the dialog is answered.
-                            Button("Forget") { forgetting = mac }.tint(.red)
                         }
                     }
                     Button("Pair Another Mac", systemImage: "plus") { pairing = true }
@@ -52,6 +55,7 @@ struct SettingsView: View {
                 }
                 .listRowBackground(Oxide.background)
             }
+            .slidingRows(open: $swiped)
             .scrollContentBackground(.hidden)
             .background(Oxide.shell)
             .navigationTitle("Settings")
