@@ -18998,6 +18998,10 @@ impl Workbench {
                 self.settings_dialog
                     .select_page(tree, agents::SETTINGS_PAGE);
             }
+            // A chat only a phone has open has no tab: its widgets go.
+            agents::Effect::CloseTab(container) if self.agents.has_no_tab(*container) => {
+                tree.remove(*container);
+            }
             agents::Effect::CloseTab(container) => self.close_tab(tree, *container),
             agents::Effect::OpenProjectSession { root, id } => self.open_project_session(root, id),
             agents::Effect::CommitMessage { message, files } => {
@@ -53511,10 +53515,11 @@ but your token has only been granted the: ['repo'] scopes."
     }
 
     /// A closed session is listed for phones; one a phone opens opens here
-    /// in a tab behind the one shown, once, its project's window doing it,
-    /// and so does one closed since that a phone's act is for.
+    /// without a tab, or (the setting off) in one behind the one shown,
+    /// once, its project's window doing it, and so does one closed since
+    /// that a phone's act is for.
     #[test]
-    fn a_closed_session_a_phone_opens_opens_behind_the_tab_shown() {
+    fn a_closed_session_a_phone_opens_opens_here() {
         use oxide_companion::proto::act::{Act, ActKind};
         use oxide_companion::proto::msg::{Scopes, SessionRef};
         struct Key;
@@ -53534,7 +53539,8 @@ but your token has only been granted the: ['repo'] scopes."
         std::fs::write(
             &store,
             r#"[{"id": "s1", "agent": "fake", "title": "Earlier", "created": 1, "updated": 1},
-                {"id": "s2", "agent": "fake", "title": "Before", "created": 1, "updated": 2}]"#,
+                {"id": "s2", "agent": "fake", "title": "Before", "created": 1, "updated": 2},
+                {"id": "s3", "agent": "fake", "title": "First", "created": 1, "updated": 3}]"#,
         )
         .unwrap();
         let agent = agents::AgentContribution {
@@ -53568,7 +53574,7 @@ but your token has only been granted the: ['repo'] scopes."
             project: companion::project_id(&wb.root_dir),
             session: id.into(),
         };
-        let (s1, s2) = (session("s1"), session("s2"));
+        let (s1, s2, s3) = (session("s1"), session("s2"), session("s3"));
         let c = oxide_companion::Companion::start(
             oxide_companion::Config {
                 mac_name: "Test".into(),
@@ -53598,9 +53604,19 @@ but your token has only been granted the: ['repo'] scopes."
         assert!(listed.contains(&s1) && listed.contains(&s2), "{listed:?}");
         assert!(wb.agents.remote_sessions().is_empty(), "none is open");
 
-        // The phone opens one: its transcript is wanted.
+        // The phone opens one: its transcript is wanted. It loads without a
+        // tab, as the setting starts (D-1797501492).
         let b = companion::take_for_tests();
         companion::ask_for_tests(b, Some(s1), Vec::new());
+        wb.run_companion(&mut tree);
+        assert_eq!(wb.agents.remote_sessions().len(), 1);
+        assert_eq!(wb.editors.docs.len(), tabs, "without a tab");
+        // The setting turned off, it gets one.
+        wb.settings.set(
+            companion::NO_TAB_KEY,
+            Some(false.into()),
+            settings::Scope::Global,
+        );
         wb.run_companion(&mut tree);
         wb.run_companion(&mut tree);
         let open: Vec<String> = wb
@@ -53640,7 +53656,25 @@ but your token has only been granted the: ['repo'] scopes."
             .map(|s| s.id)
             .collect();
         assert_eq!(open, ["s1", "s2"]);
+
+        // One without a tab, deleted here: it goes, with no tab to close.
+        wb.settings.set(
+            companion::NO_TAB_KEY,
+            Some(true.into()),
+            settings::Scope::Global,
+        );
+        let b = companion::take_for_tests();
+        companion::ask_for_tests(b, Some(s3), Vec::new());
+        wb.run_companion(&mut tree);
+        assert_eq!(wb.agents.remote_sessions().len(), 3);
+        assert_eq!(wb.editors.docs.len(), tabs + 2);
+        for e in wb.agents.delete("s3") {
+            wb.agent_effect(&mut tree, e);
+        }
         companion::ask_for_tests(None, None, Vec::new());
+        wb.run_agents(&mut tree);
+        assert_eq!(wb.agents.remote_sessions().len(), 2, "deleted");
+        assert_eq!(wb.editors.docs.len(), tabs + 2, "the others' tabs stay");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

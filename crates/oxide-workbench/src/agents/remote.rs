@@ -10,6 +10,8 @@
 //! phone has the Modes permission (D-1797353976), checked here, as the act
 //! reaches the session. Stopping is always allowed.
 
+use std::time::{Duration, Instant};
+
 use oxide_companion_proto::act::{ActKind, FieldAnswer};
 use oxide_companion_proto::msg::{
     self as remote, Choice, ChoiceKind, Choices, EntryBody, EntryMedia, MAX_CHOICES, MAX_ID,
@@ -87,11 +89,29 @@ pub enum RemoteStart {
     Failed(String),
 }
 
+/// A chat a phone opened that has no tab here (D-1797501492).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct NoTab {
+    /// A phone acted on it: it's kept, so that whoever opens it here sees
+    /// what was done and from which phone (the agent's replay doesn't say).
+    acted: bool,
+    /// When the last phone stopped reading it.
+    left: Option<Instant>,
+}
+
+/// How long a session a phone only read is kept once no phone has it open:
+/// coming back to it soon doesn't have its agent replay it again.
+const KEEP_LEFT: Duration = Duration::from_secs(10 * 60);
+
 /// Entry ids: a log entry's index, shifted, so one entry may become
 /// several (a tool call and its diffs).
 const SHIFT: u32 = 8;
 /// The context's usage, last.
 const USAGE_ID: u64 = u64::MAX >> 1;
+
+fn is_error(e: &Entry) -> bool {
+    matches!(e, Entry::Note { error: true, .. })
+}
 
 /// A request's id as the phone names it.
 fn request_id(v: &Value) -> String {
@@ -446,13 +466,7 @@ impl Agents {
                     updated: c.record.updated,
                     version: c.log.version,
                     // Until it's there or won't be, saying why.
-                    loading: c.loading
-                        && !c.needs_sign_in
-                        && !c
-                            .log
-                            .entries
-                            .iter()
-                            .any(|e| matches!(e, Entry::Note { error: true, .. })),
+                    loading: c.loading && !c.needs_sign_in && !c.log.entries.iter().any(is_error),
                 })
             })
             .collect()
@@ -503,13 +517,15 @@ impl Agents {
     }
 
     /// Opens the closed session `id` of project `root` for a phone that
-    /// wants its transcript: its tab behind the one shown, as a session a
-    /// phone starts, and its agent replays it. Says why when it can't.
+    /// wants its transcript, and its agent replays it: without a tab
+    /// (D-1797501492), or with `tab` in one behind the one shown, as a
+    /// session a phone starts. Says why when it can't.
     pub fn remote_open(
         &mut self,
         tree: &mut WidgetTree,
         root: &Path,
         id: &str,
+        tab: bool,
     ) -> Result<Vec<Effect>, String> {
         let away = (root != self.root).then_some(root);
         if self
@@ -547,7 +563,90 @@ impl Agents {
             self.ask_branch(root.to_path_buf());
         }
         self.panel_dirty = true;
-        Ok(vec![self.add_effect(i)])
+        if tab {
+            return Ok(vec![self.add_effect(i)]);
+        }
+        self.chats[i].no_tab = Some(NoTab::default());
+        Ok(Vec::new())
+    }
+
+    /// Tabs, behind the one shown, for the chats that have none (the
+    /// setting was changed).
+    pub fn remote_give_tabs(&mut self) -> Vec<Effect> {
+        (0..self.chats.len())
+            .filter(|&i| self.chats[i].no_tab.is_some())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|i| self.add_effect(i))
+            .collect()
+    }
+
+    pub fn any_without_tab(&self) -> bool {
+        self.chats.iter().any(|c| c.no_tab.is_some())
+    }
+
+    /// Whether the chat in `container` has no tab.
+    pub fn has_no_tab(&self, container: WidgetId) -> bool {
+        self.chats
+            .iter()
+            .any(|c| c.container == container && c.no_tab.is_some())
+    }
+
+    /// Lets go of the chats without a tab that phones only read, a while
+    /// after the last one left (`reading`: whether a phone has project's
+    /// session open). One that couldn't open goes at once, so opening it
+    /// again tries again: no one here sees a tab to close. One a phone
+    /// acted on, or that's at work, stays. Gives when to look again.
+    pub fn release_left(
+        &mut self,
+        tree: &mut WidgetTree,
+        now: Instant,
+        reading: impl Fn(&Path, &str) -> bool,
+    ) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        let mut gone = Vec::new();
+        for c in &mut self.chats {
+            let Some(mut no_tab) = c.no_tab else {
+                continue;
+            };
+            let idle = c.state() == ChatState::Idle;
+            let home = c.home.as_deref().unwrap_or(&self.root);
+            // What a replay has it doing isn't work to wait for.
+            let busy = !c.queued.is_empty()
+                || c.pending_ask.is_some()
+                || !c.monitors.is_empty()
+                || !(c.loading || idle);
+            if no_tab.acted || busy || reading(home, &c.record.id) {
+                no_tab.left = None;
+                c.no_tab = Some(no_tab);
+                continue;
+            }
+            let due = *no_tab.left.get_or_insert(now) + KEEP_LEFT;
+            c.no_tab = Some(no_tab);
+            let failed = c.session.is_none()
+                && c.opening.is_none()
+                && (c.needs_sign_in || c.log.entries.iter().any(is_error));
+            if failed || now >= due {
+                gone.push(c.container);
+            } else {
+                next = Some(next.map_or(due, |n| n.min(due)));
+            }
+        }
+        if !gone.is_empty() {
+            for w in gone {
+                tree.remove(w);
+            }
+            self.chats.retain(|c| tree.contains(c.container));
+            self.panel_dirty = true;
+        }
+        next
+    }
+
+    /// A phone acted on chat `i` ([`NoTab::acted`]).
+    fn acted_on(&mut self, i: usize) {
+        if let Some(t) = &mut self.chats[i].no_tab {
+            t.acted = true;
+        }
     }
 
     /// What session `id` offers a phone: its models, and those of its
@@ -757,6 +856,7 @@ impl Agents {
     /// A note in session `id`'s transcript ("Allowed from My iPhone").
     pub fn remote_note(&mut self, id: &str, text: String) {
         if let Some(i) = self.remote_chat(id) {
+            self.acted_on(i);
             self.chats[i].log.push(Entry::Note { text, error: false });
         }
     }
@@ -887,6 +987,7 @@ impl Agents {
                 });
             }
         };
+        self.acted_on(i);
         self.chats[i].log.push(Entry::Note {
             text: note,
             error: false,
@@ -1567,6 +1668,22 @@ mod tests {
         }
     }
 
+    /// Agents with one that starts, "ok", and its remembered sessions.
+    fn agents_with_records(ids: &[&str]) -> (WidgetTree, Agents, PathBuf) {
+        let here = std::env::temp_dir();
+        let mut agents = Agents::new(here.clone(), vec![agent("ok", true, &["default"])], None);
+        agents.records = ids
+            .iter()
+            .map(|id| Record {
+                id: (*id).into(),
+                agent: "ok".into(),
+                title: format!("Session {id}"),
+                ..Default::default()
+            })
+            .collect();
+        (WidgetTree::new(), agents, here)
+    }
+
     /// A phone may start a session only with an agent that's on, can
     /// start and lists modes a phone may drive; its tab goes behind the
     /// one shown, the focus left alone, and its start is followed until
@@ -1712,25 +1829,32 @@ mod tests {
 
         let focus = tree.focused();
         agents.held = true;
-        let why = agents.remote_open(&mut tree, &here, "s1").unwrap_err();
+        let why = agents
+            .remote_open(&mut tree, &here, "s1", true)
+            .unwrap_err();
         assert!(why.contains("Safe Mode"), "{why}");
         agents.held = false;
-        let why = agents.remote_open(&mut tree, &here, "s2").unwrap_err();
+        let why = agents
+            .remote_open(&mut tree, &here, "s2", true)
+            .unwrap_err();
         assert_eq!(why, "BROKEN can't start: not installed");
         for (root, id) in [(&here, "s4"), (&here, "t1"), (&there, "s1")] {
-            let why = agents.remote_open(&mut tree, root, id).unwrap_err();
+            let why = agents.remote_open(&mut tree, root, id, true).unwrap_err();
             assert_eq!(why, "This session isn't on the Mac any more.");
         }
         assert!(agents.chats.is_empty());
 
         for (root, id) in [(&here, "s1"), (&there, "t1")] {
-            let effects = agents.remote_open(&mut tree, root, id).unwrap();
+            let effects = agents.remote_open(&mut tree, root, id, true).unwrap();
             let chat = agents.chats.last().unwrap().container;
             assert!(matches!(
                 &effects[..],
                 [Effect::AddTab { container, .. }] if *container == chat
             ));
-            assert_eq!(agents.remote_open(&mut tree, root, id), Ok(Vec::new()));
+            assert_eq!(
+                agents.remote_open(&mut tree, root, id, true),
+                Ok(Vec::new())
+            );
         }
         assert_eq!(agents.chats.len(), 2, "each opened once");
         assert_eq!(tree.focused(), focus, "the Mac's focus stays put");
@@ -1754,6 +1878,115 @@ mod tests {
         });
         agents.chats[1].loading = false;
         assert!(agents.remote_sessions().iter().all(|s| !s.loading));
+    }
+
+    /// A session a phone opened without a tab: nothing for the window to
+    /// show, and not the chat things here are added to, until it's opened
+    /// here, which gives it its tab.
+    #[test]
+    fn a_session_opened_without_a_tab_gets_one_when_opened_here() {
+        let (mut tree, mut agents, here) = agents_with_records(&["s1", "s2"]);
+        assert_eq!(
+            agents.remote_open(&mut tree, &here, "s1", false),
+            Ok(Vec::new())
+        );
+        let chat = agents.chats[0].container;
+        assert!(agents.has_no_tab(chat) && agents.any_without_tab());
+        assert_eq!(agents.remote_sessions()[0].id, "s1", "a phone has it");
+        assert!(!agents.has_chat(), "nothing to save a preset from");
+        // A question for a phone's session leaves the Mac's focus alone.
+        let ask = oxide_acp::ElicitField {
+            key: "which".into(),
+            title: Some("Which?".into()),
+            description: None,
+            required: false,
+            kind: oxide_acp::FieldKind::Text,
+        };
+        let qs = crate::agents::question::questions("", &[ask]);
+        agents.chats[0].asks.push((Value::from(7), qs));
+        agents.sync_question(&mut tree, 0);
+        assert!(agents.chats[0].card.is_some());
+        assert_eq!(tree.focused(), None);
+        // Added to a new chat, not to the one out of sight.
+        let note = Attachment::File(here.join("a.rs"));
+        agents.add_to_chat(&mut tree, note);
+        assert_eq!(agents.chats.len(), 2);
+        assert!(agents.chats[0].attachments.is_empty());
+        assert_eq!(agents.chats[1].attachments.len(), 1);
+
+        let out = agents.open_session(&mut tree, "s1");
+        assert!(
+            matches!(&out[..], [Effect::ShowTab { container, .. }] if *container == chat),
+            "{out:?}"
+        );
+        assert_eq!(agents.chats.len(), 2, "the same chat");
+        assert!(!agents.any_without_tab());
+
+        // The setting turned off: those without one get theirs.
+        agents.remote_open(&mut tree, &here, "s2", false).unwrap();
+        let out = agents.remote_give_tabs();
+        assert!(matches!(&out[..], [Effect::AddTab { .. }]), "{out:?}");
+        assert!(!agents.any_without_tab());
+    }
+
+    /// Without a tab, a session is let go a while after the last phone
+    /// left it; at once if it couldn't open; never while it's at work or
+    /// once a phone acted on it. One with a tab is the user's to close.
+    #[test]
+    fn sessions_without_a_tab_are_let_go_once_phones_leave() {
+        let (mut tree, mut agents, here) =
+            agents_with_records(&["read", "failed", "acted", "works", "tab"]);
+        for id in ["read", "failed", "acted", "works", "tab"] {
+            agents
+                .remote_open(&mut tree, &here, id, id == "tab")
+                .unwrap();
+        }
+        for c in &mut agents.chats {
+            c.session = Some(c.record.id.clone());
+            c.loading = false;
+        }
+        agents.chats[1].session = None;
+        agents.chats[1].log.push(Entry::Note {
+            text: "OK stopped".into(),
+            error: true,
+        });
+        agents.remote_note("acted", "Allowed from Phone".into());
+        agents.chats[3].resumed = true;
+        let ids =
+            |a: &Agents| -> Vec<String> { a.chats.iter().map(|c| c.record.id.clone()).collect() };
+        let start = Instant::now();
+        let all = ["read", "failed", "acted", "works", "tab"];
+
+        // Phones have them open.
+        assert_eq!(agents.release_left(&mut tree, start, |_, _| true), None);
+        assert_eq!(ids(&agents), all);
+        // They left: what couldn't open goes at once.
+        let failed = agents.chats[1].container;
+        let due = agents.release_left(&mut tree, start, |_, _| false);
+        assert_eq!(due, Some(start + KEEP_LEFT));
+        assert_eq!(ids(&agents), ["read", "acted", "works", "tab"]);
+        assert!(!tree.contains(failed), "its widgets too");
+        // One came back in time, and left again: counted from then.
+        let soon = start + KEEP_LEFT / 2;
+        assert_eq!(
+            agents.release_left(&mut tree, soon, |p, id| p == here && id == "read"),
+            None
+        );
+        let due = agents.release_left(&mut tree, soon, |_, _| false);
+        assert_eq!(due, Some(soon + KEEP_LEFT));
+        agents.release_left(&mut tree, start + KEEP_LEFT, |_, _| false);
+        assert_eq!(ids(&agents), ["read", "acted", "works", "tab"]);
+        let late = soon + KEEP_LEFT;
+        assert_eq!(agents.release_left(&mut tree, late, |_, _| false), None);
+        assert_eq!(ids(&agents), ["acted", "works", "tab"]);
+        // Done working: its time starts now.
+        agents.chats[1].resumed = false;
+        assert_eq!(
+            agents.release_left(&mut tree, late, |_, _| false),
+            Some(late + KEEP_LEFT)
+        );
+        agents.release_left(&mut tree, late + KEEP_LEFT, |_, _| false);
+        assert_eq!(ids(&agents), ["acted", "tab"]);
     }
 
     /// The closed sessions are worked out again only when one changed.

@@ -1374,6 +1374,9 @@ struct Chat {
     shown_extra: Extras,
     /// Replaying a loaded session: its messages are history.
     loading: bool,
+    /// A phone opened it, and it has no tab (D-1797501492); `None` once it
+    /// has one.
+    no_tab: Option<remote::NoTab>,
     /// Shown in the transcript's place while it loads (D-321).
     skeleton: WidgetId,
     /// The agent's questions waiting (D-322), oldest first: the request
@@ -1940,7 +1943,7 @@ impl Agents {
             .chats
             .iter()
             .find(|c| Some(c.container) == self.last_chat)
-            .or_else(|| self.chats.last())?;
+            .or_else(|| self.last_with_tab().map(|i| &self.chats[i]))?;
         Some(Preset {
             name: name.trim().to_string(),
             agent: self.agents[c.agent].id.to_string(),
@@ -2120,9 +2123,15 @@ impl Agents {
         self.panel.borrow().map(|(_, list)| list)
     }
 
-    /// Whether a chat is open (to save a preset from).
+    /// Whether a chat is open in a tab (to save a preset from).
     pub fn has_chat(&self) -> bool {
-        !self.chats.is_empty()
+        self.last_with_tab().is_some()
+    }
+
+    /// The newest chat with a tab: one only a phone has open isn't picked
+    /// for something done here.
+    fn last_with_tab(&self) -> Option<usize> {
+        self.chats.iter().rposition(|c| c.no_tab.is_none())
     }
 
     /// New Session with the first agent that can start, on the next poll.
@@ -2654,12 +2663,12 @@ impl Agents {
         let at = self
             .last_chat
             .and_then(|w| self.chats.iter().position(|c| c.container == w))
-            .or_else(|| self.chats.len().checked_sub(1));
+            .or_else(|| self.last_with_tab());
         let (i, out) = match at {
             Some(i) => (i, vec![self.show_effect(i)]),
             None => {
                 let out = self.new_session(tree, None);
-                match self.chats.len().checked_sub(1) {
+                match self.last_with_tab() {
                     Some(i) => (i, out),
                     None => return out,
                 }
@@ -2688,7 +2697,7 @@ impl Agents {
         let Some(i) = self
             .last_chat
             .and_then(|w| self.chats.iter().position(|c| c.container == w))
-            .or_else(|| self.chats.len().checked_sub(1))
+            .or_else(|| self.last_with_tab())
         else {
             return out;
         };
@@ -3121,6 +3130,7 @@ impl Agents {
         let title = self.tab_title(chat);
         let c = &mut self.chats[chat];
         c.tab_title = title.clone();
+        c.no_tab = None;
         Effect::AddTab {
             container: c.container,
             title,
@@ -3132,6 +3142,7 @@ impl Agents {
         let title = self.tab_title(chat);
         let c = &mut self.chats[chat];
         c.tab_title = title.clone();
+        c.no_tab = None;
         self.last_chat = Some(c.container);
         let icon = self.agents[c.agent].icon.clone();
         Effect::ShowTab {
@@ -3231,6 +3242,7 @@ impl Agents {
             shown_branch: None,
             shown_extra: Default::default(),
             loading: load,
+            no_tab: None,
             container: w.container,
             doc: w.doc,
             composer: w.composer,
@@ -3899,7 +3911,7 @@ impl Agents {
             let typing = tree
                 .get_mut_quiet::<EditorView>(c.composer)
                 .is_some_and(|e| e.buffer.len_chars() > 0);
-            if !typing {
+            if !typing && c.no_tab.is_none() {
                 tree.set_focus(Some(card.body()));
             }
             c.card = Some(card);
@@ -3925,7 +3937,7 @@ impl Agents {
             question::Outcome::Skip => (oxide_acp::ElicitAnswer::Decline, "Skipped".to_string()),
         };
         mark_question(&mut c.log, &id, &record);
-        if refocus || tree.focused().is_none() {
+        if refocus || (tree.focused().is_none() && c.no_tab.is_none()) {
             tree.set_focus(Some(c.composer));
         }
         if let Some(client) = self.client(a) {
@@ -3960,7 +3972,10 @@ impl Agents {
             let typing = tree
                 .get_mut_quiet::<EditorView>(c.composer)
                 .is_some_and(|e| e.buffer.len_chars() > 0);
-            if !typing && let Some(p) = card.primary() {
+            if !typing
+                && c.no_tab.is_none()
+                && let Some(p) = card.primary()
+            {
                 tree.set_focus(Some(p));
             }
             c.plan_card = Some(card);
@@ -3989,7 +4004,7 @@ impl Agents {
             }
         };
         mark_permission(&mut c.log, &id, &record);
-        if refocus || tree.focused().is_none() {
+        if refocus || (tree.focused().is_none() && c.no_tab.is_none()) {
             tree.set_focus(Some(c.composer));
         }
         if let Some(client) = self.client(a) {
