@@ -43,6 +43,8 @@
 //   comes.
 // - `-tapJump SECS`: taps Jump to Latest that long after the chat appears
 //   (with `-chatTop`).
+// - `-scrollTables SECS`: scrolls each table too wide for the screen to its
+//   last column that long after it appears.
 // - `-composerFocus YES`: focuses the composer 3 s after it appears, once
 //   the transcript has arrived (the keyboard comes up).
 // - `-composerType TEXT`: types TEXT into the composer a character at a
@@ -258,6 +260,11 @@ enum DebugLaunch {
     /// `-tapJump SECS`: when to tap Jump to Latest (0: never).
     static func tapJump() -> Double {
         UserDefaults.standard.double(forKey: "tapJump")
+    }
+
+    /// `-scrollTables SECS`: when to scroll wide tables (0: never).
+    static func scrollTables() -> Double {
+        UserDefaults.standard.double(forKey: "scrollTables")
     }
 
     /// `-composerType TEXT`: what to type into the composer.

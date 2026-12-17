@@ -2,15 +2,18 @@
 // from the agent and whatever it read). Nothing is loaded: an image is
 // shown as its description, HTML as the text it is, and a link only opens
 // after the user has seen its full address and confirmed (`LinkGuard`).
-// Code blocks are monospaced text. Drawn as the desktop's chat draws it
-// (D-1797297111): prose in `editor.popup_prose`, code in `editor.code`,
-// blocks on `ui.code_block`, links in `ui.link`.
+// Code blocks are monospaced text; tables are `MarkdownTable.swift`'s.
+// Drawn as the desktop's chat draws it (D-1797297111): prose in
+// `editor.popup_prose`, code in `editor.code`, blocks on `ui.code_block`,
+// links in `ui.link`.
 
 import SwiftUI
 
 struct MarkdownText: View {
     let markdown: String
     var colour: Color = Oxide.prose
+    /// A table's lines: they must show on what the text is on.
+    var lines: Color = Oxide.line
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -22,6 +25,8 @@ struct MarkdownText: View {
                     Text(Self.inline(text)).font(Oxide.font(17, .bold, relativeTo: .headline))
                         .foregroundStyle(Oxide.text)
                         .padding(.top, 4)
+                case .table(let table):
+                    TableBlock(table: table, colour: colour, lines: lines)
                 case .text(let text):
                     Text(Self.inline(text)).font(Oxide.body).foregroundStyle(colour)
                 }
@@ -36,9 +41,10 @@ struct MarkdownText: View {
         case text(String)
         case heading(String)
         case code(String)
+        case table(MarkdownTable)
     }
 
-    /// Paragraphs, headings and fenced code, in order.
+    /// Paragraphs, headings, tables and fenced code, in order.
     static func blocks(_ markdown: String) -> [Block] {
         var out: [Block] = []
         var paragraph: [Substring] = []
@@ -48,7 +54,11 @@ struct MarkdownText: View {
             if !text.isEmpty { out.append(.text(text)) }
             paragraph = []
         }
-        for line in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
+        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
+        var next = 0
+        while next < lines.count {
+            let line = lines[next]
+            next += 1
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
                 if let c = code {
@@ -67,6 +77,10 @@ struct MarkdownText: View {
             } else if trimmed.hasPrefix("#") {
                 flush()
                 out.append(.heading(String(trimmed.drop { $0 == "#" }).trimmingCharacters(in: .whitespaces)))
+            } else if let (table, end) = MarkdownTable.read(lines, at: next - 1) {
+                flush()
+                out.append(.table(table))
+                next = end
             } else {
                 paragraph.append(line)
             }
@@ -77,8 +91,9 @@ struct MarkdownText: View {
     }
 
     /// Inline Markdown (emphasis, code, links) with images made into their
-    /// descriptions and links kept only for web and mail addresses.
-    static func inline(_ text: String) -> AttributedString {
+    /// descriptions and links kept only for web and mail addresses. Code in
+    /// it is `code` points.
+    static func inline(_ text: String, code codeSize: CGFloat = 15) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false,
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
@@ -95,7 +110,7 @@ struct MarkdownText: View {
         for r in badLinks { a[r].link = nil }
         // Inline code: monospaced in the code colour, no background.
         for r in code {
-            a[r].font = Oxide.mono(15)
+            a[r].font = Oxide.mono(codeSize)
             a[r].foregroundColor = Oxide.code
         }
         for r in images.reversed() {
