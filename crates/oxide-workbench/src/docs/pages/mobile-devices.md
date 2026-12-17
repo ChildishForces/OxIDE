@@ -82,7 +82,7 @@ Several stack up, the newest in front. Tap the stack to open it out, and tap any
 
 ## Read a session
 
-A session's transcript reads as it does here. Steps the agent takes one after another are folded into one line that says what they did, such as "Ran 3 commands · Read 2 files"; tap it to list them, and tap a step to see what it printed. While the agent works, the line names the step it's on. Changes to files always stay in sight. While the agent works, the last line says what it's doing, such as "Running a command…" or "Thinking…", or that it's waiting for your answer.
+A session's transcript reads as it does here. Steps the agent takes one after another are folded into one line that says what they did, such as "Ran 3 commands · Read 2 files"; tap it to list them, and tap a step to see what it printed. While the agent works, the line names the step it's on. Changes to files always stay in sight. A table too wide for the phone scrolls sideways: it fades at the side with more columns. While the agent works, the last line says what it's doing, such as "Running a command…" or "Thinking…", or that it's waiting for your answer.
 
 When an agent asks you to approve its plan, the whole plan shows above the buttons.
 

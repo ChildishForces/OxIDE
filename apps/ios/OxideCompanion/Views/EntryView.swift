@@ -91,7 +91,7 @@ struct UserMessage: View {
                 }
                 ForEach(Array(files.enumerated()), id: \.offset) { AttachedFile(name: $0.element) }
                 if !text.isEmpty || (media.isEmpty && files.isEmpty) {
-                    MarkdownText(markdown: text)
+                    MarkdownText(markdown: text, lines: Oxide.borderStrong)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
                         .background(Oxide.fillSubtle, in: OxideShape.rect(OxideShape.bubble))

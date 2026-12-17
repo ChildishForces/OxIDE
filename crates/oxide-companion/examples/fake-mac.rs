@@ -19,7 +19,9 @@
 //! session between working and waiting (`w 2` the second, and so on),
 //! `i N` ends the Nth session's turn, `t` runs another command in it
 //! (its steps fold into one line), `d` adds a command that printed a lot to it,
-//! and a reply after it (for opening and closing it), `o` opens a file for the user to see in
+//! and a reply after it (for opening and closing it), `g` adds replies with
+//! tables (one that fits, one that wraps, one too wide) to it (`g 2` to the
+//! second), `o` opens a file for the user to see in
 //! it, `s` streams a
 //! reply into it a word at a time (as an agent's text arrives), `r` revokes
 //! every device, `f` forgets them, `l` lists them, `q` quits.
@@ -96,6 +98,23 @@ enum Input {
         worktree: bool,
     },
 }
+
+/// Replies with tables (`g`): one as wide as its columns, one whose long
+/// column wraps, one that scrolls sideways.
+const TABLES: [&str; 3] = [
+    "The tests, before and after:\n\n\
+     | Test | Before | After |\n|---|---:|---:|\n\
+     | `login_works` | 412 ms | **38 ms** |\n| `logout_works` | 40 ms | 39 ms |",
+    "What I changed:\n\n\
+     | File | What changed | Tests |\n|:--|:--|:-:|\n\
+     | `session.rs` | The store tells the handler once a session is kept, so a login never looks for one that isn't there yet | 4 |\n\
+     | `login.rs` | Waits for it ([Notify](https://docs.rs/tokio/latest/tokio/sync/struct.Notify.html)) | 2 |\n\nBoth are small.",
+    "The choices:\n\n\
+     | Store | Survives a restart | Shared by servers | Reads | Writes | Notes |\n|---|:-:|:-:|--:|--:|---|\n\
+     | Memory | No | No | 80 ns | 120 ns | What the tests use; nothing to set up, and nothing to clean up after |\n\
+     | SQLite | Yes | No | 9 µs | 41 µs | `sessions.db`, one file |\n\
+     | Redis | Yes | Yes | 210 µs | 230 µs | `GET a \\| b` needs a server |",
+];
 
 /// `n` sessions not open on the Mac, some of a project with no window.
 fn closed(n: u64) -> impl Iterator<Item = Session> {
@@ -707,7 +726,7 @@ fn main() {
         o.data.display()
     );
     println!(
-        "Commands: p pair, o open a file, e add a message, s stream a reply, b add 30 long rows, d add a long command, w [N] toggle working, i [N] end a turn, x close or open the windows, r revoke all, f forget all, l list, q quit"
+        "Commands: p pair, o open a file, e add a message, s stream a reply, b add 30 long rows, d add a long command, g [N] add tables, w [N] toggle working, i [N] end a turn, x close or open the windows, r revoke all, f forget all, l list, q quit"
     );
     let stdin_tx = tx.clone();
     std::thread::spawn(move || {
@@ -838,6 +857,26 @@ fn main() {
                         c.put_entry(s.summary.id.clone(), e);
                     }
                     println!("added a long command, to {next_id}");
+                }
+                cmd if cmd.split(' ').next() == Some("g") => {
+                    let n = cmd.split(' ').nth(1).and_then(|n| n.parse().ok());
+                    let n: usize = n.unwrap_or(1);
+                    let Some(s) = n.checked_sub(1).and_then(|i| sessions.get_mut(i)) else {
+                        println!("no session {n}");
+                        continue;
+                    };
+                    for markdown in TABLES {
+                        next_id += 1;
+                        let e = entry(
+                            next_id,
+                            EntryBody::Agent {
+                                markdown: markdown.into(),
+                            },
+                        );
+                        s.entries.push(e.clone());
+                        c.put_entry(s.summary.id.clone(), e);
+                    }
+                    println!("added tables, to {next_id}");
                 }
                 "s" => {
                     next_id += 1;

@@ -23,6 +23,8 @@ enum Oxide {
     static let fill = Color("fill")  // ui.fill
     static let fillStrong = Color("fillStrong")  // ui.fill_strong
     static let fillSubtle = Color("fillSubtle")  // ui.fill_subtle
+    static let line = Color("line")  // ui.line
+    static let tableHeader = Color("tableHeader")  // ui.table_header
     static let border = Color("border")  // ui.border
     static let borderStrong = Color("borderStrong")  // ui.border_strong
     static let text = Color("text")  // ui.text
@@ -135,7 +137,9 @@ enum OxideShape {
     static let boxPadding: CGFloat = 12
     /// A box in a card, at `boxPadding` from its edge.
     static let box: CGFloat = card - boxPadding
-    /// A block of its own in the transcript: code, a diff.
+    /// A table's cell's padding round its text.
+    static let cellPadding = EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
+    /// A block of its own in the transcript: code, a diff, a table.
     static let block: CGFloat = 14
     /// A message's bubble, as Messages': a line of text makes a capsule.
     /// The pictures above it are as rounded.

@@ -247,6 +247,8 @@ const COLORS: &[(&str, &str)] = &[
     ("fill", "ui.fill"),
     ("fillStrong", "ui.fill_strong"),
     ("fillSubtle", "ui.fill_subtle"),
+    ("line", "ui.line"),
+    ("tableHeader", "ui.table_header"),
     ("border", "ui.border"),
     ("borderStrong", "ui.border_strong"),
     ("text", "ui.text"),
