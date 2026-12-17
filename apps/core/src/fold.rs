@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use crate::types::ToolKind;
+use crate::types::{ToolKind, ToolStatus};
 
 /// A transcript entry as folding sees it: no texts but a tool's title, so
 /// a long transcript costs little to hand over each time it changes.
@@ -56,6 +56,43 @@ pub fn fold_steps(entries: Vec<FoldEntry>) -> Vec<StepRun> {
         i = i.max(first + 1);
     }
     out
+}
+
+/// The transcript's last entry, as the working line sees it.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Enum)]
+pub enum LastEntry {
+    Thought,
+    Agent,
+    Tool { tool: ToolKind, status: ToolStatus },
+    Other,
+}
+
+/// What the working line at the transcript's end says while the agent
+/// works, in the desktop's words (`working_label` in the workbench's
+/// `agents/log.rs`). `waiting`: for the user, whatever came last.
+#[uniffi::export]
+pub fn working_label(last: LastEntry, waiting: bool) -> String {
+    if waiting {
+        return "Waiting for your answer…".into();
+    }
+    match last {
+        LastEntry::Agent => "Writing…",
+        // Pending too: agents may leave a call so while it runs.
+        LastEntry::Tool {
+            tool,
+            status: ToolStatus::Pending | ToolStatus::Running,
+        } => match tool {
+            ToolKind::Read => "Reading…",
+            ToolKind::Edit => "Editing…",
+            ToolKind::Search => "Searching…",
+            ToolKind::Execute => "Running a command…",
+            ToolKind::Fetch => "Fetching…",
+            ToolKind::Think | ToolKind::Subagent | ToolKind::Other => "Working…",
+        },
+        // A step that's finished: the agent's thinking again.
+        LastEntry::Thought | LastEntry::Tool { .. } | LastEntry::Other => "Thinking…",
+    }
+    .into()
 }
 
 /// What the steps did, counted, in the desktop's words and order.
@@ -128,6 +165,23 @@ mod tests {
             last,
             summary: summary.into(),
         }
+    }
+
+    #[test]
+    fn the_working_line_says_what_is_going_on() {
+        use ToolStatus::*;
+        let step = |tool, status| working_label(LastEntry::Tool { tool, status }, false);
+        assert_eq!(step(ToolKind::Execute, Running), "Running a command…");
+        assert_eq!(step(ToolKind::Execute, Pending), "Running a command…");
+        assert_eq!(step(ToolKind::Subagent, Running), "Working…");
+        assert_eq!(step(ToolKind::Execute, Done), "Thinking…");
+        assert_eq!(step(ToolKind::Execute, Failed), "Thinking…");
+        assert_eq!(working_label(LastEntry::Agent, false), "Writing…");
+        assert_eq!(working_label(LastEntry::Other, false), "Thinking…");
+        assert_eq!(
+            working_label(LastEntry::Agent, true),
+            "Waiting for your answer…"
+        );
     }
 
     #[test]
