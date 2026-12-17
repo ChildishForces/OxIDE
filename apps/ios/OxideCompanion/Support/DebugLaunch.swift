@@ -51,6 +51,8 @@
 //   time (`\n` a new line), 3 s after it appears, as fingers would.
 // - `-openConnection SECS`: opens the list's connection dropdown that long
 //   after the list appears.
+// - `-searchSessions TEXT`: 3 s after the list appears, taps its search
+//   field, then types TEXT a character at a time.
 // - `-newSession YES`: opens the New Session sheet once the projects arrive.
 // - `-startSession PROMPT`: the same, then starts a session in the first
 //   project with its first agent, sending PROMPT (`-` for none), as a tap
@@ -287,6 +289,21 @@ enum DebugLaunch {
     /// `-openConnection SECS`: when to open the dropdown (0: never).
     static func openConnection() -> Double {
         UserDefaults.standard.double(forKey: "openConnection")
+    }
+
+    private static var searched = false
+
+    /// `-searchSessions TEXT`.
+    static func searchIfAsked(text: Binding<String>, searching: Binding<Bool>) async {
+        guard let typed = UserDefaults.standard.string(forKey: "searchSessions"), !searched else { return }
+        searched = true
+        try? await Task.sleep(for: .seconds(3))
+        searching.wrappedValue = true
+        try? await Task.sleep(for: .seconds(1.5))
+        for c in typed {
+            text.wrappedValue.append(c)
+            try? await Task.sleep(for: .milliseconds(150))
+        }
     }
 
     private static var newSessionShown = false

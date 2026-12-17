@@ -58,6 +58,8 @@ Whatever the permissions, a phone never switches a session to a mode that skips 
 
 The app lists the sessions Agent Sessions lists here: those open in a tab and those closed, of the open project and your other recent ones, grouped by project with the last used first. It keeps the list, so the sessions are there as soon as you open the app, and brings it up to date when it has connected. While your Mac can't be reached, the list doesn't say what each session is doing.
 
+To find one, type in the search field at the bottom of the list. It shows the sessions with every word you type in their title, project or agent, in any order. It searches the list, not what was said in the sessions, and works while your Mac can't be reached too. Tap × beside the field to see the whole list again.
+
 The dot at the top left of the list shows the connection to your Mac: filled when connected, a ring when not. Tap it to see why your Mac can't be reached, and tap **Try Again** to connect at once.
 
 If the app says that OxIDE on your Mac and the app are versions that can't work together, one is newer than the other: update both, and restart OxIDE if it was open. The phone stays paired.
