@@ -11,6 +11,7 @@ import SwiftUI
 struct OxideCompanionApp: App {
     @State private var app = AppModel()
     @State private var lock = AppLock()
+    @State private var toasts: ToastWindow?
     @Environment(\.scenePhase) private var phase
 
     init() {
@@ -29,6 +30,10 @@ struct OxideCompanionApp: App {
                 .task {
                     await app.start()
                     if phase == .active { lock.unlock() }
+                }
+                .onChange(of: phase == .active && lock.state == .unlocked, initial: true) { _, shown in
+                    if toasts == nil { toasts = ToastWindow(app.toaster) }
+                    app.toaster.isOnScreen = shown
                 }
                 .onChange(of: phase) { _, now in
                     switch now {

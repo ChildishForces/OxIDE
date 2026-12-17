@@ -140,8 +140,12 @@ final class AppModel {
     /// loses its own state when it scrolls away.
     var drafts: [String: QuestionDraft] = [:]
     var message: Message?
-    /// A short note shown after an act is done.
-    var toast: String?
+    /// Short messages over whatever the app shows (`AppModel+Toasts`).
+    let toaster = Toaster()
+    @ObservationIgnored var told = Told()
+    /// Where a toast's link last led: the list goes there, and what's open
+    /// over it closes (never cleared, as more than one view watches it).
+    var destination = Destination()
     /// Prompts that weren't done, for the composer to show again.
     var unsent: [SessionRef: String] = [:]
     /// The pictures and videos of a prompt that wasn't done.
@@ -311,6 +315,7 @@ final class AppModel {
                 sessions = []
                 transcripts = [:]
                 forgetThumbnails()
+                toaster.clear()
                 TranscriptCache.erase(mac: id)
             }
             c.listSessions()
@@ -380,6 +385,7 @@ final class AppModel {
             projects = list
         case .asks(let list):
             asks = list
+            toastAsks()
         case .files(let list):
             files = list
             fileTexts = fileTexts.filter { t in list.contains { $0.id == t.key } }
@@ -459,7 +465,7 @@ final class AppModel {
             switch outcome {
             case .done:
                 if act?.quiet == true { return }
-                toast = "\(act?.label ?? "Done") sent to \(macName ?? "your Mac")."
+                toastSent(act)
             case .refused(let reason):
                 message = Message(title: "Not done", text: reason.plainWords)
             case .notSent(let why):
@@ -499,6 +505,8 @@ final class AppModel {
             let text = start.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
                 act(.prompt(text: text, media: []), session: session, label: "Prompt")
+            } else {
+                toastStarted(start)
             }
             return
         case .done(nil):
@@ -534,6 +542,7 @@ final class AppModel {
     fileprivate func revoking(generation gen: Int) {
         guard gen == generation else { return }
         sessions = []
+        toaster.clear()
         listWrite?.cancel()
         projects = []
         asks = []
@@ -598,6 +607,8 @@ final class AppModel {
         wasConnected = false
         listWrite?.cancel()
         listUnsaved = false
+        toaster.clear()
+        told = Told()
         sessions = []
         projects = []
         asks = []
@@ -658,7 +669,9 @@ final class AppModel {
         }
         let back = listing == .noProjects
         listing = .live
+        let old = sessions
         sessions = list.sorted { $0.updated > $1.updated }
+        toastChanges(from: old)
         cacheList()
         if back {
             for s in opened { connection?.open(session: s) }
@@ -681,8 +694,13 @@ final class AppModel {
         }
     }
 
+    /// `ref`'s chat is on the screen.
+    func isOpen(_ ref: SessionRef) -> Bool { opened.contains(ref) }
+    var hasOpenSession: Bool { !opened.isEmpty }
+
     func open(_ ref: SessionRef) {
         opened.insert(ref)
+        toastsRead(ref)
         if transcripts[ref] == nil, let mac, !TranscriptCache.expire(mac),
             let cached = TranscriptCache.load(mac: mac.id, ref: ref)
         {

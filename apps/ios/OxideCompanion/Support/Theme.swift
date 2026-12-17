@@ -16,6 +16,9 @@ enum Oxide {
     static let background = Color("background")  // ui.background
     static let shell = Color("shell")  // ui.shell
     static let card = Color("card")  // ui.card
+    static let popup = Color("popup")  // ui.popup
+    static let popupBorder = Color("popupBorder")  // ui.popup_border
+    static let shadow = Color("shadow")  // ui.shadow
     static let codeBlock = Color("codeBlock")  // ui.code_block
     static let fill = Color("fill")  // ui.fill
     static let fillStrong = Color("fillStrong")  // ui.fill_strong

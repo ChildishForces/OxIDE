@@ -79,7 +79,10 @@ struct SessionListView: View {
             .background { Oxide.shell.ignoresSafeArea() }
             .navigationTitle(app.macName ?? app.mac?.name ?? "OxIDE")
             .navigationDestination(for: SessionRef.self) { ref in
-                TranscriptView(ref: ref)
+                // Its own view for each: going straight from one session to
+                // another (a toast's link) closes the first and opens the
+                // second.
+                TranscriptView(ref: ref).id(ref)
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { ConnectionButton() }
@@ -117,6 +120,14 @@ struct SessionListView: View {
                 newSession = false
                 path = [ref]
             }
+            // A toast's link: whatever is open over the list closes first.
+            .onChange(of: app.destination) { _, to in
+                showSettings = false
+                newSession = false
+                previewed = nil
+                reading = nil
+                path = to.session.map { [$0] } ?? []
+            }
             // Nothing here takes text: a keyboard left up by a session's
             // composer, as a swipe back reveals the list under it, mustn't
             // shrink the list and show the window's black below it.
@@ -124,6 +135,7 @@ struct SessionListView: View {
             .refreshable { app.retryNow() }
         }
         #if DEBUG && targetEnvironment(simulator)
+        .task { await DebugLaunch.showToastsIfAsked(app) }
         .onChange(of: app.listing) {
             guard app.listing == .live else { return }
             let delay = DebugLaunch.openFirstDelay()

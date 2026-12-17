@@ -70,6 +70,16 @@ To have these sessions open in a tab behind the one you're working in instead, t
 
 A session that runs in its agent's own interface, in a Terminal tab, isn't listed.
 
+## See what needs you
+
+While the app is open, short messages slide in at the top, over whatever it shows:
+
+- a session you aren't looking at is waiting for a response, has finished or has stopped with an error: tap **Open** to go to it;
+- a prompt or an answer you sent has reached your Mac;
+- an agent opened a file for you, or another app's MCP client asks for something while you're in a session: tap **Show**.
+
+Several stack up, the newest in front. Tap the stack to open it out, and tap anywhere else to close it. Swipe a message up or to the side to send it away; otherwise it goes by itself after a few seconds. A message that a session is waiting goes as soon as it's answered, on your Mac or here. Nothing shows while the app is closed or in the background.
+
 ## Read a session
 
 A session's transcript reads as it does here. Steps the agent takes one after another are folded into one line that says what they did, such as "Ran 3 commands · Read 2 files"; tap it to list them, and tap a step to see what it printed. While the agent works, the line names the step it's on. Changes to files always stay in sight. While the agent works, the last line says what it's doing, such as "Running a command…" or "Thinking…", or that it's waiting for your answer.
@@ -105,7 +115,7 @@ With the **Prompt** permission you can pick another of the file's previews, the 
 
 ## Read a file an agent opens
 
-When an agent opens a file in the editor to show you, the app offers it at the top of the session: tap **Show** to read it, at the line it was opened at. The files button at the top of the session lists the last ones. A file another app's MCP client opened is in the session list, under **Opened for you**.
+When an agent opens a file in the editor to show you, a message at the top of the session says so: tap **Show** to read it, at the line it was opened at. The files button at the top of the session lists the last ones. A file another app's MCP client opened is in the session list, under **Opened for you**.
 
 You see the file as it was when the agent opened it, and can't change it. Of a long file, the part around that line is shown. Only files in the project are shown, and they aren't kept on the phone.
 
