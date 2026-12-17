@@ -385,6 +385,79 @@ fn a_bad_key_from_the_app_is_refused() {
 
 // --- Connections -------------------------------------------------------------
 
+/// A Mac that answers one `Hello` with `answer`, as one of another version
+/// does: its address and its key's fingerprint.
+fn answering(answer: pm::ToPhone) -> (std::net::SocketAddr, [u8; 32]) {
+    use oxide_companion::proto::{frame, tls};
+    use std::io::{Read, Write};
+    let key = Arc::new(SoftwareKey::generate());
+    let fingerprint = tls::fingerprint(&tls::spki(&key.point()));
+    let config = tls::server_config(key, None).unwrap();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (tcp, _) = l.accept().unwrap();
+        let tls = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+        let mut s = rustls::StreamOwned::new(tls, tcp);
+        let mut len = [0; 4];
+        s.read_exact(&mut len).unwrap();
+        let mut body = vec![0; u32::from_be_bytes(len) as usize];
+        s.read_exact(&mut body).unwrap();
+        assert!(matches!(
+            frame::decode::<pm::ToMac>(&body),
+            Ok(pm::ToMac::Hello { .. })
+        ));
+        s.write_all(&frame::encode(&answer).unwrap()).unwrap();
+        s.flush().unwrap();
+        // Until the phone closes.
+        let _ = s.read(&mut len);
+    });
+    (addr, fingerprint)
+}
+
+#[test]
+fn a_mac_of_another_version_is_said_to_be_one() {
+    let refused = pm::ToPhone::Bye {
+        reason: pm::ByeReason::ProtocolError,
+    };
+    let other = pm::ToPhone::Welcome {
+        protocol: oxide_companion::proto::PROTOCOL + 1,
+        mac: "Test Mac".into(),
+        scopes: pm::Scopes::default(),
+    };
+    for answer in [refused, other] {
+        let (addr, fingerprint) = answering(answer.clone());
+        let (ears, _rx) = ears();
+        let r = Connection::connect(
+            PairedMac {
+                fingerprint: fingerprint.to_vec(),
+                name: "Test Mac".into(),
+                addresses: vec![addr.to_string()],
+                scopes: pm::Scopes::DEFAULT.into(),
+            },
+            Box::new(TestKey::new()),
+            Box::new(TestKey::new()),
+            ears,
+        );
+        assert_eq!(r.err(), Some(CompanionError::OtherVersion), "{answer:?}");
+
+        let (addr, fingerprint) = answering(answer.clone());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let invite = oxide_companion::proto::Invite::new(fingerprint, vec![addr], now).unwrap();
+        let (tx, _codes) = mpsc::channel();
+        let r = Pairing::new(invite.to_text()).unwrap().run(
+            "Test Phone".into(),
+            Box::new(TestKey::new()),
+            Box::new(TestKey::new()),
+            Box::new(Codes(Mutex::new(tx))),
+        );
+        assert_eq!(r, Err(CompanionError::OtherVersion), "{answer:?}");
+    }
+}
+
 #[test]
 fn another_key_at_the_address_is_not_the_mac() {
     let mac = Mac::start(quick());
