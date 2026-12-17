@@ -18,13 +18,12 @@ struct SessionListView: View {
         NavigationStack(path: $path) {
             List {
                 let asks = app.otherAsks
-                if !asks.isEmpty {
-                    Section {
-                        ForEach(asks, id: \.id) { AskCard(ask: $0, showsProject: true) }
-                    }
-                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                    .listRowBackground(Oxide.background)
-                    .listRowSeparator(.hidden)
+                // A section each: the card is the section's own container.
+                ForEach(asks, id: \.id) { ask in
+                    Section { AskCard(ask: ask, showsProject: true) }
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
                 if !app.previews.isEmpty {
                     Section {

@@ -74,7 +74,7 @@ private struct MediaTile: View {
                         .background(.black.opacity(0.5), in: Circle())
                 }
             }
-            .clipShape(.rect(cornerRadius: 6))
+            .clipShape(OxideShape.rect(OxideShape.media))
             .contentShape(.rect)
     }
 
@@ -93,7 +93,7 @@ private struct MediaTile: View {
         }
         .padding(8)
         .frame(width: size.width, height: size.height)
-        .background(Oxide.fill, in: .rect(cornerRadius: 6))
+        .background(Oxide.fill, in: OxideShape.rect(OxideShape.media))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(media.video ? "Video" : "Picture") \(media.name)")
     }

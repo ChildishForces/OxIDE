@@ -128,9 +128,9 @@ struct PreviewView: View {
                     }
                     // The build's own words, all that were sent.
                     Text(why).font(Oxide.mono()).textSelection(.enabled)
-                        .padding(10)
+                        .padding(.horizontal, 14).padding(.vertical, 12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Oxide.codeBlock, in: RoundedRectangle(cornerRadius: 6))
+                        .background(Oxide.codeBlock, in: OxideShape.rect(OxideShape.block))
                 }
                 .padding(16)
             }

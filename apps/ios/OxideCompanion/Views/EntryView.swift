@@ -73,8 +73,8 @@ struct ActorLabel: View {
 }
 
 /// Your message: Markdown in a bubble at the right, only as wide as its
-/// text (`user_bubble`: `ui.fill_subtle`, radius 6, no border), its pictures
-/// and videos above the text.
+/// text: the desktop's colour (`user_bubble`: `ui.fill_subtle`, no border)
+/// in Messages' shape, its pictures and videos above the text.
 struct UserBubble: View {
     let text: String
     let media: [EntryMedia]
@@ -83,12 +83,17 @@ struct UserBubble: View {
     var body: some View {
         HStack {
             Spacer(minLength: 56)
-            VStack(alignment: .leading, spacing: 8) {
-                if !media.isEmpty { MessageMedia(media: media, session: session) }
-                if !text.isEmpty || media.isEmpty { MarkdownText(markdown: text) }
+            VStack(alignment: .leading, spacing: 0) {
+                if !media.isEmpty {
+                    MessageMedia(media: media, session: session).padding(OxideShape.mediaPadding)
+                }
+                if !text.isEmpty || media.isEmpty {
+                    MarkdownText(markdown: text)
+                        .padding(.horizontal, 14)
+                        .padding(.top, media.isEmpty ? 9 : 4).padding(.bottom, 9)
+                }
             }
-                .padding(.horizontal, 12).padding(.vertical, media.isEmpty ? 8 : 12)
-                .background(Oxide.fillSubtle, in: RoundedRectangle(cornerRadius: 6))
+            .background(Oxide.fillSubtle, in: OxideShape.rect(OxideShape.bubble))
         }
     }
 }
@@ -443,7 +448,7 @@ struct DiffView: View {
                 if removed > 0 { Text("−\(removed)").foregroundStyle(Oxide.removed) }
             }
             .font(Oxide.small)
-            .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
+            .padding(.horizontal, 14).padding(.top, 11).padding(.bottom, 7)
             ScrollView(.horizontal) {
                 VStack(alignment: .leading, spacing: 0) {
                     // Makes the column at least as wide as the view, so each
@@ -454,14 +459,15 @@ struct DiffView: View {
                             .font(Oxide.mono(12.5))
                             .foregroundStyle(Self.text(line))
                             .fixedSize()
-                            .padding(.horizontal, 10)
+                            .padding(.horizontal, 14)
                             .frame(minHeight: 19)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Self.fill(line))
+                            // Square: without a shape it takes the block's corners.
+                            .background(Self.fill(line), in: Rectangle())
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(.bottom, 8)
+                .padding(.bottom, 11)
             }
             .scrollIndicators(.hidden)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewport = $0 }
@@ -471,17 +477,17 @@ struct DiffView: View {
                 } label: {
                     Text("… \(lines.count - limit) more lines")
                         .font(Oxide.small).foregroundStyle(Oxide.textSecondary)
-                        .padding(.horizontal, 10).padding(.bottom, 8)
+                        .padding(.horizontal, 14).padding(.bottom, 11)
                 }
                 .buttonStyle(.plain)
             }
             if truncated || lines.count > Self.maxLines {
                 Text("The diff is longer than shown here; see it on your Mac.")
                     .font(Oxide.caption).foregroundStyle(Oxide.textGrey)
-                    .padding(.horizontal, 10).padding(.bottom, 8)
+                    .padding(.horizontal, 14).padding(.bottom, 11)
             }
         }
-        .background(Oxide.codeBlock, in: RoundedRectangle(cornerRadius: 6))
+        .background(Oxide.codeBlock, in: OxideShape.rect(OxideShape.block))
     }
 
     private static func fill(_ line: Substring) -> Color {
@@ -518,9 +524,9 @@ struct PlanCard: View {
                 }
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
+        .padding(OxideShape.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Oxide.borderStrong))
+        .oxideCard()
     }
 }
 
@@ -555,25 +561,22 @@ struct UsageLine: View {
 
 // MARK: Buttons
 
-/// The desktop's buttons: a plain one (`button.background` with its border)
-/// or the default one, filled blue.
+/// The desktop's button colours in iOS's shape: a capsule as tall as a
+/// finger needs, grey, or blue for the default one.
 struct OxideButtonStyle: ButtonStyle {
     var primary = false
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(Oxide.smallMedium)
+            .font(Oxide.font(16, .medium))
             .lineLimit(1)
             .foregroundStyle(primary ? Oxide.buttonDefaultText : Oxide.buttonText)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 36)
-            .background(primary ? Oxide.buttonDefault : Oxide.buttonBackground, in: RoundedRectangle(cornerRadius: 6))
-            .overlay {
-                if !primary { RoundedRectangle(cornerRadius: 6).stroke(Oxide.buttonBorder) }
-            }
+            .padding(.horizontal, 18)
+            .frame(minHeight: 44)
+            .background(primary ? Oxide.buttonDefault : Oxide.fill, in: Capsule())
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
-            .contentShape(.rect)
+            .contentShape(.capsule)
     }
 }
 
@@ -595,7 +598,7 @@ struct PermissionCard: View {
             let name = options.first { $0.id == answered }?.name ?? answered
             Note(text: "\(name): \(title)")
         } else {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 14) {
                 Text("Allow \(title)?")
                     .font(Oxide.bodyBold)
                     .foregroundStyle(Oxide.text)
@@ -615,9 +618,9 @@ struct PermissionCard: View {
                     .disabled(!app.canAct)
                 }
             }
-            .padding(.horizontal, 12).padding(.vertical, 10)
+            .padding(OxideShape.cardPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Oxide.accent))
+            .oxideCard(edge: Oxide.accent)
         }
     }
 

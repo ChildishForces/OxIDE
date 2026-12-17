@@ -12,7 +12,7 @@ struct AskCard: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 if showsProject {
                     Text(ask.projectName).font(Oxide.caption).foregroundStyle(Oxide.textGrey)
@@ -24,15 +24,16 @@ struct AskCard: View {
             answer
         }
         .textSelection(.enabled)
-        .padding(.horizontal, 12).padding(.vertical, 10)
+        .padding(OxideShape.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(ask.allow == nil ? Oxide.borderStrong : Oxide.accent))
+        // In the list it's a section like the others, so it has their fill.
+        .oxideCard(
+            fill: showsProject ? Oxide.background : Oxide.card,
+            edge: ask.allow == nil ? Oxide.borderStrong : Oxide.accent)
     }
 
     /// Everything that would be done, never shortened: what's allowed is
-    /// what's read.
+    /// what's read. Straight on the card, not in a box of its own.
     private var details: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(ask.details.enumerated()), id: \.offset) { _, detail in
@@ -43,9 +44,7 @@ struct AskCard: View {
                 .accessibilityElement(children: .combine)
             }
         }
-        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Oxide.codeBlock, in: RoundedRectangle(cornerRadius: 6))
     }
 
     @ViewBuilder

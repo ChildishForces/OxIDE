@@ -100,7 +100,8 @@ struct ComposerMediaRow: View {
                             }
                         }
                         .frame(width: 64, height: 64)
-                        .clipShape(.rect(cornerRadius: 10))
+                        // Concentric with the field's 22 pt corners, 8 pt in.
+                        .clipShape(OxideShape.rect(14))
                         .overlay(alignment: .bottomLeading) {
                             if m.isVideo {
                                 Image(systemName: "play.fill")

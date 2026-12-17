@@ -109,7 +109,7 @@ struct MarkdownText: View {
 }
 
 /// Monospaced text that scrolls sideways rather than wrapping, on the code
-/// background (the desktop's code block: padding 10, radius 4).
+/// background (the desktop's code block, in the phone's shape).
 struct CodeText: View {
     let text: String
 
@@ -120,11 +120,11 @@ struct CodeText: View {
                 .foregroundStyle(Oxide.code)
                 .lineSpacing(3)
                 .fixedSize()
-                .padding(10)
+                .padding(.horizontal, 14).padding(.vertical, 12)
         }
         .scrollIndicators(.hidden)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Oxide.codeBlock, in: RoundedRectangle(cornerRadius: 4))
+        .background(Oxide.codeBlock, in: OxideShape.rect(OxideShape.block))
     }
 }
 
