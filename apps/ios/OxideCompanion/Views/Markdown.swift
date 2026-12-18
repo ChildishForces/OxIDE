@@ -14,21 +14,28 @@ struct MarkdownText: View {
     var colour: Color = Oxide.prose
     /// A table's lines: they must show on what the text is on.
     var lines: Color = Oxide.line
+    /// When each block's parts arrived, for a reply streaming in
+    /// (`StreamArrivals`): its new text is revealed.
+    var arrivals: [[StreamArrival]]? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(Self.blocks(markdown).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(Self.blocks(markdown).enumerated()), id: \.offset) { i, block in
+                let arrived = arrivals.flatMap { i < $0.count ? $0[i] : nil }
                 switch block {
                 case .code(let code):
-                    CodeText(text: code)
+                    CodeText(text: code, arrivals: arrived)
                 case .heading(let text):
-                    Text(Self.inline(text)).font(Oxide.font(17, .bold, relativeTo: .headline))
+                    RevealText(text: Self.inline(text), arrivals: arrived)
+                        .font(Oxide.font(17, .bold, relativeTo: .headline))
                         .foregroundStyle(Oxide.text)
                         .padding(.top, 4)
                 case .table(let table):
                     TableBlock(table: table, colour: colour, lines: lines)
+                        .modifier(RevealBlock(time: arrived?.last?.time))
                 case .text(let text):
-                    Text(Self.inline(text)).font(Oxide.body).foregroundStyle(colour)
+                    RevealText(text: Self.inline(text), arrivals: arrived)
+                        .font(Oxide.body).foregroundStyle(colour)
                 }
             }
         }
@@ -42,6 +49,19 @@ struct MarkdownText: View {
         case heading(String)
         case code(String)
         case table(MarkdownTable)
+    }
+
+    /// What each block draws, as `StreamArrivals` compares it: a paragraph's
+    /// or heading's text as shown (its Markdown taken out), code as it is.
+    /// A table is the same whatever it holds: it's revealed once, whole.
+    static func drawn(_ markdown: String) -> [String] {
+        blocks(markdown).map { block in
+            switch block {
+            case .text(let text), .heading(let text): String(inline(text).characters)
+            case .code(let code): code
+            case .table: "\u{1}table"
+            }
+        }
     }
 
     /// Paragraphs, headings, tables and fenced code, in order.
@@ -127,10 +147,12 @@ struct MarkdownText: View {
 /// background (the desktop's code block, in the phone's shape).
 struct CodeText: View {
     let text: String
+    /// When its parts arrived, for code streaming in.
+    var arrivals: [StreamArrival]? = nil
 
     var body: some View {
         ScrollView(.horizontal) {
-            Text(text)
+            RevealText(text: AttributedString(text), arrivals: arrivals)
                 .font(Oxide.mono())
                 .foregroundStyle(Oxide.code)
                 .lineSpacing(3)
