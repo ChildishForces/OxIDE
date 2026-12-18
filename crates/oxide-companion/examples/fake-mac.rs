@@ -23,7 +23,9 @@
 //! tables (one that fits, one that wraps, one too wide) to it (`g 2` to the
 //! second), `o` opens a file for the user to see in
 //! it, `s` streams a
-//! reply into it a word at a time (as an agent's text arrives), `r` revokes
+//! reply into it a word at a time (as an agent's text arrives; `s 3` into
+//! the third session, `s 3 long` a reply of several paragraphs, taller than
+//! the phone's screen), `r` revokes
 //! every device, `f` forgets them, `l` lists them, `q` quits.
 //!
 //! Its first project shows a preview, whose pictures are the two PNGs given
@@ -177,6 +179,30 @@ const STREAM: &[&str] = &[
     "session", "store", "that", "another", "test", "clears.", "Giving", "each", "test", "its",
     "own", "store", "fixes", "it.",
 ];
+
+/// What `s long` streams: several paragraphs, taller than a phone's screen,
+/// for watching the chat keep its bottom as a reply grows past it.
+const STREAM_LONG: &str = "I split the Pratt parser out of `parse.rs` and checked every caller. \
+Here's what changed, and what I'd still look at.\n\n\
+**Binding powers.** They now live in one table in `pratt.rs`, keyed by the \
+token's kind, instead of three `match` arms spread over `parse_expr`, \
+`parse_prefix` and `parse_postfix`. Adding an operator is one row, and the \
+table is checked at compile time to cover every operator token.\n\n\
+**Prefix and postfix.** Unary minus, `!` and the borrow operators go through \
+`parse_prefix`, which asks the table for the right binding power rather than \
+hard-coding it. Calls, indexing, field access and `?` share one postfix loop, \
+so `a.b()?[0]` parses in a single pass without backtracking.\n\n\
+**Errors.** A missing operand now reports the operator it was expected after \
+(\"expected an expression after `+`\") and recovers at the next statement \
+boundary, so one typo no longer hides every error after it.\n\n\
+**Tests.** All 212 existing tests pass. I added 18 for precedence (every pair \
+of operators whose order matters), 6 for recovery and 4 for deeply nested \
+expressions, which used to overflow the stack at about 4,000 levels and now \
+go to 100,000 with the explicit stack.\n\n\
+**Still to look at.** Range expressions (`a..b`) are parsed as a special case \
+before the table is consulted; they'd fit as a row with no right operand. And \
+`grammar.rs:120-164` still duplicates the associativity rules for the \
+formatter, which could read them from the same table.";
 
 struct Session {
     summary: SessionSummary,
@@ -726,7 +752,7 @@ fn main() {
         o.data.display()
     );
     println!(
-        "Commands: p pair, o open a file, e add a message, s stream a reply, b add 30 long rows, d add a long command, g [N] add tables, w [N] toggle working, i [N] end a turn, x close or open the windows, r revoke all, f forget all, l list, q quit"
+        "Commands: p pair, o open a file, e add a message, s [N] [long] stream a reply, b add 30 long rows, d add a long command, g [N] add tables, w [N] toggle working, i [N] end a turn, x close or open the windows, r revoke all, f forget all, l list, q quit"
     );
     let stdin_tx = tx.clone();
     std::thread::spawn(move || {
@@ -768,6 +794,8 @@ fn main() {
     let mut sent: Vec<PathBuf> = Vec::new();
     let mut next_id = 100;
     let mut stream_id = 0;
+    let mut stream_session = 0usize;
+    let mut stream_words: Vec<&str> = STREAM.to_vec();
     for input in rx {
         match input {
             Input::Line(line) => match line.trim() {
@@ -878,15 +906,28 @@ fn main() {
                     }
                     println!("added tables, to {next_id}");
                 }
-                "s" => {
+                cmd if cmd.split(' ').next() == Some("s") => {
+                    let mut args = cmd.split(' ').skip(1);
+                    let n: usize = args.next().and_then(|n| n.parse().ok()).unwrap_or(1);
+                    let Some(i) = n.checked_sub(1).filter(|&i| i < sessions.len()) else {
+                        println!("no session {n}");
+                        continue;
+                    };
+                    stream_words = if args.next() == Some("long") {
+                        STREAM_LONG.split(' ').collect()
+                    } else {
+                        STREAM.to_vec()
+                    };
+                    let words = stream_words.len();
                     next_id += 1;
                     stream_id = next_id;
-                    let s = &mut sessions[0];
+                    stream_session = i;
+                    let s = &mut sessions[i];
                     s.summary.state = SessionState::Working;
                     c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
                     let tx = tx.clone();
                     std::thread::spawn(move || {
-                        for k in 0..STREAM.len() {
+                        for k in 0..words {
                             std::thread::sleep(std::time::Duration::from_millis(150));
                             if tx.send(Input::Stream(k)).is_err() {
                                 return;
@@ -961,11 +1002,11 @@ fn main() {
                 other => println!("unknown command {other:?}"),
             },
             Input::Stream(k) => {
-                let s = &mut sessions[0];
+                let s = &mut sessions[stream_session];
                 let e = entry(
                     stream_id,
                     EntryBody::Agent {
-                        markdown: STREAM[..=k].join(" "),
+                        markdown: stream_words[..=k].join(" "),
                     },
                 );
                 match s.entries.iter_mut().find(|x| x.id == stream_id) {
@@ -973,7 +1014,7 @@ fn main() {
                     None => s.entries.push(e.clone()),
                 }
                 c.put_entry(s.summary.id.clone(), e);
-                if k + 1 == STREAM.len() {
+                if k + 1 == stream_words.len() {
                     s.summary.state = SessionState::Idle;
                     c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
                 }
