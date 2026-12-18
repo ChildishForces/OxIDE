@@ -63,6 +63,8 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     /// The runs of steps shown as one line, by their first entry's id.
     private var runs: [UInt64: StepsRun] = [:]
     private let openRuns = OpenRuns()
+    /// When each part of each reply arrived, for revealing what streams in.
+    private let arrivals = StreamArrivals()
     private let folds = Folding()
     /// How many lines are opening or closing now.
     private var foldsMoving = 0
@@ -238,6 +240,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     /// in place.
     func show(notices: [ChatRow], entries all: [Entry], asks waiting: [Ask], working now: String?) {
         var (nextRuns, folded) = Self.fold(all)
+        let previous = entries
         var next: [UInt64: Entry] = [:]
         var rows = notices
         var changed: [ChatRow] = []
@@ -287,12 +290,22 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         let before = Set(shownRows).subtracting([.working])
         let after = Set(rows).subtracting([.working])
         let moved = before.subtracting(after).count + after.subtracting(before).count
+        // Text that arrives while the transcript is on screen is revealed as
+        // it streams in; a transcript that loads appears as it is.
+        let live = shown && moved <= 2 && view.window != nil && transitionCoordinator == nil
+        for entry in all {
+            guard case .agent(let markdown) = entry.body else { continue }
+            if previous[entry.id] == nil, live {
+                arrivals.arrived(entry.id, markdown: markdown)
+            } else {
+                arrivals.update(entry.id, markdown: markdown, live: live)
+            }
+        }
+        arrivals.keep(Set(next.keys))
         // Rows only configured again (a reply streaming in) take their new
         // height at once, in the pass that keeps the bottom in view: animated,
         // the rows below the reply would slide down after the list had moved.
-        let animate =
-            shown && shownRows != rows && moved <= 2 && view.window != nil
-            && transitionCoordinator == nil
+        let animate = live && shownRows != rows
         var snapshot = NSDiffableDataSourceSnapshot<Int, ChatRow>()
         snapshot.appendSections([0])
         snapshot.appendItems(rows)
@@ -363,6 +376,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         .environment(\.openURL, openURL)
         .environment(\.folding, folds)
         .environment(\.transcriptList, listRef)
+        .environment(\.streamArrivals, arrivals)
     }
 
     private static func layout() -> UICollectionViewCompositionalLayout {
