@@ -16,6 +16,7 @@ struct EntryView: View {
     /// Who speaks from this entry on ("You", the agent's name), when it
     /// starts their part of the turn.
     var actor: String? = nil
+    @Environment(\.streamArrivals) private var arrivals
 
     var body: some View {
         VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
@@ -35,7 +36,7 @@ struct EntryView: View {
         case .user(let text, let media, let files):
             UserMessage(text: text, media: media, files: files, session: session)
         case .agent(let markdown):
-            MarkdownText(markdown: markdown)
+            MarkdownText(markdown: markdown, arrivals: arrivals?.blocks(entry.id))
         case .thought(let text):
             ThoughtLine(text: text)
         case .tool(let title, let tool, let status, let detail):
