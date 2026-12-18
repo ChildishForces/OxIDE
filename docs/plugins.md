@@ -363,6 +363,7 @@ Any language that builds WebAssembly components (C, Go, JavaScript, Python throu
 - **No files, network, environment or processes:** what a call needs comes in as arguments.
 - **Where it runs:** on worker threads, one call at a time per plugin. Inspections run on every open file when it opens and after typing rests for 250 ms, one file at a time, with OxIDE's own; and on every file Inspect Code looks at. Annotators run when a file opens and after each parse, one file at a time.
 - **Time limits:** an inspection or an annotator gets 2 seconds, and an action 5. A call that runs over is stopped, and the next call gets a fresh instance (its state is lost).
+- **Memory:** each instance of a plugin may use up to 256 MB. Growing past that fails; the call that needed it fails with "it used more than its 256 MB of memory and was stopped", and the next call gets a fresh instance, as after a time limit.
 - **First call:** compiles the component, taking tens of ms. The compiled code is cached in the data folder (`plugin-cache/`).
 
 ## Settings ▸ Plugins
