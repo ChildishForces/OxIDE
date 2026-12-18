@@ -20,7 +20,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use oxide_workbench::language::{
-    CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
+    CommentContribution, FileIcon, FileTypeContribution, GrammarContribution, Language,
+    LanguageContributions,
 };
 
 pub use manifest::Manifest;
@@ -612,7 +613,7 @@ impl PluginLanguage {
             f.as_ref().map(|f| f(text)).unwrap_or_default()
         });
         oxide_workbench::language::HierarchyContribution {
-            extensions: leak_all(&self.def.extensions),
+            extensions: leak_all(&self.def.file_extensions()),
             find,
             has_default: None,
             up: match h.up {
@@ -706,7 +707,7 @@ impl PluginLanguage {
         };
         let load2 = load.clone();
         oxide_workbench::language::IntentionContribution {
-            extensions: leak_all(&self.def.extensions),
+            extensions: leak_all(&self.def.file_extensions()),
             find: Arc::new(move |text: &str, at: std::ops::Range<usize>| {
                 load().map(|(f, _)| f(text, at)).unwrap_or_default()
             }),
@@ -783,11 +784,11 @@ impl Language for PluginLanguage {
 
     fn contributions(&self) -> LanguageContributions {
         let d = &self.def;
-        let extensions = leak_all(&d.extensions);
+        let extensions = leak_all(&d.file_extensions());
         let mut names = leak_all(&d.injection_names);
         if names.is_empty() {
             names.push(leak(&d.id));
-            names.extend(extensions.iter().copied());
+            names.extend(extensions.iter().copied().filter(|e| *e != d.id));
         }
         let me = Arc::new(PluginLanguage {
             plugin: self.plugin.clone(),
@@ -835,6 +836,16 @@ impl Language for PluginLanguage {
                     names: leak_all(&d.file_names),
                     extensions: extensions.clone(),
                     icon,
+                })
+                .into_iter()
+                .collect(),
+            // Its names and `#!` lines (D-396): the files are its own
+            // everywhere extensions are asked, not only for their icon.
+            file_types: (!d.file_names.is_empty() || !d.interpreters.is_empty())
+                .then(|| FileTypeContribution {
+                    extension: extensions[0],
+                    names: leak_all(&d.file_names),
+                    interpreters: leak_all(&d.interpreters),
                 })
                 .into_iter()
                 .collect(),

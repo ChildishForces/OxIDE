@@ -61,7 +61,8 @@ A plugin with `depends` loads only if each plugin named is installed, turned on 
 id = "zig"
 name = "Zig"
 extensions = ["zig", "zon"]
-file_names = []                   # exact names, besides extensions
+file_names = []                   # names it owns, besides extensions (`Zigfile.*`)
+interpreters = []                 # programs whose #! line makes a file its own
 grammar = "grammar/zig.wasm"
 grammar_name = "zig"              # its tree-sitter name; default: the id
 highlights = "queries/highlights.scm"
@@ -94,6 +95,10 @@ args = []
 settings = { enable_inlay_hints = true }   # workspace/configuration
 init_options = {}                 # initializationOptions, if other than settings
 ```
+
+#### Its files
+
+A file is the language's if its extension is one of `extensions`, its name matches one of `file_names` (`Zigfile`, or `Zigfile.*` for any name starting so), or it has no extension and its `#!` line runs one of `interpreters` (`#!/usr/bin/env zig` and `#!/usr/local/bin/zig` both run `zig`; a version after the name, as in `zig0.14`, is ignored). A name wins over an extension, so `file_names` can claim a file whose extension another language has. Such a file gets everything an extension would give it: highlighting, comments, folding, the language server and the icon. A language needs at least one of the three; one with no `extensions` treats its files as having its id for an extension, so its server sees them by that.
 
 #### The grammar
 

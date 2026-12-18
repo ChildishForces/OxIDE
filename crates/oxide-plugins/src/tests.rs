@@ -873,3 +873,64 @@ fn a_clash_counts_dependents_that_would_wake() {
     assert!(!would_clash(&found, &on(&["base"])));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A language's `file_names` and `interpreters` make files its own
+/// everywhere extensions are asked (D-396), not only for their icon: one
+/// with no extensions goes by its id, which its grammar, comments and
+/// server answer to.
+#[test]
+fn file_names_and_interpreters_give_a_language_its_files() {
+    let mut lang = zig();
+    lang.def.id = "zigbuild".into();
+    lang.def.extensions.clear();
+    lang.def.file_names = vec!["Zigfile".into(), "Zigfile.*".into()];
+    lang.def.interpreters = vec!["zigrun".into()];
+    let c = lang.contributions();
+    assert_eq!(c.grammars[0].extensions, ["zigbuild"]);
+    assert_eq!(c.grammars[0].names, ["zigbuild"], "its id, once");
+    assert_eq!(c.comments[0].extensions, ["zigbuild"]);
+    assert_eq!(c.language_servers[0].extensions, ["zigbuild"]);
+    assert_eq!(c.file_icons[0].names, ["Zigfile", "Zigfile.*"]);
+    let [t] = &c.file_types[..] else {
+        panic!("one file type: {:?}", c.file_types)
+    };
+    assert_eq!(t.extension, "zigbuild");
+    oxide_workbench::language::register_file_types(c.file_types.clone());
+    use oxide_workbench::language::{file_ext, note_first_line};
+    let ext = |p: &str| file_ext(std::path::Path::new(p));
+    assert_eq!(ext("/p/Zigfile").as_deref(), Some("zigbuild"));
+    assert_eq!(ext("/p/Zigfile.release").as_deref(), Some("zigbuild"));
+    assert_eq!(ext("/p/Other").as_deref(), None);
+    note_first_line(std::path::Path::new("/p/script"), "#!/usr/bin/env zigrun\n");
+    assert_eq!(ext("/p/script").as_deref(), Some("zigbuild"));
+
+    // With extensions, its names take the first.
+    let mut lang = zig();
+    lang.def.file_names = vec!["build.zig.zon".into()];
+    let c = lang.contributions();
+    assert_eq!(c.grammars[0].names, ["zig", "zon"]);
+    assert_eq!(c.file_types[0].extension, "zig");
+    // None of either: no file type.
+    assert!(zig().contributions().file_types.is_empty());
+}
+
+/// A file name must be a name, with one `*` at most; a language needs
+/// extensions, names or interpreters.
+#[test]
+fn a_language_s_file_names_are_checked() {
+    let parse = |lang: &str| {
+        crate::manifest::Manifest::parse(&format!(
+            "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\n[[language]]\nid = \"l\"\nname = \"L\"\ngrammar = \"g.wasm\"\nhighlights = \"h.scm\"\n{lang}"
+        ))
+    };
+    assert!(parse("interpreters = [\"l\"]").is_ok());
+    assert!(parse("file_names = [\"Lfile.*\"]").is_ok());
+    for bad in [
+        "",
+        "file_names = [\"a/Lfile\"]",
+        "file_names = [\"*.*\"]",
+        "file_names = [\"\"]",
+    ] {
+        assert!(parse(bad).is_err(), "{bad:?}");
+    }
+}

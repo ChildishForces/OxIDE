@@ -101,6 +101,19 @@ pub struct Manifest {
     pub translations: Vec<String>,
 }
 
+impl LanguageDef {
+    /// The extensions its files go by: its own, or, with none (a language
+    /// of names or `#!` lines only), its id, which its file types give the
+    /// files they own (D-396), as Docker's `dockerfile` does.
+    pub fn file_extensions(&self) -> Vec<String> {
+        if self.extensions.is_empty() {
+            vec![self.id.clone()]
+        } else {
+            self.extensions.clone()
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LanguageDef {
@@ -108,9 +121,15 @@ pub struct LanguageDef {
     pub name: String,
     #[serde(default)]
     pub extensions: Vec<String>,
-    /// Exact file names (`build.zig.zon`), besides extensions.
+    /// File names it owns, besides extensions (`build.zig.zon`); one `*`
+    /// matches any run of characters (`Zigfile.*`). Each is a file of the
+    /// language everywhere, as if it had its first extension (D-396).
     #[serde(default)]
     pub file_names: Vec<String>,
+    /// For a file with no extension: the programs whose `#!` line makes it
+    /// one of the language's (`zig` for `#!/usr/bin/env zig`).
+    #[serde(default)]
+    pub interpreters: Vec<String>,
     /// The grammar's WASM module, from `tree-sitter build --wasm`.
     pub grammar: String,
     /// Its tree-sitter name (`tree_sitter_<name>` in the module); default:
@@ -483,8 +502,19 @@ impl Manifest {
                     l.id
                 ));
             }
-            if l.extensions.is_empty() && l.file_names.is_empty() {
-                return Err(format!("language {}: no extensions or file names", l.id));
+            if l.extensions.is_empty() && l.file_names.is_empty() && l.interpreters.is_empty() {
+                return Err(format!(
+                    "language {}: no extensions, file names or interpreters",
+                    l.id
+                ));
+            }
+            if let Some(n) = l.file_names.iter().find(|n| {
+                n.is_empty() || n.contains('/') || n.contains('\\') || n.matches('*').count() > 1
+            }) {
+                return Err(format!(
+                    "language {}: file name {n:?} isn't a name with at most one *",
+                    l.id
+                ));
             }
         }
         if (!self.inspections.is_empty() || !self.actions.is_empty() || !self.annotators.is_empty())
