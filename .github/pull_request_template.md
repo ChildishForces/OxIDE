@@ -76,5 +76,5 @@ No UI change: say so, and leave the media out.
 ## Docs and roadmap
 
 - [ ] The how-it-works docs describe the code as it now is (`docs/rendering.md`, `ui-kit.md`, `ui.md`, `core.md`, `workbench.md`, `plugins.md`)
-- [ ] The ROADMAP.md item this finishes is removed; open work found along the way is added there
+- [ ] The ROADMAP.md (or docs/plugin-roadmap.md) item this finishes is removed; open work found along the way is added there
 - [ ] All of the feature works as its reference (RustRover, IntelliJ) does; anything left out is genuinely blocked, and the reason is given above (D-630)
