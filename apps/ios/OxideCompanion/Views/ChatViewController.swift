@@ -102,6 +102,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         list.delegate = self
         list.translatesAutoresizingMaskIntoConstraints = false
         list.contentSizeChanged = { [weak self] in
+            self?.alignBottom()
             self?.keepBottom()
             self?.showJump()
         }
@@ -208,6 +209,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
             composerHeight = height
             setInsets()
         }
+        alignBottom()
         keepBottom()
     }
 
@@ -395,8 +397,21 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         settle()
     }
 
+    /// Keeps a transcript shorter than the screen at its bottom, above the
+    /// composer, as a chat's is: the space above it is the list's top
+    /// inset. A row that grows then grows upward, as it does once the
+    /// transcript fills the screen.
+    private func alignBottom() {
+        let bars = list.adjustedContentInset.top - list.contentInset.top
+        let room = list.bounds.height - bars - list.adjustedContentInset.bottom
+        let space = room > 0 ? max(0, room - list.contentSize.height) : 0
+        guard abs(list.contentInset.top - space) > 0.5 else { return }
+        list.contentInset.top = space
+    }
+
     /// Keeps the list at its bottom while it's pinned there.
     private func keepBottom() {
+        list.pinned = pinned
         #if DEBUG && targetEnvironment(simulator)
         if DebugLaunch.chatTop() {
             list.contentOffset.y = -list.adjustedContentInset.top
@@ -415,11 +430,13 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         if foldsMoving > 0 {
             list.folding = true
             pinned = false
+            list.pinned = false
             return
         }
         list.layoutIfNeeded()
         list.folding = false
         pinned = bottom - list.contentOffset.y < 8
+        list.pinned = pinned
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -427,6 +444,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         // Only the user's scrolling pins or unpins the list.
         guard scrollView.isTracking || scrollView.isDecelerating else { return }
         pinned = bottom - scrollView.contentOffset.y < 8
+        list.pinned = pinned
     }
 
     /// Jump to Latest shows while the list is at least a screen (the part
@@ -452,6 +470,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         DebugLaunch.chatTopUntilJump = false
         #endif
         pinned = true
+        list.pinned = true
         list.setContentOffset(CGPoint(x: list.contentOffset.x, y: bottom), animated: true)
     }
 
@@ -466,6 +485,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         let inset = composerHeight + lift
         list.contentInset.bottom = inset
         list.verticalScrollIndicatorInsets.bottom = inset
+        alignBottom()
     }
 
     // MARK: The keyboard
@@ -540,6 +560,11 @@ final class ChatCollectionView: UICollectionView {
     /// each on a curve of its own, which the row's content, centered in the
     /// cell, would show by jumping.
     var folding = false
+    /// The list follows its bottom: a row growing as the agent streams is
+    /// laid out at its new height at once, in the same pass that keeps the
+    /// bottom in view. UIKit would animate the row to it, so the text grew
+    /// down under the composer and the list caught up after.
+    var pinned = true
 
     /// Until when rows' new heights are taken as they come.
     private var followingUntil: CFTimeInterval = 0
@@ -553,7 +578,7 @@ final class ChatCollectionView: UICollectionView {
     }
 
     override func layoutSubviews() {
-        if folding || CACurrentMediaTime() < followingUntil {
+        if folding || pinned || CACurrentMediaTime() < followingUntil {
             UIView.performWithoutAnimation { super.layoutSubviews() }
         } else {
             super.layoutSubviews()
