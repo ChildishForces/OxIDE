@@ -23,7 +23,7 @@ enum StreamReveal {
     static let stagger: TimeInterval = 0.012
     /// The most a run's last glyph waits after its first.
     static let staggerCap: TimeInterval = 0.2
-    static let blur: CGFloat = 5
+    static let blur: CGFloat = 3
     static let rise: CGFloat = 4
     /// With Reduce Motion on: a short fade, no blur or movement.
     static let fade: TimeInterval = 0.2
