@@ -287,8 +287,12 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         let before = Set(shownRows).subtracting([.working])
         let after = Set(rows).subtracting([.working])
         let moved = before.subtracting(after).count + after.subtracting(before).count
+        // Rows only configured again (a reply streaming in) take their new
+        // height at once, in the pass that keeps the bottom in view: animated,
+        // the rows below the reply would slide down after the list had moved.
         let animate =
-            shown && moved <= 2 && view.window != nil && transitionCoordinator == nil
+            shown && shownRows != rows && moved <= 2 && view.window != nil
+            && transitionCoordinator == nil
         var snapshot = NSDiffableDataSourceSnapshot<Int, ChatRow>()
         snapshot.appendSections([0])
         snapshot.appendItems(rows)
