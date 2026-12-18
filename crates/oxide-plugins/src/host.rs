@@ -12,6 +12,10 @@
 //! - Each plugin has its own `Store`, made on its first call (on a worker
 //!   thread). One call at a time per plugin. An instance that traps is
 //!   dropped and the next call makes a fresh one (0.1 ms, D-043).
+//! - Each instance may use at most `MEMORY_LIMIT` of memory (a
+//!   `ResourceLimiter` on its `Store`): growing past it fails, the call
+//!   that needed it fails with a message saying so, and the instance is
+//!   replaced, as one that traps is.
 //! - WASI gives a component's std what it needs and nothing else: no
 //!   files, network, environment or arguments.
 //! - Compiled code is cached in the data folder (`plugin-cache/`), keyed
@@ -115,10 +119,45 @@ fn engine() -> &'static Engine {
     })
 }
 
+/// How much memory one instance of a plugin may use: 256 MB, as the
+/// HTTP Client's scripts may. A plugin is handed a file's text at most,
+/// so more is a leak or a runaway, and WASM would otherwise let it grow
+/// to 4 GB of the IDE's memory.
+pub const MEMORY_LIMIT: usize = 256 << 20;
+
+/// What an instance may grow to, and whether it tried to go past it.
+struct Limits {
+    memory: usize,
+    hit: bool,
+}
+
+impl wasmtime::ResourceLimiter for Limits {
+    fn memory_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        let ok = desired <= self.memory;
+        self.hit |= !ok;
+        Ok(ok)
+    }
+
+    fn table_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        Ok(desired <= 1_000_000)
+    }
+}
+
 /// A plugin instance's own state.
 struct State {
     wasi: WasiCtx,
     table: ResourceTable,
+    limits: Limits,
     plugin: String,
     /// The plugins loaded with it (`host.plugin-active`).
     active: Arc<std::collections::HashSet<String>>,
@@ -237,6 +276,8 @@ pub struct Code {
     /// since (it applies after Apply Now).
     bytes: ComponentBytes,
     cache: Option<PathBuf>,
+    /// Each instance's memory limit ([`MEMORY_LIMIT`]).
+    memory_limit: usize,
     /// The plugins loaded with it, for `host.plugin-active`.
     active: Arc<std::collections::HashSet<String>>,
     /// The component, compiled or loaded once for every world.
@@ -277,6 +318,7 @@ impl Code {
             plugin: plugin.to_string(),
             bytes,
             cache,
+            memory_limit: MEMORY_LIMIT,
             active: Arc::default(),
             component: Mutex::new(None),
             plugin_world: Mutex::new(Loaded::default()),
@@ -292,6 +334,12 @@ impl Code {
     /// about.
     pub fn with_active(mut self, active: Arc<std::collections::HashSet<String>>) -> Self {
         self.active = active;
+        self
+    }
+
+    /// Each instance's memory limit, in place of [`MEMORY_LIMIT`] (tests).
+    pub fn with_memory_limit(mut self, bytes: usize) -> Self {
+        self.memory_limit = bytes;
         self
     }
 
@@ -391,24 +439,57 @@ impl Code {
                 State {
                     wasi: WasiCtx::builder().build(),
                     table: ResourceTable::new(),
+                    limits: Limits {
+                        memory: self.memory_limit,
+                        hit: false,
+                    },
                     plugin: self.plugin.clone(),
                     active: self.active.clone(),
                 },
             );
+            store.limiter(|s| &mut s.limits);
             store.set_epoch_deadline(ticks);
             let pre = l.pre.as_ref().expect("made above");
-            let instance = instantiate(pre, &mut store).map_err(|e| format!("{e:#}"))?;
+            let instance = instantiate(pre, &mut store).map_err(|e| self.failure(&store, e))?;
             l.instance = Some((store, instance));
         }
         let (store, plugin) = l.instance.as_mut().expect("made above");
         store.set_epoch_deadline(ticks);
-        match f(plugin, store) {
-            Ok(v) => Ok(v),
+        store.data_mut().limits.hit = false;
+        let result = f(plugin, store);
+        // A call that found its memory full is an error even if the
+        // plugin coped (a component's allocator usually aborts, but one
+        // may return something partial), and the instance is replaced:
+        // it's at its limit, so the next call would fail too.
+        let hit = store.data().limits.hit;
+        match result {
+            Ok(v) if !hit => Ok(v),
+            Ok(_) => {
+                let e = self.failure(store, wasmtime::Error::msg("out of memory"));
+                l.instance = None;
+                Err(e)
+            }
             Err(e) => {
                 // Never reuse an instance that trapped (D-043).
+                let e = self.failure(store, e);
                 l.instance = None;
-                Err(format!("{e:#}"))
+                Err(e)
             }
+        }
+    }
+
+    /// Why a call failed, as the plugin's errors say it: running out of
+    /// memory is named, since its trap (`unreachable`, from the guest's
+    /// allocator) says nothing of it.
+    fn failure(&self, store: &Store<State>, e: wasmtime::Error) -> String {
+        if store.data().limits.hit {
+            let limit = match self.memory_limit {
+                b if b >= 1 << 20 => format!("{} MB", b >> 20),
+                b => format!("{} KB", b >> 10),
+            };
+            format!("it used more than its {limit} of memory and was stopped")
+        } else {
+            format!("{e:#}")
         }
     }
 
@@ -571,10 +652,42 @@ mod tests {
         let mut state = State {
             wasi: WasiCtx::builder().build(),
             table: ResourceTable::new(),
+            limits: Limits {
+                memory: MEMORY_LIMIT,
+                hit: false,
+            },
             plugin: "me".into(),
             active: Arc::new(["zig".to_string()].into()),
         };
         assert!(state.plugin_active("zig".into()));
         assert!(!state.plugin_active("gone".into()));
+    }
+
+    /// An instance can't grow past its memory limit: the call that needed
+    /// more fails saying so, and the next one gets a fresh instance and
+    /// works. The Text Tools example, its limit lowered to 8 MB, is
+    /// handed a 16 MB text (copied into its memory to be called with).
+    #[test]
+    fn an_instance_is_held_to_its_memory_limit() {
+        let bytes = ComponentBytes::read(Path::new("../../plugins/text-tools/text_tools.wasm"));
+        let code = Code::new("text-tools", bytes, None).with_memory_limit(8 << 20);
+        let small = "// TODO: one\n";
+        let found = code.inspect("todo", Path::new("a.rs"), small);
+        assert_eq!(found.map(|p| p.len()), Ok(1), "it fits");
+        let big = "x".repeat(16 << 20);
+        let e = code
+            .inspect("todo", Path::new("a.rs"), &big)
+            .expect_err("too big for 8 MB");
+        assert_eq!(e, "it used more than its 8 MB of memory and was stopped");
+        let found = code.inspect("todo", Path::new("a.rs"), small);
+        assert_eq!(found.map(|p| p.len()), Ok(1), "a fresh instance");
+        // An instance whose first memory is over the limit can't start.
+        let bytes = ComponentBytes::read(Path::new("../../plugins/text-tools/text_tools.wasm"));
+        let tiny = Code::new("text-tools", bytes, None).with_memory_limit(1 << 10);
+        assert_eq!(
+            tiny.inspect("todo", Path::new("a.rs"), small)
+                .map(|p| p.len()),
+            Err("it used more than its 1 KB of memory and was stopped".into())
+        );
     }
 }

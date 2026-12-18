@@ -34,9 +34,8 @@ Every item below fits these. One that turns out not to is changed or dropped; th
 
 ## Stage 0. Foundations
 
-What later stages stand on, and a fault in what's there now.
+What later stages stand on.
 
-- [ ] **A memory limit for each plugin instance.** Calls have deadlines, but nothing stops a component growing towards WASM's 4 GB. Set a `Store` limiter, as the HTTP Client's scripts have (`oxide-lang-http/src/scripts.rs`), and report hitting it as a plugin error.
 - [ ] **Capabilities:** `[capabilities]` parsed and shown in Settings ▸ Plugins; the host functions each one gates; one consent dialog listing them all, built on D-379's, with a way to see and withdraw the answer. Say plainly that a plugin with the network can send what it reads.
 - [ ] **Contribution hooks that can call a plugin.** Many are plain `fn` pointers (`InlaysContribution::find`, `DiagramContribution::render`, `EndpointsContribution::find`), which can't hold a plugin. Make each an `Arc<dyn Fn … + Send + Sync>` as its item needs it, as `GrammarMaker` already is, and check that it's only called off the UI thread.
 - [ ] **Contributions without leaked strings.** The language API's `&'static str`s are leaked per run for plugins (D-378). This goes before stage 1 mirrors many more of them, and is what loading without rebuilding the window needs (stage 7).

@@ -15,7 +15,7 @@ This guide covers OxIDE's plugin system: plugins as WebAssembly components on wa
 
 ## Plugins are WASM components
 
-- **Plugins are WebAssembly components described in WIT, run on wasmtime.** Each gets its own `Store`, a WASI context with no filesystem, network, environment or arguments, and an epoch deadline. Guests are ordinary Rust crates using `wit-bindgen`, built for `wasm32-wasip2`, which produces a component directly with no extra tooling. (D-043, D-380)
+- **Plugins are WebAssembly components described in WIT, run on wasmtime.** Each gets its own `Store`, a WASI context with no filesystem, network, environment or arguments, an epoch deadline, and a 256 MB memory limit (`host::MEMORY_LIMIT`, a `ResourceLimiter`; reaching it fails the call with a message naming it, and the instance is replaced; D-1797594060). Guests are ordinary Rust crates using `wit-bindgen`, built for `wasm32-wasip2`, which produces a component directly with no extra tooling. (D-043, D-380)
 - **Why not native dynamic libraries for third parties:** Rust has no stable ABI, a plugin crash would crash the IDE, and there'd be no sandbox. WASM's roughly 3× compute cost buys isolation, one `.wasm` for every OS and architecture, and the ability to kill stuck plugins. On macOS there is a second reason: a hardened-runtime app loads only libraries signed by its own team (library validation), so third parties' code has to stay WASM. (D-043, D-566, maintainer)
 - **Rules for the host:**
   - plugin calls run on worker threads, never the UI thread;
