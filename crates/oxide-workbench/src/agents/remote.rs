@@ -32,24 +32,32 @@ fn phone_message(text: &str) -> EntryBody {
         media: files,
         files: mut named,
     } = super::media::message(text);
-    let name = |p: &Path| {
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
-        name_for_phones(&name.unwrap_or_default())
-    };
-    named.extend(files.iter().skip(MAX_MESSAGE_MEDIA).map(|p| name(p)));
+    named.extend(files.iter().skip(MAX_MESSAGE_MEDIA).map(|p| media_name(p)));
     let text = remote::with_attached(&text, &named);
     EntryBody::User {
         text: cut(&text, MAX_TEXT),
-        media: files
-            .iter()
-            .take(MAX_MESSAGE_MEDIA)
-            .map(|p| EntryMedia {
-                id: super::media::phone_id(p),
-                name: name(p),
-                video: super::media::kind(p) == Some(super::media::Kind::Video),
-            })
-            .collect(),
+        media: phone_media(&files),
     }
+}
+
+/// A file's name as a phone is told it.
+fn media_name(p: &Path) -> String {
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+    name_for_phones(&name.unwrap_or_default())
+}
+
+/// Pictures and videos as a phone asks for them, as many as a message
+/// lists.
+fn phone_media(files: &[PathBuf]) -> Vec<EntryMedia> {
+    files
+        .iter()
+        .take(MAX_MESSAGE_MEDIA)
+        .map(|p| EntryMedia {
+            id: super::media::phone_id(p),
+            name: media_name(p),
+            video: super::media::kind(p) == Some(super::media::Kind::Video),
+        })
+        .collect()
 }
 
 /// A prompt typed on a phone, its links to pictures and videos on this Mac
@@ -302,6 +310,7 @@ impl Chat {
                     0,
                     EntryBody::Agent {
                         markdown: cut(text, MAX_TEXT),
+                        media: Vec::new(),
                     },
                 ),
                 Entry::Thought { text, .. } => put(
@@ -362,6 +371,7 @@ impl Chat {
                             1,
                             EntryBody::Agent {
                                 markdown: cut(&p.plan, MAX_TEXT),
+                                media: Vec::new(),
                             },
                         );
                     }
@@ -431,8 +441,25 @@ impl Chat {
                     0,
                     EntryBody::Agent {
                         markdown: cut(text, MAX_TEXT),
+                        media: Vec::new(),
                     },
                 ),
+                // What the agent showed (D-1797660549): a message of
+                // pictures, past as many as one lists named.
+                Entry::Media { paths } => {
+                    let named: Vec<String> = paths
+                        .iter()
+                        .skip(MAX_MESSAGE_MEDIA)
+                        .map(|p| media_name(p))
+                        .collect();
+                    put(
+                        0,
+                        EntryBody::Agent {
+                            markdown: cut(&remote::with_attached("", &named), MAX_TEXT),
+                            media: phone_media(paths),
+                        },
+                    )
+                }
             }
         }
         if let Some((used, size)) = self.usage {
@@ -798,10 +825,11 @@ impl Agents {
             return false;
         };
         let file = self.chats[i].log.entries.iter().rev().find_map(|e| {
-            let Entry::User { text, .. } = e else {
-                return None;
+            let files = match e {
+                Entry::User { text, .. } => super::media::split(text).1,
+                Entry::Media { paths } => paths.clone(),
+                _ => return None,
             };
-            let files = super::media::split(text).1;
             files
                 .into_iter()
                 .find(|p| super::media::phone_id(p) == media)
@@ -1384,6 +1412,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What an agent shows with `show_media` (D-1797660549) is a message of
+    /// pictures in the chat, sent to phones as the agent's, whose pictures
+    /// they can ask for; only pictures and videos that are there are shown.
+    #[test]
+    fn what_an_agent_shows_reaches_the_phone() {
+        let (_t, mut agents) = agents_with_chat(&["default"]);
+        let dir = std::env::temp_dir().join(format!("oxide-agent-shows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = dir.join("shot.png");
+        image::RgbaImage::from_pixel(30, 20, image::Rgba([30, 200, 30, 255]))
+            .save(&shot)
+            .unwrap();
+        let notes = dir.join("notes.txt");
+        std::fs::write(&notes, "x").unwrap();
+        let arg = |p: &Path| p.to_string_lossy().into_owned();
+        // Not a picture, not there, too many, no session: nothing shown.
+        assert!(agents.show_media("s1", &[arg(&notes)]).is_err());
+        assert!(
+            agents
+                .show_media("s1", &[arg(&dir.join("gone.png"))])
+                .is_err()
+        );
+        assert!(agents.show_media("s1", &vec![arg(&shot); 17]).is_err());
+        assert!(agents.show_media("s1", &[]).is_err());
+        assert!(agents.show_media("other", &[arg(&shot)]).is_err());
+        assert!(
+            !agents.chats[0]
+                .log
+                .entries
+                .iter()
+                .any(|e| matches!(e, Entry::Media { .. }))
+        );
+        let said = agents.show_media("s1", &[arg(&shot)]).unwrap();
+        assert!(said.contains("shot.png"), "{said}");
+        // Shown twice in a row: one message, each once.
+        agents.show_media("s1", &[arg(&shot)]).unwrap();
+        let shown: Vec<_> = agents.chats[0]
+            .log
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Media { paths } => Some(paths.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, [vec![shot.clone()]]);
+        let t = agents.remote_transcript("s1").unwrap();
+        let id = super::super::media::phone_id(&shot);
+        assert!(
+            t.iter().any(|e| matches!(
+                &e.body,
+                EntryBody::Agent { markdown, media }
+                    if markdown.is_empty() && media.len() == 1
+                        && media[0].id == id && media[0].name == "shot.png" && !media[0].video
+            )),
+            "{t:?}"
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(agents.remote_thumbnail("s1", id, Box::new(move |p| tx.send(p).unwrap())));
+        let bytes = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap()
+            .expect("a picture");
+        assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 30);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A phone can't have a picture on the Mac sent to it by writing a link
     /// to it in a prompt.
     #[test]
@@ -1516,7 +1611,7 @@ mod tests {
             )
             .unwrap();
         assert!(
-            matches!(&t[k - 1].body, EntryBody::Agent { markdown } if markdown.contains("Fix it")),
+            matches!(&t[k - 1].body, EntryBody::Agent { markdown, .. } if markdown.contains("Fix it")),
             "{:?}",
             t[k - 1]
         );

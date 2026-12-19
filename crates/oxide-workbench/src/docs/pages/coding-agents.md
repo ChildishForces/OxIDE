@@ -124,6 +124,8 @@ Attachments show as chips above your text; click a chip's ✕ to remove it.
 
 Once sent, attachments show above your message: pictures and videos as thumbnails (a video by a frame from it, with a play mark), and the others by name. Click a thumbnail to open it: a picture in OxIDE's image viewer, a video in your system's video player. Sessions you reopen show their pictures the same way, as long as the files are still there.
 
+The agent can show you pictures and videos too, such as a screenshot or screen recording of the app it changed: they show as thumbnails on its side of the chat, where it showed them, and open the same way. It shows them with the IDE's `show_media` tool (below), or by sending a picture in its message. They stay in sight when the turn's work folds into one line.
+
 ## Permission requests
 
 When the agent wants to do something its mode doesn't allow on its own, such as running a command or editing a file, the chat shows a card, "Allow …?", with the agent's options (for example allowing it once, always, or rejecting it). Click one to answer; the chat keeps a line saying what you chose. If you stop the turn, unanswered requests are canceled.
@@ -206,4 +208,5 @@ OxIDE gives agents that support MCP servers its own server, named `oxide`, with 
 - **Code intelligence, running, files, search and git:** problems, builds, symbols, call hierarchy, rename, reformat, run configurations, Terminal commands and more. See [The IDE's MCP server](doc:mcp-server), which also covers giving the same tools to agents running outside OxIDE.
 
 - **Preview tools** drive the [Preview tool window](doc:live-preview): list a file's previews, show one and wait for its build (with the build's errors if it fails), choose the device and light or dark appearance, rebuild it, and say what's showing. You see the preview update as the agent works.
+- **Show pictures and videos:** `show_media` shows you pictures and videos from your computer in the chat (and on your phone), so an agent can show you the result of its work rather than describe it. It only shows them: nothing is sent to the agent. Agents in a session have it; clients of the IDE's MCP server outside OxIDE don't, as they have no chat to show them in.
 - **Documentation tools** let agents running inside OxIDE read this documentation, so you can ask an agent how to do something in OxIDE. See [Ask your agent about OxIDE](doc:agents-and-docs).

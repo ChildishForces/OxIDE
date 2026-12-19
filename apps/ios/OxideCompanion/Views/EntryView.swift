@@ -35,8 +35,10 @@ struct EntryView: View {
         switch entry.body {
         case .user(let text, let media, let files):
             UserMessage(text: text, media: media, files: files, session: session)
-        case .agent(let markdown):
-            MarkdownText(markdown: markdown, arrivals: arrivals?.blocks(entry.id))
+        case .agent(let markdown, let media):
+            AgentMessage(
+                markdown: markdown, media: media, session: session,
+                arrivals: arrivals?.blocks(entry.id))
         case .thought(let text):
             ThoughtLine(text: text)
         case .tool(let title, let tool, let status, let detail):
@@ -96,6 +98,28 @@ struct UserMessage: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
                         .background(Oxide.fillSubtle, in: OxideShape.rect(OxideShape.bubble))
+                }
+            }
+        }
+    }
+}
+
+/// The agent's message: what it showed (D-1797660549) at the left, then its
+/// text as Markdown, plain, as the desktop draws it.
+struct AgentMessage: View {
+    let markdown: String
+    let media: [EntryMedia]
+    let session: SessionRef
+    var arrivals: [[StreamArrival]]? = nil
+
+    var body: some View {
+        if media.isEmpty {
+            MarkdownText(markdown: markdown, arrivals: arrivals)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                MessageMedia(media: media, session: session, alignment: .leading)
+                if !markdown.isEmpty {
+                    MarkdownText(markdown: markdown, arrivals: arrivals)
                 }
             }
         }

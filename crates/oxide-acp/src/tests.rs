@@ -104,6 +104,17 @@ fn decodes_session_updates() {
         u(r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hi"}}"#),
         SessionUpdate::AgentChunk("Hi".into())
     );
+    // The agent's own picture, inline: its bytes too.
+    assert_eq!(
+        u(
+            r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"image",
+            "mimeType":"image/png","data":"iVBORw=="}}"#
+        ),
+        SessionUpdate::AgentImage {
+            mime: "image/png".into(),
+            data: vec![0x89, b'P', b'N', b'G'],
+        }
+    );
     assert_eq!(
         u(
             r#"{"sessionUpdate":"compaction_update","compactionId":"k1","status":"failed",

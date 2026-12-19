@@ -200,6 +200,7 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             id: 2,
             body: EntryBody::Agent {
                 markdown: "**On it**\n".into(),
+                media: Vec::new(),
             },
         },
         Entry {
@@ -913,6 +914,25 @@ fn a_messages_media_is_bounded() {
             .is_err()
     );
     assert!(with(vec![file("a\u{202e}gnp.mov")]).validate().is_err());
+    // An agent's (D-1797660549) alike.
+    let agent = |media| Entry {
+        id: 1,
+        body: EntryBody::Agent {
+            markdown: String::new(),
+            media,
+        },
+    };
+    assert!(
+        agent(vec![file("a.mov"); MAX_MESSAGE_MEDIA])
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        agent(vec![file("a.mov"); MAX_MESSAGE_MEDIA + 1])
+            .validate()
+            .is_err()
+    );
+    assert!(agent(vec![file("a\u{202e}gnp.mov")]).validate().is_err());
     let thumbnail = |n: usize| ToPhone::Thumbnail {
         session: session(),
         media: 1,

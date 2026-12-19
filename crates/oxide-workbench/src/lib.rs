@@ -18577,6 +18577,24 @@ impl Workbench {
                 let s = preview_report(&self.root_dir, status.as_ref());
                 self.answer_tool(&call, text(s, false));
             }
+            // Pictures and videos shown in the calling session's chat
+            // (D-1797660549).
+            agent_tools::SHOW_MEDIA => {
+                let paths: Vec<String> = args["paths"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p.as_str().map(str::to_string))
+                    .collect();
+                let shown = match call.session.as_deref() {
+                    Some(id) => self.agents.show_media(id, &paths),
+                    None => Err("Only an agent in one of OxIDE's chats can show media.".into()),
+                };
+                match shown {
+                    Ok(said) => self.answer_tool(&call, text(said, false)),
+                    Err(why) => fail(self, why),
+                }
+            }
             _ => self.run_ide_tool(tree, call.clone()),
         }
     }

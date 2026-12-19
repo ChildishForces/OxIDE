@@ -356,6 +356,26 @@ pub struct EntryMedia {
     pub video: bool,
 }
 
+impl From<pm::EntryMedia> for EntryMedia {
+    fn from(m: pm::EntryMedia) -> Self {
+        Self {
+            id: m.id,
+            name: m.name,
+            video: m.video,
+        }
+    }
+}
+
+impl From<EntryMedia> for pm::EntryMedia {
+    fn from(m: EntryMedia) -> Self {
+        Self {
+            id: m.id,
+            name: m.name,
+            video: m.video,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum EntryBody {
     User {
@@ -366,6 +386,8 @@ pub enum EntryBody {
     },
     Agent {
         markdown: String,
+        /// Pictures and videos the agent showed (D-1797660549).
+        media: Vec<EntryMedia>,
     },
     Thought {
         text: String,
@@ -545,18 +567,14 @@ impl From<pm::Entry> for Entry {
                 let (text, files) = pm::split_attached(&text);
                 EntryBody::User {
                     text: text.to_string(),
-                    media: media
-                        .into_iter()
-                        .map(|m| EntryMedia {
-                            id: m.id,
-                            name: m.name,
-                            video: m.video,
-                        })
-                        .collect(),
+                    media: media.into_iter().map(EntryMedia::from).collect(),
                     files,
                 }
             }
-            B::Agent { markdown } => EntryBody::Agent { markdown },
+            B::Agent { markdown, media } => EntryBody::Agent {
+                markdown,
+                media: media.into_iter().map(EntryMedia::from).collect(),
+            },
             B::Thought { text } => EntryBody::Thought { text },
             B::Tool {
                 title,
@@ -662,16 +680,12 @@ impl From<Entry> for pm::Entry {
         let body = match e.body {
             EntryBody::User { text, media, files } => B::User {
                 text: pm::with_attached(&text, &files),
-                media: media
-                    .into_iter()
-                    .map(|m| pm::EntryMedia {
-                        id: m.id,
-                        name: m.name,
-                        video: m.video,
-                    })
-                    .collect(),
+                media: media.into_iter().map(pm::EntryMedia::from).collect(),
             },
-            EntryBody::Agent { markdown } => B::Agent { markdown },
+            EntryBody::Agent { markdown, media } => B::Agent {
+                markdown,
+                media: media.into_iter().map(pm::EntryMedia::from).collect(),
+            },
             EntryBody::Thought { text } => B::Thought { text },
             EntryBody::Tool {
                 title,

@@ -413,6 +413,11 @@ pub(crate) const MCP_GROUPS: &[(&str, &str, &[&str])] = &[
         &["docs_search", "docs_read", "docs_list"],
     ),
     (
+        "Showing you pictures",
+        "Pictures and videos shown in the chat, on the agent's side, and on your phone: a screenshot or recording of what an agent changed, say (see [Coding agents](doc:coding-agents)). Only agents in one of OxIDE's chats have it: other clients have no chat to show them in.",
+        &["show_media"],
+    ),
+    (
         "Router mode",
         "With **Router mode: list only the most used tools** on (**Settings ▸ Tools ▸ MCP Server**), clients are offered only the tools agents reach for most, and these two, which find the others and call them. Every tool's description takes room in a client's context; router mode saves it. Tools you've turned off stay out of `find_tools` too.",
         &["find_tools", "call_tool"],

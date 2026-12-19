@@ -382,6 +382,28 @@ impl Attachment {
     }
 }
 
+/// Pictures and videos one `show_media` call shows at most (D-1797660549).
+const MAX_SHOWN: usize = 16;
+
+/// The pictures and videos a call of the IDE's `show_media` tool named
+/// (D-1797660549), relative ones in `home`: none for any other call. Agents
+/// title a tool of an MCP server by its name (`mcp__oxide__show_media`,
+/// `oxide.show_media`), its arguments being what was sent.
+fn shown_media(call: &oxide_acp::ToolCall, home: &Path) -> Vec<PathBuf> {
+    if !call.title.contains(crate::agent_tools::SHOW_MEDIA) {
+        return Vec::new();
+    }
+    let Some(paths) = call.raw_input.as_ref().and_then(|v| v["paths"].as_array()) else {
+        return Vec::new();
+    };
+    paths
+        .iter()
+        .filter_map(|p| p.as_str())
+        .map(|p| home.join(p))
+        .filter(|p| media::kind(p).is_some())
+        .collect()
+}
+
 /// A picture or a video from a message opened (D-1137): a picture the
 /// image viewer reads (or an SVG) in a tab, anything else in the system's
 /// app for it.
@@ -2609,6 +2631,53 @@ impl Agents {
         }
     }
 
+    /// Shows pictures and videos in session `id`'s chat as its agent's
+    /// (D-1797660549): `paths` absolute or in the session's project, each a
+    /// picture or video file. What it said, or why none were shown.
+    pub fn show_media(&mut self, id: &str, paths: &[String]) -> Result<String, String> {
+        let i = self
+            .chats
+            .iter()
+            .position(|c| !c.record.id.is_empty() && c.record.id == id)
+            .ok_or("The session isn't open in OxIDE's chat, so there's nowhere to show it.")?;
+        if paths.is_empty() {
+            return Err("Say which files to show (`paths`).".into());
+        }
+        if paths.len() > MAX_SHOWN {
+            return Err(format!("Show at most {MAX_SHOWN} files at a time."));
+        }
+        let home = self.chats[i]
+            .home
+            .clone()
+            .unwrap_or_else(|| self.root.clone());
+        let mut shown = Vec::with_capacity(paths.len());
+        for p in paths {
+            let path = home.join(p.trim());
+            if !path.is_file() {
+                return Err(format!("{p}: no such file."));
+            }
+            if media::kind(&path).is_none() {
+                return Err(format!(
+                    "{p}: not a picture or video (PNG, JPEG, GIF, WebP, HEIC, TIFF, SVG, MP4, MOV, WebM…)."
+                ));
+            }
+            shown.push(path);
+        }
+        let names: Vec<String> = shown
+            .iter()
+            .map(|p| {
+                p.file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+            })
+            .collect();
+        self.chats[i].log.show_media(shown);
+        self.panel_dirty = true;
+        Ok(format!(
+            "Shown to the user in the chat (and on their phone): {}.",
+            names.join(", ")
+        ))
+    }
+
     /// Which agents are on (`on(id)`, from Settings, D-261).
     /// Whether agents are asked to put decisions to you as questions: for
     /// sessions started from now on (D-322).
@@ -4741,16 +4810,29 @@ impl Agents {
                 }
             }
             SessionUpdate::AgentChunk(t) => c.log.stream(true, &t),
+            // The agent's own picture, inline: kept as a file and shown
+            // (D-1797660549).
+            SessionUpdate::AgentImage { mime, data } => {
+                c.log.show_media(vec![media::keep_inline(&mime, data)]);
+            }
             SessionUpdate::ThoughtChunk(t) => c.log.stream(false, &t),
             SessionUpdate::ToolCall(call) => {
                 note_changes(c, &call);
                 let done =
                     (call.status == "completed" || call.status == "failed").then(log::now_ms);
+                // What a replayed `show_media` showed is shown again (a live
+                // one shows as the IDE runs it).
+                let shown = if c.loading {
+                    shown_media(&call, c.home.as_deref().unwrap_or(&self.root))
+                } else {
+                    Vec::new()
+                };
                 c.log.push(Entry::Tool {
                     call,
                     at: log::now_ms(),
                     done,
                 });
+                c.log.show_media(shown);
             }
             // In the log, or in a subagent's work (an update that didn't
             // say whose it is).
@@ -11202,6 +11284,131 @@ done"#,
                 .any(|e| matches!(e, Effect::Notice(n) if n.contains("isn't there"))),
             "{effects:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the agent shows (D-1797660549), with `show_media` or inline,
+    /// is a message of thumbnails of its own, in sight when its turn's
+    /// work folds, and shown again when the session is replayed.
+    #[test]
+    fn what_the_agent_shows_is_drawn_and_kept() {
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            resolve: None,
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            turn_end: None,
+            tasks: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+            phone_modes: &[],
+            phone_modes_ask_less: &[],
+        };
+        let dir = std::env::temp_dir().join(format!("oxide-agent-media-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = dir.join("after.png");
+        image::RgbaImage::from_pixel(40, 30, image::Rgba([30, 30, 200, 255]))
+            .save(&shot)
+            .unwrap();
+        let mut agents = Agents::new(dir.clone(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        agents.new_session(&mut tree, Some(0));
+        agents.chats[0].record.id = "s1".into();
+        agents.send_now(0, "Show me".into(), Vec::new());
+        // Relative to the project.
+        agents.show_media("s1", &["after.png".into()]).unwrap();
+        // An inline picture after it joins it.
+        agents.update(
+            0,
+            SessionUpdate::AgentImage {
+                mime: "image/png".into(),
+                data: std::fs::read(&shot).unwrap(),
+            },
+        );
+        let media_at = agents.chats[0]
+            .log
+            .entries
+            .iter()
+            .position(|e| matches!(e, Entry::Media { .. }))
+            .expect("shown");
+        let Entry::Media { paths } = &agents.chats[0].log.entries[media_at] else {
+            unreachable!()
+        };
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths[0], shot);
+        assert!(paths[1].starts_with(std::env::temp_dir().join("oxide-agent-images")));
+        agents.poll(&mut tree, None);
+        let mut stack = vec![agents.chats[0].container];
+        let mut strips = Vec::new();
+        while let Some(w) = stack.pop() {
+            if tree.get_mut_quiet::<media::MediaStrip>(w).is_some() {
+                strips.push(w);
+            }
+            stack.extend(tree.children(w).iter().copied());
+        }
+        assert_eq!(strips.len(), 1);
+        // On the agent's side: its rows start at the left.
+        let tiles = tree
+            .get_mut_quiet::<media::MediaStrip>(strips[0])
+            .unwrap()
+            .tiles_for_test(600.0);
+        assert_eq!(tiles[0].x, 0.0);
+        // Its reply comes; the turn ends and folds, the pictures in sight.
+        agents.update(0, SessionUpdate::AgentChunk("Here it is.".into()));
+        agents.chats[0].log.end_turn();
+        let rows = log::rows(&agents.chats[0].log.entries, false);
+        assert!(
+            rows.iter().any(|r| matches!(r, log::Row::Turn(..))),
+            "{rows:?}"
+        );
+        assert!(rows.contains(&log::Row::Entry(media_at)), "{rows:?}");
+        // Replayed: the tool's call shows what it showed again; any other
+        // call, or a live one, doesn't.
+        let call = |id: &str, title: &str| oxide_acp::ToolCall {
+            id: id.into(),
+            title: title.into(),
+            kind: "other".into(),
+            status: "completed".into(),
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: Some(serde_json::json!({ "paths": ["after.png"] })),
+            output: None,
+            exit_code: None,
+        };
+        let shown = |agents: &Agents| {
+            agents.chats[0]
+                .log
+                .entries
+                .iter()
+                .filter(|e| matches!(e, Entry::Media { .. }))
+                .count()
+        };
+        agents.update(
+            0,
+            SessionUpdate::ToolCall(call("t1", "mcp__oxide__show_media")),
+        );
+        assert_eq!(shown(&agents), 1);
+        agents.chats[0].loading = true;
+        agents.update(
+            0,
+            SessionUpdate::ToolCall(call("t2", "mcp__oxide__read_file")),
+        );
+        assert_eq!(shown(&agents), 1);
+        agents.update(
+            0,
+            SessionUpdate::ToolCall(call("t3", "mcp__oxide__show_media")),
+        );
+        assert_eq!(shown(&agents), 2);
+        assert!(matches!(
+            agents.chats[0].log.entries.last(),
+            Some(Entry::Media { paths }) if *paths == [shot.clone()]
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -566,6 +566,7 @@ fn sessions_transcripts_and_their_changes_arrive() {
             id: 2,
             body: pm::EntryBody::Agent {
                 markdown: "**Done.** See [the docs](https://example.com).".into(),
+                media: Vec::new(),
             },
         },
     );
@@ -662,6 +663,7 @@ fn large_messages_arrive_and_the_connection_stays() {
                 id,
                 body: pm::EntryBody::Agent {
                     markdown: text.clone(),
+                    media: Vec::new(),
                 },
             },
         );
@@ -673,7 +675,7 @@ fn large_messages_arrive_and_the_connection_stays() {
             _ => None,
         });
         assert_eq!(e.id, id);
-        assert!(matches!(e.body, EntryBody::Agent { markdown } if markdown == text));
+        assert!(matches!(e.body, EntryBody::Agent { markdown, .. } if markdown == text));
     }
 }
 
@@ -1136,6 +1138,18 @@ fn the_cache_reads_back_what_it_wrote_and_nothing_else() {
                     video: false,
                 }],
                 files: vec!["main.rs".into(), "lib.rs:3-9".into()],
+            },
+        },
+        // What an agent showed (D-1797660549) is kept too.
+        Entry {
+            id: 4,
+            body: EntryBody::Agent {
+                markdown: String::new(),
+                media: vec![EntryMedia {
+                    id: 9,
+                    name: "run.mov".into(),
+                    video: true,
+                }],
             },
         },
     ];
