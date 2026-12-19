@@ -18,6 +18,18 @@ use serde_json::{Value, json};
 pub const SERVER_NAME: &str = "oxide";
 pub const SERVER_ID: &str = "oxide-ide";
 
+/// The tool that shows the user pictures and videos in the chat
+/// (D-1797660549).
+pub const SHOW_MEDIA: &str = "show_media";
+
+/// How to use it: given to agents in a chat (not the network server's
+/// clients, which have no chat to show in).
+const SHOW_MEDIA_INSTRUCTIONS: &str = "`show_media` shows the user pictures and videos \
+(screenshots, screen recordings, rendered images) in the chat, after what you've written so far, \
+and on their phone: use it to show the result of your work when seeing it says more than \
+describing it, such as a screenshot or recording of the app you changed. It takes files on this \
+computer (absolute, or relative to the project); take or save the picture first.";
+
 /// The MCP revision of the binding (MCP-over-ACP serves only this one).
 const PROTOCOL: &str = "2026-07-28";
 
@@ -47,7 +59,10 @@ pub fn discover() -> Value {
     json!({
         "supportedVersions": [PROTOCOL],
         "capabilities": { "tools": {} },
-        "instructions": format!("{} {INSTRUCTIONS} {DOCS_INSTRUCTIONS}", crate::ide_tools::INSTRUCTIONS),
+        "instructions": format!(
+            "{} {INSTRUCTIONS} {DOCS_INSTRUCTIONS} {SHOW_MEDIA_INSTRUCTIONS}",
+            crate::ide_tools::INSTRUCTIONS
+        ),
         "_meta": {
             "io.modelcontextprotocol/serverInfo": {
                 "name": crate::agents::CLIENT.0,
@@ -118,8 +133,29 @@ pub fn list() -> Value {
     if let Some(t) = tools.as_array_mut() {
         t.extend(docs_tools());
         t.extend(crate::ide_tools::tools());
+        t.push(show_media_tool());
     }
     json!({ "tools": tools })
+}
+
+/// `show_media`'s description (D-1797660549).
+fn show_media_tool() -> Value {
+    json!({
+        "name": SHOW_MEDIA,
+        "description": "Show the user pictures or videos (screenshots, screen recordings) in the chat, after your message so far, and on their phone. Answers with what was shown.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "paths": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "The files: absolute, or relative to the project. Pictures (PNG, JPEG, GIF, WebP, HEIC, TIFF, SVG) or videos (MP4, MOV, M4V, WebM); at most 16.",
+                },
+            },
+            "required": ["paths"],
+        },
+        "annotations": { "readOnlyHint": true },
+    })
 }
 
 /// Every tool any client can be offered: a session's, and router mode's
@@ -134,6 +170,10 @@ pub fn every_tool() -> Vec<Value> {
 /// `projectPath` too, saying which open project it's for.
 pub fn remote_list() -> Value {
     let mut v = list();
+    // No chat to show pictures in.
+    if let Some(t) = v["tools"].as_array_mut() {
+        t.retain(|t| t["name"] != SHOW_MEDIA);
+    }
     for t in v["tools"].as_array_mut().into_iter().flatten() {
         if let Some(p) = t["inputSchema"]["properties"].as_object_mut() {
             p.insert(
@@ -309,6 +349,17 @@ mod tests {
         for t in tools["tools"].as_array().unwrap() {
             assert_eq!(t["inputSchema"]["type"], "object");
         }
+        // Showing pictures (D-1797660549): in a session, with how to use
+        // it; not to the network server's clients.
+        assert!(names.contains(&SHOW_MEDIA));
+        assert!(d["instructions"].as_str().unwrap().contains("`show_media`"));
+        assert!(
+            !remote_list()["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == SHOW_MEDIA)
+        );
         let (name, args) =
             call_of(&json!({ "name": "preview_show", "arguments": { "file": "a" } }));
         assert_eq!(

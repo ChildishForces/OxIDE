@@ -134,8 +134,8 @@ pub enum ToMac {
     GetFile {
         file: u64,
     },
-    /// What to show of a picture or video in an open session's message
-    /// ([`EntryMedia::id`]), answered with [`ToPhone::Thumbnail`].
+    /// What to show of a picture or video in an open session's message, or
+    /// one its agent showed ([`EntryMedia::id`]), answered with [`ToPhone::Thumbnail`].
     GetThumbnail {
         session: SessionRef,
         media: u64,
@@ -516,6 +516,10 @@ pub enum EntryBody {
     },
     Agent {
         markdown: String,
+        /// Pictures and videos the agent showed (D-1797660549), files on
+        /// the Mac as a message's are.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<EntryMedia>,
     },
     Thought {
         text: String,
@@ -924,7 +928,11 @@ impl Validate for SessionSummary {
 impl Validate for Entry {
     fn validate(&self) -> Result<(), Error> {
         match &self.body {
-            EntryBody::User { text, media } => {
+            EntryBody::User { text, media }
+            | EntryBody::Agent {
+                markdown: text,
+                media,
+            } => {
                 check_text(text, MAX_TEXT, "text")?;
                 if media.len() > MAX_MESSAGE_MEDIA {
                     return invalid("message's media");
@@ -936,7 +944,6 @@ impl Validate for Entry {
             EntryBody::Thought { text } | EntryBody::Notice { text } => {
                 check_text(text, MAX_TEXT, "text")
             }
-            EntryBody::Agent { markdown } => check_text(markdown, MAX_TEXT, "text"),
             EntryBody::Tool { title, detail, .. } => {
                 check_text(title, MAX_TITLE, "tool title")?;
                 if let Some(d) = detail {

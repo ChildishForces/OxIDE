@@ -269,6 +269,7 @@ fn a_transcript_let_go_and_opened_again_is_asked_for_whole() {
         id,
         body: EntryBody::Agent {
             markdown: text.into(),
+            media: Vec::new(),
         },
     };
     mac.c.put_entry(s.clone(), entry(2, "Look"));
@@ -436,6 +437,7 @@ fn the_sessions_and_an_open_transcript_stay_current() {
         id: 2,
         body: EntryBody::Agent {
             markdown: "Done.".into(),
+            media: Vec::new(),
         },
     };
     mac.c.put_entry(s.clone(), e.clone());
@@ -469,6 +471,7 @@ fn a_large_transcript_arrives_in_pages() {
             id: i,
             body: EntryBody::Agent {
                 markdown: "y".repeat(200 * 1024),
+                media: Vec::new(),
             },
         })
         .collect();
@@ -1075,6 +1078,21 @@ fn a_messages_pictures_are_sent_to_the_phones_that_ask() {
     mac.c
         .set_thumbnail(s.clone(), 8, vec![1; MAX_THUMBNAIL + 1]);
     assert_eq!(thumbnail(&mut p), (8, 0));
+    // What the agent showed (D-1797660549) is asked for alike.
+    mac.c.put_entry(
+        s.clone(),
+        Entry {
+            id: 3,
+            body: EntryBody::Agent {
+                markdown: String::new(),
+                media: vec![file(9)],
+            },
+        },
+    );
+    p.send(&ask(9)).unwrap();
+    wanted(9);
+    mac.c.set_thumbnail(s.clone(), 9, vec![1; 10]);
+    assert_eq!(thumbnail(&mut p), (9, 10));
     // Closed: not its to ask for any more.
     p.send(&ToMac::Close { session: s }).unwrap();
     p.send(&ask(7)).unwrap();

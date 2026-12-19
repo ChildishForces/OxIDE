@@ -201,11 +201,17 @@ enum DebugLaunch {
 
     private static var mediaOpened = false
 
-    /// `-openMedia YES`: taps the first picture in the transcript.
+    /// `-openMedia YES`: taps the first picture in the transcript, yours or
+    /// one the agent showed.
     static func openMediaIfAsked(_ app: AppModel, ref: SessionRef) {
         guard UserDefaults.standard.bool(forKey: "openMedia"), !mediaOpened else { return }
         for entry in app.transcripts[ref] ?? [] {
-            guard case .user(_, let media, _) = entry.body,
+            let media: [EntryMedia]
+            switch entry.body {
+            case .user(_, let m, _), .agent(_, let m): media = m
+            default: continue
+            }
+            guard
                 let first = media.first(where: {
                     if case .image = app.thumbnails[$0.id] { return !$0.video }
                     return false

@@ -205,6 +205,12 @@ pub enum SessionUpdate {
         data: Vec<u8>,
     },
     AgentChunk(String),
+    /// A picture in the agent's message, sent inline (base64, decoded
+    /// here): shown as the agent's own pictures are (D-1797660549).
+    AgentImage {
+        mime: String,
+        data: Vec<u8>,
+    },
     ThoughtChunk(String),
     ToolCall(ToolCall),
     ToolCallUpdate(ToolCallPatch),
@@ -492,7 +498,10 @@ pub fn session_update(u: &Value) -> SessionUpdate {
             status: u["status"].as_str().unwrap_or("in_progress").to_string(),
             error: opt_str(&u["error"]),
         },
-        "agent_message_chunk" => SessionUpdate::AgentChunk(content_text(&u["content"])),
+        "agent_message_chunk" => match inline_image(&u["content"]) {
+            Some((mime, data)) => SessionUpdate::AgentImage { mime, data },
+            None => SessionUpdate::AgentChunk(content_text(&u["content"])),
+        },
         "agent_thought_chunk" => SessionUpdate::ThoughtChunk(content_text(&u["content"])),
         "tool_call" => {
             let p = patch(u);

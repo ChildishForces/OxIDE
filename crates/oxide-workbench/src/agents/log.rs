@@ -100,6 +100,12 @@ pub(super) enum Entry {
     Summary {
         text: String,
     },
+    /// Pictures and videos the agent showed you (D-1797660549): with the
+    /// IDE's `show_media` tool, or inline in its message. Thumbnails on
+    /// its side of the log, opened as your message's are.
+    Media {
+        paths: Vec<PathBuf>,
+    },
 }
 
 impl Entry {
@@ -341,10 +347,13 @@ pub(super) fn rows(entries: &[Entry], busy: bool) -> Vec<Row> {
         match (!running).then(|| folds(entries, u, end)).flatten() {
             Some(reply) => {
                 out.push(Row::Turn(u, u + 1, reply - 1));
-                // A compaction stays in sight when the turn's work folds.
+                // A compaction, and what the agent showed you, stay in
+                // sight when the turn's work folds.
                 out.extend(
                     (u + 1..reply)
-                        .filter(|&i| matches!(entries[i], Entry::Compaction { .. }))
+                        .filter(|&i| {
+                            matches!(entries[i], Entry::Compaction { .. } | Entry::Media { .. })
+                        })
                         .map(Row::Entry),
                 );
                 out.extend(group(entries, reply..end));
@@ -1408,6 +1417,7 @@ fn entry_sig(e: &Entry, h: &mut std::collections::hash_map::DefaultHasher) {
         } => (8, title, answered).hash(h),
         Entry::Compaction { status, error, .. } => (7, status, error).hash(h),
         Entry::Summary { text } => (9, text).hash(h),
+        Entry::Media { paths } => (10, paths).hash(h),
     }
 }
 
@@ -1824,6 +1834,21 @@ impl Log {
                 .find(|e| matches!(e, Entry::User { .. } | Entry::Compaction { .. })),
             Some(Entry::Compaction { .. })
         )
+    }
+
+    /// Pictures and videos the agent showed (D-1797660549): added to what
+    /// it showed last if nothing came between, else shown on their own.
+    pub fn show_media(&mut self, paths: Vec<PathBuf>) {
+        if let Some(Entry::Media { paths: shown }) = self.entries.last_mut() {
+            for p in paths {
+                if !shown.contains(&p) {
+                    shown.push(p);
+                }
+            }
+            self.dirty = true;
+        } else if !paths.is_empty() {
+            self.push(Entry::Media { paths });
+        }
     }
 
     /// A reply's or thought's text streamed on: added to the last one if
@@ -2394,6 +2419,7 @@ impl Log {
                 compaction_line(tree, parent, status, error.as_deref())
             }
             Entry::Summary { text } => summary_card(tree, parent, text, i, clicks),
+            Entry::Media { paths } => agent_media(tree, parent, paths, clicks),
         }
     }
 
@@ -3217,6 +3243,34 @@ fn actor_label(tree: &mut WidgetTree, parent: WidgetId, name: &str, right: bool)
     );
     tree.add_child(row, Label::new(name.to_string()).color(FG).bold());
     row
+}
+
+/// What the agent showed you (D-1797660549): its pictures and videos as
+/// thumbnails at the left, as wide as they are up to 80 % of the log's.
+fn agent_media(
+    tree: &mut WidgetTree,
+    parent: WidgetId,
+    paths: &[PathBuf],
+    clicks: &Rc<RefCell<Vec<ChatClick>>>,
+) -> WidgetId {
+    let holder = tree.add_child(
+        parent,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 0.0,
+            max_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::percent(0.8),
+                height: LengthPercentageAuto::auto(),
+            },
+            ..Default::default()
+        }),
+    );
+    let c = clicks.clone();
+    let strip = super::media::MediaStrip::add(tree, holder, paths.to_vec(), move |path| {
+        c.borrow_mut().push(ChatClick::OpenMedia(path))
+    });
+    super::media::MediaStrip::at_left(tree, strip);
+    holder
 }
 
 /// Your message: "You" (or who it's `from`), what's attached to it, then a

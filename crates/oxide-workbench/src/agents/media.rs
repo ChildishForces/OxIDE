@@ -511,9 +511,19 @@ pub(super) struct MediaStrip {
     /// Each tile's rect at the last layout, from the strip's origin.
     tiles: Vec<Rect>,
     names: Vec<Option<oxide_render::ShapedLine>>,
+    /// Rows against the left edge (what the agent showed, D-1797660549),
+    /// not the right (your message's).
+    left: bool,
 }
 
 impl MediaStrip {
+    /// Its rows against the left edge, as the agent's side of the log is.
+    pub(super) fn at_left(tree: &mut WidgetTree, strip: WidgetId) {
+        if let Some(s) = tree.get_mut::<Self>(strip) {
+            s.left = true;
+        }
+    }
+
     /// Added to `parent`, its thumbnails asked for.
     pub(super) fn add(
         tree: &mut WidgetTree,
@@ -529,6 +539,7 @@ impl MediaStrip {
             hovered: None,
             tiles: Vec::new(),
             names,
+            left: false,
         };
         let loading = strip.loading();
         let id = tree.add_child(parent, strip);
@@ -567,7 +578,8 @@ impl MediaStrip {
     }
 
     /// Tiles in rows of at most `width` (one row with none), each row
-    /// against the right edge, as your messages are.
+    /// against the right edge, as your messages are (the left for what the
+    /// agent showed).
     fn lay_out(&self, width: Option<f32>) -> (Vec<Rect>, (f32, f32)) {
         let sizes = self.sizes();
         let mut rects = Vec::with_capacity(sizes.len());
@@ -595,7 +607,7 @@ impl MediaStrip {
         // The strip may be wider than its widest row: it's first measured
         // with everything in one.
         let edge = width.map_or(max_w, |m| m.max(max_w));
-        for (k, &(start, w)) in rows.iter().enumerate() {
+        for (k, &(start, w)) in rows.iter().enumerate().filter(|_| !self.left) {
             let end = rows.get(k + 1).map_or(rects.len(), |r| r.0);
             rects[start..end]
                 .iter_mut()

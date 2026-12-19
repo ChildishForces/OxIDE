@@ -1402,6 +1402,7 @@ impl Hub {
                     && st.transcripts.get(&session).is_some_and(|t| {
                         t.iter().any(|e| {
                             matches!(&e.body, EntryBody::User { media: m, .. }
+                                | EntryBody::Agent { media: m, .. }
                                 if m.iter().any(|m| m.id == media))
                         })
                     });

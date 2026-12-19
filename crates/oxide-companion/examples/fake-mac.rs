@@ -25,7 +25,9 @@
 //! it, `s` streams a
 //! reply into it a word at a time (as an agent's text arrives; `s 3` into
 //! the third session, `s 3 long` a reply of several paragraphs, taller than
-//! the phone's screen), `r` revokes
+//! the phone's screen), `m` has the agent show the first of `--pictures`
+//! and a video in it, then say so (as `show_media` does; `m 2` in the
+//! second), `r` revokes
 //! every device, `f` forgets them, `l` lists them, `q` quits.
 //!
 //! Its first project shows a preview, whose pictures are the two PNGs given
@@ -240,6 +242,7 @@ fn tool(title: &str, tool: ToolKind, status: ToolStatus, detail: &str) -> EntryB
 fn sessions() -> Vec<Session> {
     let agent = |markdown: &str| EntryBody::Agent {
         markdown: markdown.into(),
+        media: Vec::new(),
     };
     vec![
         Session {
@@ -752,7 +755,7 @@ fn main() {
         o.data.display()
     );
     println!(
-        "Commands: p pair, o open a file, e add a message, s [N] [long] stream a reply, b add 30 long rows, d add a long command, g [N] add tables, w [N] toggle working, i [N] end a turn, x close or open the windows, r revoke all, f forget all, l list, q quit"
+        "Commands: p pair, o open a file, e add a message, s [N] [long] stream a reply, b add 30 long rows, d add a long command, g [N] add tables, m [N] show a picture, w [N] toggle working, i [N] end a turn, x close or open the windows, r revoke all, f forget all, l list, q quit"
     );
     let stdin_tx = tx.clone();
     std::thread::spawn(move || {
@@ -833,6 +836,7 @@ fn main() {
                         next_id,
                         EntryBody::Agent {
                             markdown: format!("A new message, number {next_id}."),
+                            media: Vec::new(),
                         },
                     );
                     s.entries.push(e.clone());
@@ -849,6 +853,7 @@ fn main() {
                                 markdown: format!(
                                     "Row {next_id}: a longer reply, with **bold** text and a block of code.\n\n```rust\nfn main() {{\n    let n = {k};\n    println!(\"{{n}}\");\n}}\n```\n\nAnd a paragraph after it that wraps over a few lines on a phone's screen."
                                 ),
+                                media: Vec::new(),
                             }
                         } else {
                             EntryBody::User {
@@ -877,6 +882,7 @@ fn main() {
                         ),
                         EntryBody::Agent {
                             markdown: "That's every file in the example.".into(),
+                            media: Vec::new(),
                         },
                     ] {
                         next_id += 1;
@@ -899,12 +905,58 @@ fn main() {
                             next_id,
                             EntryBody::Agent {
                                 markdown: markdown.into(),
+                                media: Vec::new(),
                             },
                         );
                         s.entries.push(e.clone());
                         c.put_entry(s.summary.id.clone(), e);
                     }
                     println!("added tables, to {next_id}");
+                }
+                // The agent shows a picture and a video (a frame of it: the
+                // picture again), then says so.
+                cmd if cmd.split(' ').next() == Some("m") => {
+                    let n = cmd.split(' ').nth(1).and_then(|n| n.parse().ok());
+                    let n: usize = n.unwrap_or(1);
+                    let Some(s) = n.checked_sub(1).and_then(|i| sessions.get_mut(i)) else {
+                        println!("no session {n}");
+                        continue;
+                    };
+                    let Some(picture) = o.pictures.first() else {
+                        println!("no picture: start with --pictures");
+                        continue;
+                    };
+                    sent.push(picture.clone());
+                    let shot = sent.len() as u64;
+                    sent.push(picture.with_extension("mov"));
+                    let clip = sent.len() as u64;
+                    for body in [
+                        EntryBody::Agent {
+                            markdown: String::new(),
+                            media: vec![
+                                EntryMedia {
+                                    id: shot,
+                                    name: "after.png".into(),
+                                    video: false,
+                                },
+                                EntryMedia {
+                                    id: clip,
+                                    name: "streaming.mov".into(),
+                                    video: true,
+                                },
+                            ],
+                        },
+                        EntryBody::Agent {
+                            markdown: "Here's the screen after the change, and a recording of a reply streaming in.".into(),
+                            media: Vec::new(),
+                        },
+                    ] {
+                        next_id += 1;
+                        let e = entry(next_id, body);
+                        s.entries.push(e.clone());
+                        c.put_entry(s.summary.id.clone(), e);
+                    }
+                    println!("showed a picture, to {next_id}");
                 }
                 cmd if cmd.split(' ').next() == Some("s") => {
                     let mut args = cmd.split(' ').skip(1);
@@ -1007,6 +1059,7 @@ fn main() {
                     stream_id,
                     EntryBody::Agent {
                         markdown: stream_words[..=k].join(" "),
+                        media: Vec::new(),
                     },
                 );
                 match s.entries.iter_mut().find(|x| x.id == stream_id) {
@@ -1305,6 +1358,7 @@ fn apply(
                             "(A canned reply to a prompt of {} characters.)",
                             text.chars().count()
                         ),
+                        media: Vec::new(),
                     },
                 ),
             );

@@ -1,8 +1,9 @@
 // The pictures and videos in a message (the desktop's `MediaStrip`): files on
 // the Mac, which sends a picture of each, shrunk, when a message with it is
-// shown. Alone, one keeps its shape; several are square tiles, three to a
-// row, against the right edge as your messages are. Their heights are known before the pictures come, so the transcript
-// doesn't move as they do. A tap shows a picture over the whole screen; of a
+// shown. Your messages' and those the agent showed (D-1797660549) alike.
+// Alone, one keeps its shape; several are square tiles, three to a row,
+// against the edge of the side they're on. Their heights are known before
+// the pictures come, so the transcript doesn't move as they do. A tap shows a picture over the whole screen; of a
 // video there's only a frame.
 
 import SwiftUI
@@ -12,13 +13,15 @@ extension EntryMedia: Identifiable {}
 struct MessageMedia: View {
     let media: [EntryMedia]
     let session: SessionRef
+    /// Your messages' at the right, the agent's at the left.
+    var alignment: HorizontalAlignment = .trailing
     private static let perRow = 3
 
     var body: some View {
         if media.count == 1 {
             MediaTile(media: media[0], session: session, alone: true)
         } else {
-            VStack(alignment: .trailing, spacing: 6) {
+            VStack(alignment: alignment, spacing: 6) {
                 ForEach(Array(stride(from: 0, to: media.count, by: Self.perRow)), id: \.self) { row in
                     HStack(spacing: 6) {
                         ForEach(media[row..<min(row + Self.perRow, media.count)]) {

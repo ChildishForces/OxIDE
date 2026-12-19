@@ -536,6 +536,7 @@ mod tests {
             id,
             body: EntryBody::Agent {
                 markdown: "x".repeat(n),
+                media: Vec::new(),
             },
         }
     }
@@ -573,6 +574,7 @@ mod tests {
             id: 7,
             body: EntryBody::Agent {
                 markdown: "\u{1}".repeat(200 * 1024),
+                media: Vec::new(),
             },
         };
         let p = pages(&session(), &[text(1, 10), big]);

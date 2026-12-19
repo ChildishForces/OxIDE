@@ -294,7 +294,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         // it streams in; a transcript that loads appears as it is.
         let live = shown && moved <= 2 && view.window != nil && transitionCoordinator == nil
         for entry in all {
-            guard case .agent(let markdown) = entry.body else { continue }
+            guard case .agent(let markdown, _) = entry.body else { continue }
             if previous[entry.id] == nil, live {
                 arrivals.arrived(entry.id, markdown: markdown)
             } else {
