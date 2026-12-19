@@ -1,6 +1,6 @@
 // DEBUG SIMULATOR BUILDS ONLY: launch arguments that drive the app the way
 // a tap would, for screenshots and checks from the command line
-// (`xcrun simctl launch booted com.childishforces.oxide.dev -pairInvite "oxide-companion:pair?…"`).
+// (`xcrun simctl launch booted com.childishforces.oxide-companion -pairInvite "oxide-companion:pair?…"`).
 // Neither a release build nor any device build contains this.
 //
 // - `-pairInvite TEXT`: pairs with the invite TEXT, as if the camera had

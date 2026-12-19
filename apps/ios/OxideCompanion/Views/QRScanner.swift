@@ -22,7 +22,7 @@ struct QRScanner: UIViewControllerRepresentable {
 final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     private let found: @MainActor (String) -> Void
     private let session = AVCaptureSession()
-    private let queue = DispatchQueue(label: "com.childishforces.oxide.dev.camera")
+    private let queue = DispatchQueue(label: "com.childishforces.oxide-companion.camera")
     private var preview: AVCaptureVideoPreviewLayer?
     private var done = false
 
