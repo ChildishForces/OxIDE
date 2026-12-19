@@ -10,8 +10,8 @@
 // `cargo xtask ios-app` (the iOS workflows), from the profile it's given.
 
 PRODUCT_NAME = OxideCompanion
-// The maintainer's choice (D-1797266561).
-PRODUCT_BUNDLE_IDENTIFIER = com.childishforces.oxide.dev
+// The maintainer's choice (D-1797664827).
+PRODUCT_BUNDLE_IDENTIFIER = com.childishforces.oxide-companion
 // A development build's; the App Store's builds get the release's
 // version and a build number of their own (`cargo xtask ios-app`).
 MARKETING_VERSION = 0.1.0

@@ -38,7 +38,7 @@ struct StoredScopes: Codable, Equatable, Sendable {
 }
 
 enum MacStore {
-    private static let service = "com.childishforces.oxide.dev.macs"
+    private static let service = "com.childishforces.oxide-companion.macs"
 
     static func all() -> [StoredMac] {
         let query: [String: Any] = [
