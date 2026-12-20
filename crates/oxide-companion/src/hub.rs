@@ -50,6 +50,27 @@ pub(crate) enum Out {
     Msg(ToPhone),
     /// A transcript to send in pages (paged on the connection's thread).
     Pages(SessionRef, Arc<Vec<Entry>>),
+    /// A video's bytes to read and send (on the connection's thread).
+    Range(MediaRange),
+}
+
+/// A range of a video a phone asked for ([`ToMac::GetMedia`]), and the
+/// file it's read from.
+#[derive(Clone, Debug)]
+pub(crate) struct MediaRange {
+    pub session: SessionRef,
+    pub media: u64,
+    pub offset: u64,
+    pub len: u32,
+    pub file: Arc<PathBuf>,
+}
+
+/// A video's file, as the workbench named it ([`Event::MediaWanted`]).
+enum MediaFile {
+    /// Asked for: the connections waiting, with the ranges they want.
+    Asked(Vec<(u64, u64, u32)>),
+    /// `None`: there's none to give.
+    Known(Option<Arc<PathBuf>>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +169,8 @@ pub(crate) struct State {
     /// Messages' pictures asked of the workbench, and the connections
     /// waiting for each.
     thumbnails: HashMap<(SessionRef, u64), Vec<u64>>,
+    /// Messages' videos' files, while their session is open on a phone.
+    media: HashMap<(SessionRef, u64), MediaFile>,
     tickets: HashMap<u64, Ticket>,
     throttle: Throttle,
     acts: HashMap<DeviceId, Bucket>,
@@ -425,6 +448,7 @@ impl Hub {
                 interest: Vec::new(),
                 wanted: HashSet::new(),
                 thumbnails: HashMap::new(),
+                media: HashMap::new(),
                 tickets: HashMap::new(),
                 throttle: Throttle::default(),
                 acts: HashMap::new(),
@@ -1058,6 +1082,7 @@ impl Hub {
         if list != st.interest {
             st.transcripts.retain(|s, _| list.contains(s));
             st.wanted.retain(|s| list.contains(s));
+            st.media.retain(|(s, _), _| list.contains(s));
             st.interest = list.clone();
             self.emit(Event::Interest { sessions: list });
         }
@@ -1215,6 +1240,37 @@ impl Hub {
                     data: data.clone(),
                 }));
             }
+        }
+    }
+
+    /// The file of a video in a session's message ([`Event::MediaWanted`]),
+    /// or `None`: the waiting ranges are read and sent, and later ones
+    /// read from it while the session stays open on a phone.
+    pub(crate) fn set_media_file(&self, session: SessionRef, media: u64, file: Option<PathBuf>) {
+        let file = file.map(Arc::new);
+        let mut st = lock(&self.state);
+        if !st.interest.contains(&session) {
+            return;
+        }
+        let key = (session.clone(), media);
+        let waiting = match st.media.insert(key, MediaFile::Known(file.clone())) {
+            Some(MediaFile::Asked(waiting)) => waiting,
+            _ => Vec::new(),
+        };
+        for (id, offset, len) in waiting {
+            let Some(c) = st.conns.get(&id).filter(|c| c.open.contains_key(&session)) else {
+                continue;
+            };
+            c.push(match &file {
+                Some(file) => Input::Range(MediaRange {
+                    session: session.clone(),
+                    media,
+                    offset,
+                    len,
+                    file: file.clone(),
+                }),
+                None => Input::Send(no_media(session.clone(), media, offset)),
+            });
         }
     }
 
@@ -1422,6 +1478,49 @@ impl Hub {
                     self.emit(Event::ThumbnailWanted { session, media });
                 }
                 Ok(Vec::new())
+            }
+            ToMac::GetMedia {
+                session,
+                media,
+                offset,
+                len,
+            } => {
+                // Only a video a transcript it was given lists.
+                let c = st.conns.get(&conn).expect("found above");
+                let listed = c.open.get(&session) == Some(&true)
+                    && st.transcripts.get(&session).is_some_and(|t| {
+                        t.iter().any(|e| {
+                            matches!(&e.body, EntryBody::User { media: m, .. }
+                                | EntryBody::Agent { media: m, .. }
+                                if m.iter().any(|m| m.id == media && m.video))
+                        })
+                    });
+                if !listed {
+                    return Ok(vec![Out::Msg(no_media(session, media, offset))]);
+                }
+                let key = (session.clone(), media);
+                match st.media.get_mut(&key) {
+                    Some(MediaFile::Known(Some(file))) => Ok(vec![Out::Range(MediaRange {
+                        session,
+                        media,
+                        offset,
+                        len,
+                        file: file.clone(),
+                    })]),
+                    Some(MediaFile::Known(None)) => {
+                        Ok(vec![Out::Msg(no_media(session, media, offset))])
+                    }
+                    Some(MediaFile::Asked(waiting)) => {
+                        waiting.push((conn, offset, len));
+                        Ok(Vec::new())
+                    }
+                    None => {
+                        st.media
+                            .insert(key, MediaFile::Asked(vec![(conn, offset, len)]));
+                        self.emit(Event::MediaWanted { session, media });
+                        Ok(Vec::new())
+                    }
+                }
             }
             ToMac::Open { session } => {
                 if !dev.scopes.watch || !st.sees(&dev, &session) {
@@ -1635,6 +1734,17 @@ impl Hub {
 
 /// Whether the transcript shows `option` of `request` as an Allow Always.
 /// A request the companion hasn't seen is left to the workbench.
+/// The answer to a range of a video that can't be had.
+pub(crate) fn no_media(session: SessionRef, media: u64, offset: u64) -> ToPhone {
+    ToPhone::MediaRange {
+        session,
+        media,
+        offset,
+        size: 0,
+        data: Vec::new(),
+    }
+}
+
 fn always_option(transcript: Option<&Arc<Vec<Entry>>>, request: &str, option: &str) -> bool {
     transcript.is_some_and(|t| {
         t.iter().any(|e| match &e.body {

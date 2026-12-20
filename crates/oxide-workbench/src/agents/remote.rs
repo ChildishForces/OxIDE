@@ -821,10 +821,25 @@ impl Agents {
         media: u64,
         reply: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
     ) -> bool {
-        let Some(i) = self.remote_chat(id) else {
+        let Some(file) = self.remote_media(id, media) else {
             return false;
         };
-        let file = self.chats[i].log.entries.iter().rev().find_map(|e| {
+        super::media::for_phone(file, reply);
+        true
+    }
+
+    /// The file of `media`, a video in one of session `id`'s messages, for
+    /// a phone to play: `None` when no message has it, or it isn't a
+    /// video (only those are played; a picture's thumbnail is enough).
+    pub fn remote_video(&self, id: &str, media: u64) -> Option<PathBuf> {
+        self.remote_media(id, media)
+            .filter(|p| super::media::kind(p) == Some(super::media::Kind::Video))
+    }
+
+    /// The file of `media` in one of session `id`'s messages.
+    fn remote_media(&self, id: &str, media: u64) -> Option<PathBuf> {
+        let i = self.remote_chat(id)?;
+        self.chats[i].log.entries.iter().rev().find_map(|e| {
             let files = match e {
                 Entry::User { text, .. } => super::media::split(text).1,
                 Entry::Media { paths } => paths.clone(),
@@ -833,12 +848,7 @@ impl Agents {
             files
                 .into_iter()
                 .find(|p| super::media::phone_id(p) == media)
-        });
-        let Some(file) = file else {
-            return false;
-        };
-        super::media::for_phone(file, reply);
-        true
+        })
     }
 
     /// Whether a phone with `scopes` may drive chat `i`: its session is
@@ -1409,6 +1419,42 @@ mod tests {
         assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 30);
         assert!(!agents.remote_thumbnail("s1", id + 1, Box::new(|_| ())));
         assert!(!agents.remote_thumbnail("gone", id, Box::new(|_| ())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A phone plays a video of a message's from its file, found by its
+    /// id; never a picture's file, nor a file no message has.
+    #[test]
+    fn a_messages_video_is_found_by_its_id() {
+        let (_t, mut agents) = agents_with_chat(&["default"]);
+        let dir = std::env::temp_dir().join(format!("oxide-phone-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip.mov");
+        let shot = dir.join("shot.png");
+        std::fs::write(&clip, "not really a video").unwrap();
+        std::fs::write(&shot, "nor a picture").unwrap();
+        agents.chats[0].log.push(Entry::User {
+            text: format!(
+                "Look\n\n{} {}",
+                super::super::media::link(&clip),
+                super::super::media::link(&shot)
+            ),
+            at: 0,
+            done: None,
+            resumed: false,
+        });
+        let id = |p: &Path| super::super::media::phone_id(p);
+        assert_eq!(agents.remote_video("s1", id(&clip)), Some(clip.clone()));
+        assert_eq!(agents.remote_video("s1", id(&shot)), None);
+        assert_eq!(agents.remote_video("s1", id(&clip) + 1), None);
+        assert_eq!(agents.remote_video("gone", id(&clip)), None);
+        // What the agent showed, alike.
+        let shown = dir.join("after.mp4");
+        std::fs::write(&shown, "x").unwrap();
+        agents.chats[0].log.push(Entry::Media {
+            paths: vec![shown.clone()],
+        });
+        assert_eq!(agents.remote_video("s1", id(&shown)), Some(shown));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

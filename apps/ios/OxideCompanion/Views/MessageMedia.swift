@@ -4,8 +4,7 @@
 // Alone, one keeps its shape; several are square tiles, three to a row,
 // against the edge of the side they're on. Their heights are known before
 // the pictures come, so the transcript doesn't move as they do. A tap opens
-// a picture in the session's gallery (`MediaGallery.swift`); of a video
-// there's only a frame.
+// it in the session's gallery (`MediaGallery.swift`), where a video plays.
 
 import SwiftUI
 
@@ -46,17 +45,10 @@ private struct MediaTile: View {
     var body: some View {
         Group {
             if case .image(let image) = app.thumbnails[media.id] {
-                if media.video {
-                    picture(image)
-                        .accessibilityElement()
-                        .accessibilityLabel("Video \(media.name)")
-                        .accessibilityAddTraits(.isImage)
-                } else {
-                    Button { app.viewedMedia = media } label: { picture(image) }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Picture \(media.name)")
-                        .accessibilityHint("Shows it larger")
-                }
+                Button { app.viewedMedia = media } label: { picture(image) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(media.video ? "Video" : "Picture") \(media.name)")
+                    .accessibilityHint(media.video ? "Plays it" : "Shows it larger")
             } else {
                 named
             }

@@ -5,7 +5,7 @@
 //!
 //! ```sh
 //! cargo run -p oxide-companion --example fake-mac -- [--listen ADDR]... [--auto-approve] [--data DIR]
-//!     [--pictures DARK.png,LIGHT.png] [--all] [--closed N]
+//!     [--pictures DARK.png,LIGHT.png] [--video CLIP.mov] [--all] [--closed N]
 //! ```
 //!
 //! It prints the pairing invite (text and a QR code) and, when a phone
@@ -27,7 +27,7 @@
 //! the third session, `s 3 long` a reply of several paragraphs, taller than
 //! the phone's screen), `m` has the agent show the first of `--pictures`
 //! and a video in it, then say so (as `show_media` does; `m 2` in the
-//! second), `r` revokes
+//! second; the video plays on the phone from `--video`'s file), `r` revokes
 //! every device, `f` forgets them, `l` lists them, `q` quits.
 //!
 //! Its first project shows a preview, whose pictures are the two PNGs given
@@ -658,6 +658,8 @@ struct Opts {
     data: PathBuf,
     /// The preview's pictures: dark, light.
     pictures: Vec<PathBuf>,
+    /// The video `m` shows, played from this file.
+    video: Option<PathBuf>,
     closed: u64,
 }
 
@@ -668,6 +670,7 @@ fn opts() -> Result<Opts, String> {
         scopes: Scopes::DEFAULT,
         data: std::env::temp_dir().join("oxide-fake-mac"),
         pictures: Vec::new(),
+        video: None,
         closed: 0,
     };
     let mut args = std::env::args().skip(1);
@@ -692,6 +695,7 @@ fn opts() -> Result<Opts, String> {
                 let v = args.next().ok_or("--pictures needs two PNGs")?;
                 o.pictures = v.split(',').map(Into::into).collect();
             }
+            "--video" => o.video = Some(args.next().ok_or("--video needs a file")?.into()),
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -928,7 +932,11 @@ fn main() {
                     };
                     sent.push(picture.clone());
                     let shot = sent.len() as u64;
-                    sent.push(picture.with_extension("mov"));
+                    sent.push(
+                        o.video
+                            .clone()
+                            .unwrap_or_else(|| picture.with_extension("mov")),
+                    );
                     let clip = sent.len() as u64;
                     for body in [
                         EntryBody::Agent {
@@ -1118,6 +1126,15 @@ fn main() {
                                 })
                                 .and_then(|f| std::fs::read(f).ok());
                             c.set_thumbnail(session, media, data.unwrap_or_default());
+                        }
+                        // A video's file, which the phone plays.
+                        Event::MediaWanted { session, media } => {
+                            let file = sent.get(media as usize - 1).filter(|f| {
+                                f.extension().is_some_and(|e| {
+                                    ["mov", "mp4"].iter().any(|v| e.eq_ignore_ascii_case(v))
+                                })
+                            });
+                            c.set_media_file(session, media, file.cloned());
                         }
                         Event::TranscriptWanted { session } => {
                             if let Some(s) = sessions.iter().find(|s| s.summary.id == session) {
