@@ -40,7 +40,7 @@
 //   from the library would.
 // - `-composerSend YES`: taps Send 4 s after the composer appears.
 // - `-openMedia YES`: opens the open session's first picture, 4 s after it
-//   comes.
+//   comes; `-openMedia video`, its first video.
 // - `-galleryStep SECS`: in the gallery, turns to the next picture that
 //   long after it opens; `-galleryBack YES`, then back to the first after
 //   as long again.
@@ -207,9 +207,11 @@ enum DebugLaunch {
     private static var mediaOpened = false
 
     /// `-openMedia YES`: taps the first picture in the transcript, yours or
-    /// one the agent showed.
+    /// one the agent showed; `-openMedia video`, the first video.
     static func openMediaIfAsked(_ app: AppModel, ref: SessionRef) {
-        guard UserDefaults.standard.bool(forKey: "openMedia"), !mediaOpened else { return }
+        let asked = UserDefaults.standard.string(forKey: "openMedia")
+        guard let asked, asked != "NO", !mediaOpened else { return }
+        let video = asked == "video"
         for entry in app.transcripts[ref] ?? [] {
             let media: [EntryMedia]
             switch entry.body {
@@ -218,7 +220,7 @@ enum DebugLaunch {
             }
             guard
                 let first = media.first(where: {
-                    if case .image = app.thumbnails[$0.id] { return !$0.video }
+                    if case .image = app.thumbnails[$0.id] { return $0.video == video }
                     return false
                 })
             else { continue }

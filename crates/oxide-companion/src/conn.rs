@@ -15,7 +15,7 @@
 //! and the hub's messages alike, so nothing polls.
 
 use std::collections::VecDeque;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -24,12 +24,12 @@ use std::time::{Duration, Instant};
 
 use oxide_companion_proto::frame::{FrameReader, MAX_FRAME, decode, encode};
 use oxide_companion_proto::msg::{
-    ByeReason, Entry, EntryBody, MAX_ITEMS, Scopes, SessionRef, ToMac, ToPhone, Validate,
+    ByeReason, Entry, EntryBody, MAX_CHUNK, MAX_ITEMS, Scopes, SessionRef, ToMac, ToPhone, Validate,
 };
 use oxide_companion_proto::tls::{self, Peer};
 use rustls::ServerConnection;
 
-use crate::hub::{Hub, Out, Role};
+use crate::hub::{Hub, MediaRange, Out, Role, no_media};
 use crate::media::Uploads;
 use crate::store::DeviceId;
 
@@ -41,6 +41,8 @@ pub(crate) enum Input {
     Eof,
     Send(ToPhone),
     Pages(SessionRef, Arc<Vec<Entry>>),
+    /// A video's bytes to read and send.
+    Range(MediaRange),
     Bye(ByeReason),
     /// Pairing approved: carry on as this device.
     Paired(Scopes, DeviceId),
@@ -201,6 +203,7 @@ fn device(hub: &Hub, link: &mut Link, id: u64, d: DeviceId) {
                             let sent = match o {
                                 Out::Msg(m) => link.send(&m),
                                 Out::Pages(s, e) => link.send_pages(&s, &e),
+                                Out::Range(r) => link.send(&read_range(&r)),
                             };
                             if !sent {
                                 return link.close(None);
@@ -214,6 +217,7 @@ fn device(hub: &Hub, link: &mut Link, id: u64, d: DeviceId) {
                 let sent = match input {
                     Input::Send(m) => link.send(&m),
                     Input::Pages(s, e) => link.send_pages(&s, &e),
+                    Input::Range(r) => link.send(&read_range(&r)),
                     Input::Bye(r) => return link.close(Some(r)),
                     Input::Revoke => return revoked(hub, link, d),
                     Input::Paired(..) | Input::Bytes(_) | Input::Eof => true,
@@ -298,7 +302,7 @@ fn revoked(hub: &Hub, link: &mut Link, d: DeviceId) {
             }
             // Nothing else is acted on: messages sent before the phone
             // saw the notice, the hub's updates.
-            Next::Frame(_) | Next::Input(Input::Send(_) | Input::Pages(..)) => {}
+            Next::Frame(_) | Next::Input(Input::Send(_) | Input::Pages(..) | Input::Range(_)) => {}
             Next::Input(_) | Next::Broken | Next::Timeout | Next::Closed => break,
         }
     }
@@ -444,6 +448,35 @@ impl Link {
 
     fn shutdown(&mut self) {
         let _ = self.tcp.shutdown(Shutdown::Both);
+    }
+}
+
+/// A video's range, read from its file: as much of it as there is, with
+/// the file's size; none (size 0) if it can't be read.
+fn read_range(r: &MediaRange) -> ToPhone {
+    let read = || -> std::io::Result<(u64, Vec<u8>)> {
+        let mut file = std::fs::File::open(&*r.file)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let size = meta.len();
+        let start = r.offset.min(size);
+        let n = (size - start).min(u64::from(r.len)).min(MAX_CHUNK as u64) as usize;
+        file.seek(SeekFrom::Start(start))?;
+        let mut data = vec![0; n];
+        file.read_exact(&mut data)?;
+        Ok((size, data))
+    };
+    match read() {
+        Ok((size, data)) => ToPhone::MediaRange {
+            session: r.session.clone(),
+            media: r.media,
+            offset: r.offset,
+            size,
+            data,
+        },
+        Err(_) => no_media(r.session.clone(), r.media, r.offset),
     }
 }
 
