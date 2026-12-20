@@ -35,6 +35,8 @@ struct ChatView: UIViewControllerRepresentable {
     let app: AppModel
     /// What a tapped link does (`LinkGuard`'s confirmation).
     let openURL: OpenURLAction
+    /// The picture the gallery opens on (`AppModel.viewedMedia`).
+    let viewed: EntryMedia?
 
     func makeUIViewController(context: Context) -> ChatViewController {
         ChatViewController(session: session, app: app, openURL: openURL)
@@ -42,6 +44,13 @@ struct ChatView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: ChatViewController, context: Context) {
         controller.show(notices: notices, entries: entries, asks: asks, working: working)
+        controller.showGallery(viewed)
+    }
+
+    /// The chat is gone (the app locked, a toast's link led elsewhere): so
+    /// is its gallery, which UIKit would otherwise leave over what's next.
+    static func dismantleUIViewController(_ controller: ChatViewController, coordinator: ()) {
+        controller.closeGallery()
     }
 }
 
@@ -55,6 +64,9 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     private var composer: UIHostingController<AnyView>!
     /// The entries shown, by id, as the rows were last configured.
     private var entries: [UInt64: Entry] = [:]
+    /// And in order, for the gallery's pictures.
+    private var ordered: [Entry] = []
+    private weak var gallery: GalleryController?
     private var asks: [String: Ask] = [:]
     private var working: String?
     /// The entries that start someone's part of a turn, with who: "You",
@@ -274,6 +286,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
             nextRuns[id] = run
         }
         entries = next
+        ordered = all
         actors = nextActors
         runs = nextRuns
         // What an id asks never changes, so these are never configured again.
@@ -339,6 +352,90 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
             folded.formUnion(steps.map(\.id))
         }
         return (runs, folded)
+    }
+
+    // MARK: The gallery
+
+    func closeGallery() {
+        if let gallery, presentedViewController === gallery { gallery.dismiss(animated: false) }
+    }
+
+    /// Opens the gallery on `media`, or closes it when that's nil.
+    func showGallery(_ media: EntryMedia?) {
+        guard let media else {
+            if let gallery, presentedViewController === gallery, !gallery.isBeingDismissed {
+                gallery.dismiss(animated: true)
+            }
+            return
+        }
+        guard gallery == nil else { return }
+        guard isViewLoaded, view.window != nil, presentedViewController == nil else {
+            // Something else is over the chat: the ask is dropped.
+            DispatchQueue.main.async { [app] in app.viewedMedia = nil }
+            return
+        }
+        let items = galleryItems(opening: media)
+        let opened = GalleryController(
+            items: items, current: media.id, session: session, app: app
+        ) { [weak self] id in self?.tile(of: id) }
+        opened.state.moved = { [weak self] id in self?.reveal(id) }
+        opened.closed = { [weak self] in
+            self?.gallery = nil
+            self?.app.viewedMedia = nil
+        }
+        gallery = opened
+        present(opened, animated: true)
+    }
+
+    /// The pictures in the session's messages, oldest first, each once; a
+    /// video, until it can be played, only when it's the one opened.
+    private func galleryItems(opening media: EntryMedia) -> [EntryMedia] {
+        var seen = Set<UInt64>()
+        var items: [EntryMedia] = []
+        for entry in ordered {
+            let listed: [EntryMedia]
+            switch entry.body {
+            case .user(_, let m, _), .agent(_, let m): listed = m
+            default: continue
+            }
+            for m in listed where (!m.video || m.id == media.id) && seen.insert(m.id).inserted {
+                items.append(m)
+            }
+        }
+        return items.contains(media) ? items : [media]
+    }
+
+    /// The entry whose message lists `media`.
+    private func entry(showing media: UInt64) -> UInt64? {
+        ordered.first { entry in
+            switch entry.body {
+            case .user(_, let m, _), .agent(_, let m): m.contains { $0.id == media }
+            default: false
+            }
+        }?.id
+    }
+
+    /// The tile of `media` while it's in sight, for the zoom transition.
+    private func tile(of media: UInt64) -> UIView? {
+        guard let view = MediaSources.shared.view(for: media), view.isDescendant(of: list) else {
+            return nil
+        }
+        let frame = view.convert(view.bounds, to: list)
+        let seen = list.bounds.inset(by: list.adjustedContentInset)
+        return seen.intersects(frame) ? view : nil
+    }
+
+    /// Scrolls the chat, under the gallery, to the message of the picture
+    /// it shows, as Photos does, so closing it shrinks it into its tile.
+    private func reveal(_ media: UInt64) {
+        guard tile(of: media) == nil, let id = entry(showing: media),
+            let path = source.indexPath(for: .entry(id))
+        else { return }
+        list.scrollToItem(at: path, at: .centeredVertically, animated: false)
+        list.layoutIfNeeded()
+        pinned = bottom - list.contentOffset.y < 8
+        list.pinned = pinned
+        showJump()
     }
 
     @ViewBuilder

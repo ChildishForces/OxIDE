@@ -148,6 +148,13 @@ enum OxideShape {
     /// A message's bubble, as Messages': a line of text makes a capsule.
     /// The pictures above it are as rounded.
     static let bubble: CGFloat = 20
+    /// A round control's side: iOS's least tap target.
+    static let control: CGFloat = 44
+    /// Controls floating over the whole screen (the gallery's), from its
+    /// sides.
+    static let screenPadding: CGFloat = 16
+    /// The gap between the gallery's pictures as they slide, as Photos'.
+    static let pageGap: CGFloat = 20
 
     static func rect(_ radius: CGFloat) -> RoundedRectangle {
         RoundedRectangle(cornerRadius: radius, style: .continuous)

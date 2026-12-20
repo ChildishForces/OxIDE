@@ -3,8 +3,9 @@
 // shown. Your messages' and those the agent showed (D-1797660549) alike.
 // Alone, one keeps its shape; several are square tiles, three to a row,
 // against the edge of the side they're on. Their heights are known before
-// the pictures come, so the transcript doesn't move as they do. A tap shows a picture over the whole screen; of a
-// video there's only a frame.
+// the pictures come, so the transcript doesn't move as they do. A tap opens
+// a picture in the session's gallery (`MediaGallery.swift`); of a video
+// there's only a frame.
 
 import SwiftUI
 
@@ -66,7 +67,8 @@ private struct MediaTile: View {
 
     private func picture(_ image: UIImage) -> some View {
         let size = Self.size(image.size, alone: alone)
-        return Image(uiImage: image).resizable().scaledToFill()
+        // A UIKit view, which the gallery's zoom transition grows out of.
+        return TileImage(image: image, id: media.id, size: size)
             .frame(width: size.width, height: size.height)
             .overlay {
                 if media.video {
@@ -77,7 +79,6 @@ private struct MediaTile: View {
                         .background(.black.opacity(0.5), in: Circle())
                 }
             }
-            .clipShape(OxideShape.rect(OxideShape.bubble))
             .contentShape(.rect)
     }
 
@@ -109,42 +110,5 @@ private struct MediaTile: View {
         guard let picture, picture.height > 0 else { return CGSize(width: 200, height: height) }
         return CGSize(
             width: min(264, max(64, height * picture.width / picture.height)), height: height)
-    }
-}
-
-/// A message's picture over the whole screen, to zoom.
-struct MediaView: View {
-    let media: EntryMedia
-    @Environment(AppModel.self) private var app
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var phase
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if case .image(let image) = app.thumbnails[media.id] {
-                    ZoomableImage(image: image)
-                        .accessibilityElement()
-                        .accessibilityLabel("Picture \(media.name)")
-                        .accessibilityAddTraits(.isImage)
-                } else {
-                    Note(text: "The picture is no longer here.").padding(24)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Oxide.shell.ignoresSafeArea())
-            .navigationTitle(media.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .oxideStyle()
-        // The app's own cover is under this sheet.
-        .overlay {
-            if phase != .active { PrivacyCover() }
-        }
     }
 }
