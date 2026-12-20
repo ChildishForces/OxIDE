@@ -21,7 +21,7 @@ struct TranscriptView: View {
         ChatView(
             session: ref, notices: notices(app.transcripts[ref]), entries: entries,
             asks: app.asks(of: ref), working: working(app.transcripts[ref]), app: app,
-            openURL: links.action
+            openURL: links.action, viewed: app.viewedMedia
         )
         // The list lays itself out under the bars, the home indicator and
         // the keyboard, from its own safe area.
@@ -63,9 +63,6 @@ struct TranscriptView: View {
         }
         .sheet(item: $previewed) { PreviewView(project: $0.id) }
         .sheet(item: $reading) { OpenedFileView(file: $0) }
-        .sheet(item: Binding(get: { app.viewedMedia }, set: { app.viewedMedia = $0 })) {
-            MediaView(media: $0)
-        }
         .onChange(of: app.files(of: ref).first) { old, new in
             // Not those there already as the session opens or reconnects.
             guard let new, shown, (old?.id ?? 0) < new.id else { return }

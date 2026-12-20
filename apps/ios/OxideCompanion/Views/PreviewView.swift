@@ -240,10 +240,19 @@ struct PreviewView: View {
 /// A picture that fits its room, and zooms with a pinch or a double tap.
 struct ZoomableImage: UIViewRepresentable {
     let image: UIImage
+    /// The room kept round the picture, on each side, when it fits.
+    var margin: CGFloat = 16
+    /// A single tap (the gallery's, to hide its controls).
+    var tapped: (() -> Void)? = nil
+    /// Whether it's zoomed in, as that changes.
+    var zoomed: ((Bool) -> Void)? = nil
 
     func makeUIView(context: Context) -> ZoomView { ZoomView() }
 
     func updateUIView(_ view: ZoomView, context: Context) {
+        view.margin = margin
+        view.tapped = tapped
+        view.zoomed = zoomed
         view.show(image)
     }
 }
@@ -251,6 +260,12 @@ struct ZoomableImage: UIViewRepresentable {
 final class ZoomView: UIScrollView, UIScrollViewDelegate {
     private let picture = UIImageView()
     private var room = CGSize.zero
+    private var wasZoomed = false
+    var margin: CGFloat = 16 {
+        didSet { if margin != oldValue { fit() } }
+    }
+    var tapped: (() -> Void)?
+    var zoomed: ((Bool) -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -263,6 +278,9 @@ final class ZoomView: UIScrollView, UIScrollViewDelegate {
         let twice = UITapGestureRecognizer(target: self, action: #selector(zoomHere))
         twice.numberOfTapsRequired = 2
         addGestureRecognizer(twice)
+        let once = UITapGestureRecognizer(target: self, action: #selector(tappedOnce))
+        once.require(toFail: twice)
+        addGestureRecognizer(once)
     }
 
     required init?(coder: NSCoder) { fatalError("not from a nib") }
@@ -285,10 +303,12 @@ final class ZoomView: UIScrollView, UIScrollViewDelegate {
     }
 
     private func fit() {
-        guard let size = picture.image?.size, size.width > 0, size.height > 0, room.width > 32, room.height > 32
+        let edges = margin * 2
+        guard let size = picture.image?.size, size.width > 0, size.height > 0, room.width > edges,
+            room.height > edges
         else { return }
         zoomScale = 1
-        let k = min((room.width - 32) / size.width, (room.height - 32) / size.height)
+        let k = min((room.width - edges) / size.width, (room.height - edges) / size.height)
         picture.frame = CGRect(x: 0, y: 0, width: size.width * k, height: size.height * k)
         contentSize = picture.frame.size
         minimumZoomScale = 1
@@ -307,7 +327,16 @@ final class ZoomView: UIScrollView, UIScrollViewDelegate {
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
-    func scrollViewDidZoom(_ scrollView: UIScrollView) { center() }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        center()
+        let now = zoomScale > minimumZoomScale + 0.01
+        if now != wasZoomed {
+            wasZoomed = now
+            zoomed?(now)
+        }
+    }
+
+    @objc private func tappedOnce() { tapped?() }
 
     @objc private func zoomHere(_ tap: UITapGestureRecognizer) {
         if zoomScale > 1 {

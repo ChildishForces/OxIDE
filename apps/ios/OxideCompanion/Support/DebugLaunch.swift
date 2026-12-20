@@ -41,6 +41,11 @@
 // - `-composerSend YES`: taps Send 4 s after the composer appears.
 // - `-openMedia YES`: opens the open session's first picture, 4 s after it
 //   comes.
+// - `-galleryStep SECS`: in the gallery, turns to the next picture that
+//   long after it opens; `-galleryBack YES`, then back to the first after
+//   as long again.
+// - `-galleryClose SECS`: closes the gallery that long after it opens, as
+//   Close would.
 // - `-tapJump SECS`: taps Jump to Latest that long after the chat appears
 //   (with `-chatTop`).
 // - `-scrollTables SECS`: scrolls each table too wide for the screen to its
@@ -268,6 +273,27 @@ enum DebugLaunch {
     /// `-tapJump SECS`: when to tap Jump to Latest (0: never).
     static func tapJump() -> Double {
         UserDefaults.standard.double(forKey: "tapJump")
+    }
+
+    /// `-galleryStep SECS`, `-galleryClose SECS`: the gallery's pages
+    /// turned and its closing, timed from its opening.
+    static func driveGallery(_ state: GalleryState, close: @escaping @MainActor () -> Void) {
+        let step = UserDefaults.standard.double(forKey: "galleryStep")
+        let shut = UserDefaults.standard.double(forKey: "galleryClose")
+        Task {
+            if step > 0, state.items.count > 1 {
+                try? await Task.sleep(for: .seconds(step))
+                state.turn?(1)
+                if UserDefaults.standard.bool(forKey: "galleryBack") {
+                    try? await Task.sleep(for: .seconds(step))
+                    state.turn?(-1)
+                }
+            }
+            if shut > 0 {
+                try? await Task.sleep(for: .seconds(shut))
+                close()
+            }
+        }
     }
 
     /// `-scrollTables SECS`: when to scroll wide tables (0: never).

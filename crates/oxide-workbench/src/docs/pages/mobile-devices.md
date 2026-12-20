@@ -125,7 +125,7 @@ You see the file as it was when the agent opened it, and can't change it. Of a l
 
 With the **Prompt** permission, tap the paperclip beside the app's message field to add pictures and videos from your library: up to 8 a message, each at most 100 MB. They show above the field; tap × on one to remove it. When you send, the phone uploads them to your Mac, then asks for Face ID, and the message reaches the session with them attached, as if you'd attached them here. 
 
-The app shows the pictures and videos in your messages above their text, whether you sent them from the phone or attached them here, and those the agent showed you (a screenshot of what it changed, say) on its side of the chat. Tap a picture to see it larger, and pinch or double-tap to zoom. A video shows a frame of it; play it on your Mac. The app keeps these pictures with its saved copy of the session, and erases them with it. If a file is no longer on your Mac, the app shows its name.
+The app shows the pictures and videos in your messages above their text, whether you sent them from the phone or attached them here, and those the agent showed you (a screenshot of what it changed, say) on its side of the chat. Tap a picture to open it over the whole screen: swipe sideways for the session's other pictures, pinch or double-tap to zoom, tap to hide the controls, and swipe down (or tap the close button) to put it back. A video shows a frame of it; play it on your Mac. The app keeps these pictures with its saved copy of the session, and erases them with it. If a file is no longer on your Mac, the app shows its name.
 
 Your Mac keeps what you send in OxIDE's data folder, under `media`. Anything a message didn't end up sending is deleted when the phone disconnects.
 

@@ -129,7 +129,8 @@ final class AppModel {
     var fileTexts: [UInt64: FileText] = [:]
     /// The pictures of messages' media, by id, while a session is open.
     private(set) var thumbnails: [UInt64: Thumbnail] = [:]
-    /// The message's picture shown over the whole screen.
+    /// The picture the gallery opens on (`MediaGallery.swift`); nil closes
+    /// it.
     var viewedMedia: EntryMedia?
     /// What opened sessions may be switched to.
     var choices: [SessionRef: SessionChoices] = [:]
