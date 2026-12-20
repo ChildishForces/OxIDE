@@ -124,6 +124,14 @@ pub enum Event {
         session: SessionRef,
         media: u64,
     },
+    /// A phone asked to play a video of a message in a transcript it has
+    /// open: name its file with [`Companion::set_media_file`], always (it's
+    /// asked for once while the session stays open on a phone). The
+    /// companion reads what the phone asks of it, off the caller's thread.
+    MediaWanted {
+        session: SessionRef,
+        media: u64,
+    },
     /// An act that passed the companion's checks. Apply it (checking the
     /// scopes again, and refusing a session in a mode that skips
     /// permissions) and answer with [`Companion::act_done`] (or, for a
@@ -302,6 +310,18 @@ impl Companion {
     /// bytes, or empty when there's none.
     pub fn set_thumbnail(&self, session: SessionRef, media: u64, data: Vec<u8>) {
         self.hub.set_thumbnail(session, media, data);
+    }
+
+    /// The file of a video a phone wants to play ([`Event::MediaWanted`]),
+    /// or `None` when there's none: a file of that session's messages,
+    /// never another (the phone gets its bytes).
+    pub fn set_media_file(
+        &self,
+        session: SessionRef,
+        media: u64,
+        file: Option<std::path::PathBuf>,
+    ) {
+        self.hub.set_media_file(session, media, file);
     }
 
     /// The models and the modes a phone may switch a session to; each

@@ -7,7 +7,7 @@ use std::time::Duration;
 use common::*;
 use oxide_companion::proto::act::{self, Act, ActKind, PreviewChange, Scope};
 use oxide_companion::proto::msg::{
-    AgentChoice, Ask, AskDetail, Entry, EntryBody, EntryMedia, MAX_THUMBNAIL, Preview,
+    AgentChoice, Ask, AskDetail, Entry, EntryBody, EntryMedia, MAX_CHUNK, MAX_THUMBNAIL, Preview,
     PreviewPicture, PreviewState, ProjectSummary, Refusal, Scopes, SessionRef, ToMac, ToPhone,
 };
 use oxide_companion::{Event, Limits, ProjectScope};
@@ -1098,4 +1098,98 @@ fn a_messages_pictures_are_sent_to_the_phones_that_ask() {
     p.send(&ask(7)).unwrap();
     assert_eq!(thumbnail(&mut p), (7, 0));
     none_wanted();
+}
+
+/// A message's video is played from ranges of its file: the workbench is
+/// asked for the file once, and only for a video an open transcript lists;
+/// the ranges are what the file holds, and none once it's gone or the
+/// session is closed.
+#[test]
+fn a_messages_video_is_read_in_ranges_for_the_phones_that_ask() {
+    let mac = Mac::start(quick());
+    let (mut p, s) = watching(&mac, Scopes::DEFAULT);
+    let dir = std::env::temp_dir().join(format!("oxide-companion-media-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let clip = dir.join("clip.mov");
+    std::fs::write(&clip, (0u8..10).collect::<Vec<_>>()).unwrap();
+    let ask = |media, offset, len| ToMac::GetMedia {
+        session: session("p", "s"),
+        media,
+        offset,
+        len,
+    };
+    let range = |p: &mut Phone| {
+        p.recv_until(|m| match m {
+            ToPhone::MediaRange {
+                media,
+                offset,
+                size,
+                data,
+                ..
+            } => Some((*media, *offset, *size, data.clone())),
+            _ => None,
+        })
+    };
+    let wanted = |m: u64| {
+        mac.expect("media", |e| match e {
+            Event::MediaWanted { media, .. } if *media == m => Some(()),
+            _ => None,
+        })
+    };
+    let none_wanted = || {
+        assert!(!mac.sees(Duration::from_millis(200), |e| matches!(
+            e,
+            Event::MediaWanted { .. }
+        )))
+    };
+    // Nothing lists it.
+    p.send(&ask(7, 0, 4)).unwrap();
+    assert_eq!(range(&mut p), (7, 0, 0, vec![]));
+    let media = |id, video| EntryMedia {
+        id,
+        name: if video { "clip.mov" } else { "shot.png" }.into(),
+        video,
+    };
+    mac.c.put_entry(
+        s.clone(),
+        Entry {
+            id: 2,
+            body: EntryBody::Agent {
+                markdown: String::new(),
+                media: vec![media(7, true), media(8, false), media(9, true)],
+            },
+        },
+    );
+    // A picture isn't played.
+    p.send(&ask(8, 0, 4)).unwrap();
+    assert_eq!(range(&mut p), (8, 0, 0, vec![]));
+    // Two ranges asked before the file's named: it's asked for once.
+    p.send(&ask(7, 0, 4)).unwrap();
+    p.send(&ask(7, 4, 4)).unwrap();
+    wanted(7);
+    none_wanted();
+    mac.c.set_media_file(s.clone(), 7, Some(clip.clone()));
+    assert_eq!(range(&mut p), (7, 0, 10, vec![0, 1, 2, 3]));
+    assert_eq!(range(&mut p), (7, 4, 10, vec![4, 5, 6, 7]));
+    // Then read straight away: the end, and past it.
+    p.send(&ask(7, 8, MAX_CHUNK as u32)).unwrap();
+    assert_eq!(range(&mut p), (7, 8, 10, vec![8, 9]));
+    p.send(&ask(7, 20, 4)).unwrap();
+    assert_eq!(range(&mut p), (7, 20, 10, vec![]));
+    none_wanted();
+    // One the workbench has no file for.
+    p.send(&ask(9, 0, 4)).unwrap();
+    wanted(9);
+    mac.c.set_media_file(s.clone(), 9, None);
+    assert_eq!(range(&mut p), (9, 0, 0, vec![]));
+    // Gone from the disk.
+    std::fs::remove_file(&clip).unwrap();
+    p.send(&ask(7, 0, 4)).unwrap();
+    assert_eq!(range(&mut p), (7, 0, 0, vec![]));
+    // Closed: not its to ask for any more.
+    p.send(&ToMac::Close { session: s }).unwrap();
+    p.send(&ask(7, 0, 4)).unwrap();
+    assert_eq!(range(&mut p), (7, 0, 0, vec![]));
+    none_wanted();
+    let _ = std::fs::remove_dir_all(&dir);
 }

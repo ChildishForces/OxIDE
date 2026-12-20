@@ -140,6 +140,16 @@ pub enum ToMac {
         session: SessionRef,
         media: u64,
     },
+    /// Bytes `offset..offset + len` of a video in an open session's
+    /// message ([`EntryMedia::id`], one with `video`), to play it;
+    /// answered with [`ToPhone::MediaRange`]. `len` is at most
+    /// [`MAX_CHUNK`].
+    GetMedia {
+        session: SessionRef,
+        media: u64,
+        offset: u64,
+        len: u32,
+    },
     /// Something to do, signed.
     Act {
         act: SignedAct,
@@ -227,6 +237,18 @@ pub enum ToPhone {
     Thumbnail {
         session: SessionRef,
         media: u64,
+        #[serde(with = "crate::b64::chunk")]
+        data: Vec<u8>,
+    },
+    /// The bytes of a video asked for with [`ToMac::GetMedia`], from
+    /// `offset`, and the whole file's `size`; fewer than asked at its end,
+    /// none past it. `size` 0 and no bytes: it can't be had (the file is
+    /// gone or unreadable, or it isn't a video of the session's).
+    MediaRange {
+        session: SessionRef,
+        media: u64,
+        offset: u64,
+        size: u64,
         #[serde(with = "crate::b64::chunk")]
         data: Vec<u8>,
     },
@@ -1033,6 +1055,13 @@ impl Validate for ToMac {
             ToMac::Open { session }
             | ToMac::Close { session }
             | ToMac::GetThumbnail { session, .. } => session.validate(),
+            ToMac::GetMedia { session, len, .. } => {
+                session.validate()?;
+                if *len == 0 || *len as usize > MAX_CHUNK {
+                    return invalid("a media range");
+                }
+                Ok(())
+            }
             ToMac::Act { act } => act.act.validate(),
             ToMac::Upload {
                 name,
@@ -1118,6 +1147,20 @@ impl Validate for ToPhone {
                 asks.iter().try_for_each(Validate::validate)
             }
             ToPhone::Thumbnail { session, .. } => session.validate(),
+            ToPhone::MediaRange {
+                session,
+                offset,
+                size,
+                data,
+                ..
+            } => {
+                session.validate()?;
+                let end = offset.checked_add(data.len() as u64);
+                if data.len() > MAX_CHUNK || end.is_none_or(|end| !data.is_empty() && end > *size) {
+                    return invalid("a media range");
+                }
+                Ok(())
+            }
             ToPhone::SessionChanged { summary } => summary.validate(),
             ToPhone::Transcript {
                 session, entries, ..
