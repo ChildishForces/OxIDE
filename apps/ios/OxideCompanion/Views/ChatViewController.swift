@@ -387,8 +387,8 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         present(opened, animated: true)
     }
 
-    /// The pictures in the session's messages, oldest first, each once; a
-    /// video, until it can be played, only when it's the one opened.
+    /// The pictures and videos in the session's messages, oldest first,
+    /// each once.
     private func galleryItems(opening media: EntryMedia) -> [EntryMedia] {
         var seen = Set<UInt64>()
         var items: [EntryMedia] = []
@@ -398,7 +398,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
             case .user(_, let m, _), .agent(_, let m): listed = m
             default: continue
             }
-            for m in listed where (!m.video || m.id == media.id) && seen.insert(m.id).inserted {
+            for m in listed where seen.insert(m.id).inserted {
                 items.append(m)
             }
         }

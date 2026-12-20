@@ -1,9 +1,10 @@
-// A session's pictures over the whole screen, as Photos shows them: opened
+// A session's pictures and videos over the whole screen, as Photos shows them: opened
 // from a message's tile with UIKit's zoom transition, which grows the
 // picture out of its tile and, when the gallery closes (Close, or swiping
 // it down), shrinks the one shown back into its own. Swiping sideways goes
-// through every picture in the session's messages, oldest first; a pinch
-// or a double tap zooms, a tap hides the controls. The chat's rows are
+// through every picture and video in the session's messages, oldest first;
+// a pinch or a double tap zooms a picture, a video plays
+// (`VideoPlayback.swift`), a tap hides the controls. The chat's rows are
 // SwiftUI in UIKit cells, out of reach of SwiftUI's own zoom transition,
 // so the tiles' pictures are UIKit views (`TileImage`) the transition can
 // start from and end in (D-1797745005).
@@ -295,13 +296,12 @@ private struct GalleryPages: UIViewControllerRepresentable {
 
         init(_ media: EntryMedia, parent: GalleryPages) {
             mediaID = media.id
-            super.init(
-                rootView: AnyView(
-                    GalleryPicture(media: media, session: parent.session, state: parent.state)
-                        .environment(parent.app)
-                        .oxideStyle()))
+            let page =
+                media.video
+                ? AnyView(GalleryVideo(media: media, session: parent.session, state: parent.state))
+                : AnyView(GalleryPicture(media: media, session: parent.session, state: parent.state))
+            super.init(rootView: AnyView(page.environment(parent.app).oxideStyle()))
             view.backgroundColor = .clear
-            safeAreaRegions = []
         }
 
         @MainActor @preconcurrency required dynamic init?(coder: NSCoder) { fatalError("not from a storyboard") }

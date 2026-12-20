@@ -210,14 +210,23 @@ struct Bridge {
     /// Transcripts the companion asked for whole again, until a window
     /// whose session it is takes the ask.
     wanted: Vec<SessionRef>,
-    /// Messages' pictures phones asked for, until the window whose session
-    /// it is takes the ask.
-    thumbnails: Vec<(SessionRef, u64)>,
+    /// Messages' pictures phones asked for, and videos they want to play,
+    /// until the window whose session it is takes the ask.
+    thumbnails: Vec<(SessionRef, u64, MediaAsk)>,
     acts: Vec<ActIn>,
     notices: Vec<String>,
     pairing: Option<Pairing>,
     connected: HashMap<DeviceId, usize>,
     devices: Vec<Device>,
+}
+
+/// What a phone asked of a message's media.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaAsk {
+    /// Its picture ([`Event::ThumbnailWanted`]).
+    Thumbnail,
+    /// Its file, to play a video ([`Event::MediaWanted`]).
+    Video,
 }
 
 static BRIDGE: LazyLock<Mutex<Bridge>> = LazyLock::new(Mutex::default);
@@ -489,7 +498,12 @@ fn pump(b: &mut Bridge) {
                 });
             }
             Event::Interest { sessions } => b.interest = sessions,
-            Event::ThumbnailWanted { session, media } => b.thumbnails.push((session, media)),
+            Event::ThumbnailWanted { session, media } => {
+                b.thumbnails.push((session, media, MediaAsk::Thumbnail))
+            }
+            Event::MediaWanted { session, media } => {
+                b.thumbnails.push((session, media, MediaAsk::Video))
+            }
             Event::WatchingPreviews { on } => WATCHED.store(on, Ordering::SeqCst),
             Event::TranscriptWanted { session } => {
                 if !b.wanted.contains(&session) {
@@ -1028,14 +1042,17 @@ impl Workbench {
             // session was closed meanwhile has none.
             let (thumbnails, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut b.thumbnails)
                 .into_iter()
-                .partition(|(s, _)| sessions.iter().any(|x| x.id == *s));
+                .partition(|(s, ..)| sessions.iter().any(|x| x.id == *s));
             let (rest, gone): (Vec<_>, Vec<_>) = rest
                 .into_iter()
-                .partition(|(s, _)| b.windows.iter().any(|w| w.key != key && w.has_open(s)));
+                .partition(|(s, ..)| b.windows.iter().any(|w| w.key != key && w.has_open(s)));
             b.thumbnails = rest;
             if let Some(c) = &b.companion {
-                for (s, media) in gone {
-                    c.set_thumbnail(s, media, Vec::new());
+                for (s, media, ask) in gone {
+                    match ask {
+                        MediaAsk::Thumbnail => c.set_thumbnail(s, media, Vec::new()),
+                        MediaAsk::Video => c.set_media_file(s, media, None),
+                    }
                 }
             }
             // Whole transcripts asked for again, of this window's sessions.
@@ -1081,7 +1098,13 @@ impl Workbench {
             }
         }
         self.follow_starts(&companion);
-        for (s, media) in thumbnails {
+        for (s, media, ask) in thumbnails {
+            if ask == MediaAsk::Video {
+                // Its file only: the companion reads what the phone asks.
+                let file = self.agents.remote_video(&s.session, media);
+                companion.set_media_file(s, media, file);
+                continue;
+            }
             // Only weakly: the worker mustn't keep a companion turned off.
             let (to, of) = (Arc::downgrade(&companion), s.clone());
             let reply = Box::new(move |picture: Option<Vec<u8>>| {

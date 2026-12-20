@@ -128,6 +128,7 @@ enum Heard {
     Files(Vec<OpenedFile>),
     File(u64, FileText),
     Thumbnail(SessionRef, u64, Vec<u8>),
+    MediaRange(SessionRef, u64, u64, u64, Vec<u8>),
     Choices(SessionRef, Option<Choices>, Option<Choices>),
     Sessions(Vec<SessionSummary>),
     Changed(SessionSummary),
@@ -165,6 +166,9 @@ impl ConnectionListener for Ears {
     }
     fn thumbnail(&self, session: SessionRef, media: u64, data: Vec<u8>) {
         self.hear(Heard::Thumbnail(session, media, data));
+    }
+    fn media_range(&self, session: SessionRef, media: u64, offset: u64, size: u64, data: Vec<u8>) {
+        self.hear(Heard::MediaRange(session, media, offset, size, data));
     }
     fn choices(&self, session: SessionRef, model: Option<Choices>, mode: Option<Choices>) {
         self.hear(Heard::Choices(session, model, mode));
@@ -1283,6 +1287,65 @@ fn a_messages_picture_arrives() {
     assert_eq!(got(), (7, vec![1, 2, 3]));
     c.get_thumbnail(s.clone(), 8);
     assert_eq!(got(), (8, Vec::new()));
+}
+
+/// A message's video comes in the ranges asked for, with its size, and
+/// says when there's none.
+#[test]
+fn a_messages_video_arrives_in_ranges() {
+    let mac = Mac::start(quick());
+    let (c, rx, s) = watching(&mac, pm::Scopes::DEFAULT);
+    let dir = std::env::temp_dir().join(format!("oxide-core-video-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let clip = dir.join("clip.mov");
+    let bytes: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&clip, &bytes).unwrap();
+    mac.c.put_entry(
+        s.clone().into(),
+        pm::Entry {
+            id: 2,
+            body: pm::EntryBody::Agent {
+                markdown: String::new(),
+                media: vec![pm::EntryMedia {
+                    id: 7,
+                    name: "clip.mov".into(),
+                    video: true,
+                }],
+            },
+        },
+    );
+    hear(&rx, |h| matches!(h, Heard::Entry(..)).then_some(()));
+    let got = || {
+        hear(&rx, |h| match h {
+            Heard::MediaRange(of, id, offset, size, data) if *of == s => {
+                Some((*id, *offset, *size, data.clone()))
+            }
+            _ => None,
+        })
+    };
+    let chunk = c.media_chunk();
+    c.get_media(s.clone(), 7, 0, u32::MAX);
+    mac.expect("media", |e| match e {
+        Event::MediaWanted { media: 7, .. } => Some(()),
+        _ => None,
+    });
+    mac.c
+        .set_media_file(s.clone().into(), 7, Some(clip.clone()));
+    // Asked for more than a chunk: a chunk.
+    assert_eq!(got(), (7, 0, 700_000, bytes[..chunk as usize].to_vec()));
+    c.get_media(s.clone(), 7, u64::from(chunk), chunk);
+    assert_eq!(
+        got(),
+        (
+            7,
+            u64::from(chunk),
+            700_000,
+            bytes[chunk as usize..].to_vec()
+        )
+    );
+    c.get_media(s.clone(), 8, 0, 10);
+    assert_eq!(got(), (8, 0, 0, Vec::new()));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

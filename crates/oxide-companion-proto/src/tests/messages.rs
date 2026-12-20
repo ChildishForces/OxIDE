@@ -351,6 +351,12 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             session: session(),
             media: 7,
         },
+        ToMac::GetMedia {
+            session: session(),
+            media: 7,
+            offset: 1 << 33,
+            len: MAX_CHUNK as u32,
+        },
         ToMac::Ping { n: 7 },
     ];
     let to_phone = vec![
@@ -414,6 +420,20 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             session: session(),
             media: 7,
             data: vec![1, 2, 3],
+        },
+        ToPhone::MediaRange {
+            session: session(),
+            media: 7,
+            offset: 1 << 33,
+            size: (1 << 33) + 3,
+            data: vec![1, 2, 3],
+        },
+        ToPhone::MediaRange {
+            session: session(),
+            media: 7,
+            offset: 0,
+            size: 0,
+            data: Vec::new(),
         },
         ToPhone::SessionChanged { summary },
         ToPhone::Transcript {
@@ -940,4 +960,40 @@ fn a_messages_media_is_bounded() {
     };
     assert!(encode(&thumbnail(MAX_THUMBNAIL)).is_ok());
     assert!(encode(&thumbnail(MAX_THUMBNAIL + 1)).is_err());
+}
+
+/// A video's ranges: asked for at most a chunk at a time, and answered
+/// within the file's size.
+#[test]
+fn media_ranges_stay_within_a_chunk_and_the_file() {
+    let get = |len: u32| ToMac::GetMedia {
+        session: session(),
+        media: 1,
+        offset: 0,
+        len,
+    };
+    assert!(get(1).validate().is_ok());
+    assert!(get(MAX_CHUNK as u32).validate().is_ok());
+    assert!(get(0).validate().is_err());
+    assert!(get(MAX_CHUNK as u32 + 1).validate().is_err());
+
+    let range = |offset: u64, size: u64, n: usize| ToPhone::MediaRange {
+        session: session(),
+        media: 1,
+        offset,
+        size,
+        data: vec![0; n],
+    };
+    // A whole chunk, the file's last bytes, and none past its end.
+    assert!(range(0, 10 << 20, MAX_CHUNK).validate().is_ok());
+    assert!(range(7, 10, 3).validate().is_ok());
+    assert!(range(10, 10, 0).validate().is_ok());
+    assert!(range(0, 0, 0).validate().is_ok());
+    // Bytes beyond the size it gives, or past u64.
+    assert!(range(8, 10, 3).validate().is_err());
+    assert!(range(0, 0, 1).validate().is_err());
+    assert!(range(u64::MAX, u64::MAX, 1).validate().is_err());
+    // More than a chunk doesn't encode, let alone validate.
+    assert!(range(0, 10 << 20, MAX_CHUNK + 1).validate().is_err());
+    assert!(encode(&range(0, 10 << 20, MAX_CHUNK + 1)).is_err());
 }

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use oxide_companion_proto::PROTOCOL;
 use oxide_companion_proto::act::{self as pa, Act, SignedAct};
 use oxide_companion_proto::msg::{
-    ByeReason as PByeReason, MAX_PICTURE, SessionRef as PSessionRef, ToMac, ToPhone,
+    ByeReason as PByeReason, MAX_CHUNK, MAX_PICTURE, SessionRef as PSessionRef, ToMac, ToPhone,
 };
 use oxide_companion_proto::tls::P256Key;
 
@@ -53,6 +53,10 @@ pub trait ConnectionListener: Send + Sync {
     /// A message's picture asked for with `get_thumbnail` (PNG or JPEG);
     /// empty when the Mac has none to show.
     fn thumbnail(&self, session: SessionRef, media: u64, data: Vec<u8>);
+    /// Bytes of a video asked for with `get_media`, from `offset`, and the
+    /// whole file's `size`; fewer than asked at its end. `size` 0: the Mac
+    /// has none to give.
+    fn media_range(&self, session: SessionRef, media: u64, offset: u64, size: u64, data: Vec<u8>);
     /// The models and modes an open session may be switched to, both
     /// whenever either changes; `None`: nothing to choose.
     fn choices(&self, session: SessionRef, model: Option<Choices>, mode: Option<Choices>);
@@ -205,6 +209,25 @@ impl Connection {
             session: session.into(),
             media,
         }));
+    }
+
+    /// Asks for bytes `offset..offset + len` of a video in a message, in a
+    /// session whose transcript has come, to play it
+    /// (`ConnectionListener::media_range`); `len` is cut to a chunk (512
+    /// KiB).
+    pub fn get_media(&self, session: SessionRef, media: u64, offset: u64, len: u32) {
+        let len = len.clamp(1, MAX_CHUNK as u32);
+        let _ = self.tx.send(Input::Send(ToMac::GetMedia {
+            session: session.into(),
+            media,
+            offset,
+            len,
+        }));
+    }
+
+    /// The most `get_media` gives at a time, in bytes.
+    pub fn media_chunk(&self) -> u32 {
+        MAX_CHUNK as u32
     }
 
     /// Asks the Mac to do something: requests a nonce, has the act key
@@ -687,6 +710,15 @@ impl Owner {
                 media,
                 data,
             } => self.listener.thumbnail(session.into(), media, data),
+            ToPhone::MediaRange {
+                session,
+                media,
+                offset,
+                size,
+                data,
+            } => self
+                .listener
+                .media_range(session.into(), media, offset, size, data),
             ToPhone::Choices {
                 session,
                 model,

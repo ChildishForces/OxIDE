@@ -175,6 +175,8 @@ final class AppModel {
     /// Open sessions whose transcript this connection has given: only of
     /// those does the Mac send pictures.
     private var live: Set<SessionRef> = []
+    /// The videos playing, by media id (`VideoPlayback.swift`).
+    @ObservationIgnored private var videos: [UInt64: VideoLoader] = [:]
     /// Messages' pictures to ask for, and those asked for, by id: a few at a
     /// time, so a transcript full of them doesn't hold up the rest.
     private var thumbnailQueue: [(id: UInt64, session: SessionRef)] = []
@@ -364,6 +366,7 @@ final class AppModel {
         pictures = [:]
         askedPictures = [:]
         live = []
+        for v in videos.values { v.lost() }
         thumbnailQueue = []
         askedThumbnails = [:]
         // The next connection may have them.
@@ -392,6 +395,8 @@ final class AppModel {
             fileTexts = fileTexts.filter { t in list.contains { $0.id == t.key } }
         case .file(let id, let text):
             if files.contains(where: { $0.id == id }) { fileTexts[id] = text }
+        case .mediaRange(let id, let offset, let size, let data):
+            videos[id]?.received(offset: offset, size: size, data: data)
         case .thumbnail(let id, let data):
             // Not one of a session closed meanwhile.
             guard askedThumbnails.removeValue(forKey: id) != nil else { return }
@@ -434,7 +439,10 @@ final class AppModel {
             if first { pages[ref] = [] }
             pages[ref, default: []].append(contentsOf: entries)
             if last {
-                if opened.contains(ref) { live.insert(ref) }
+                if opened.contains(ref) {
+                    live.insert(ref)
+                    resumePlaying(ref)
+                }
                 transcripts[ref] = pages.removeValue(forKey: ref) ?? []
                 cachedOnly.remove(ref)
                 cache(ref)
@@ -830,6 +838,30 @@ final class AppModel {
         return image != nil
     }
 
+    // MARK: Messages' videos
+
+    /// The most a range of a video is, in bytes.
+    var mediaChunk: UInt32 { connection?.mediaChunk() ?? 512 << 10 }
+
+    /// Asks the Mac for a range of a video; false when it can't be asked now
+    /// (asked again once the session is live: `resumePlaying`).
+    func getMedia(session: SessionRef, media: UInt64, offset: UInt64, len: UInt32) -> Bool {
+        guard live.contains(session), let connection else { return false }
+        connection.getMedia(session: session, media: media, offset: offset, len: len)
+        return true
+    }
+
+    func play(_ loader: VideoLoader) { videos[loader.media.id] = loader }
+
+    func stopPlaying(_ loader: VideoLoader) {
+        if videos[loader.media.id] === loader { videos[loader.media.id] = nil }
+    }
+
+    /// The session's videos ask again for what they still need.
+    func resumePlaying(_ ref: SessionRef) {
+        for v in videos.values where v.session == ref { v.resume() }
+    }
+
     // MARK: Models and modes
 
     func setModel(_ id: String, session: SessionRef) {
@@ -944,6 +976,7 @@ fileprivate enum News {
     case files([OpenedFile])
     case file(UInt64, FileText)
     case thumbnail(UInt64, Data)
+    case mediaRange(UInt64, UInt64, UInt64, Data)
     case choices(SessionRef, SessionChoices)
     case previews([Preview])
     case picture(UInt64, Data)
@@ -979,6 +1012,9 @@ private final class Listener: ConnectionListener, @unchecked Sendable {
     func files(files: [OpenedFile]) { tell(.files(files)) }
     func file(id: UInt64, text: FileText) { tell(.file(id, text)) }
     func thumbnail(session: SessionRef, media: UInt64, data: Data) { tell(.thumbnail(media, data)) }
+    func mediaRange(session: SessionRef, media: UInt64, offset: UInt64, size: UInt64, data: Data) {
+        tell(.mediaRange(media, offset, size, data))
+    }
     func choices(session: SessionRef, model: Choices?, mode: Choices?) {
         tell(.choices(session, SessionChoices(model: model, mode: mode)))
     }
