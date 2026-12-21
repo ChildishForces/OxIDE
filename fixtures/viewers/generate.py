@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Makes the viewers fixture's files (D-538). Python's standard library,
 plus macOS's `sips` (JPEG, GIF, BMP, ICO) and `cwebp` (WebP, Homebrew's
-`webp`). Run from anywhere: `python3 fixtures/viewers/generate.py`."""
+`webp`) and `godot` (its packs). Run from anywhere: `python3 fixtures/viewers/generate.py`."""
 
 import io
 import math
@@ -10,6 +10,7 @@ import shutil
 import struct
 import subprocess
 import tarfile
+import tempfile
 import zipfile
 import zlib
 
@@ -282,6 +283,42 @@ def zips():
 # ── Binary files (the hex view) ─────────────────────────────────────────
 
 
+PACKS = """extends SceneTree
+func _init():
+	var key := "00112233445566778899aabbccddeeff".repeat(2)
+	for encrypted in [false, true]:
+		var p := PCKPacker.new()
+		p.pck_start(OS.get_cmdline_user_args()[0 if not encrypted else 1], 32, key, encrypted)
+		p.add_file("res://project.binary", "res://a.txt")
+		p.add_file("res://icon.svg", "res://icon.svg")
+		p.add_file("res://scenes/main.tscn.remap", "res://a.txt")
+		p.add_file("res://scenes/levels/h\u00e9ros-1.scn", "res://a.txt")
+		p.add_file("res://scripts/player.gdc", "res://a.txt", true)
+		p.add_file("res://assets/music/theme.oggvorbisstr", "res://icon.svg")
+		p.add_file_removal("res://scenes/old.tscn")
+		p.flush()
+	quit()
+"""
+
+
+def packs():
+    """Godot's packs, written by the engine itself (`godot`, 4.8): one with
+    an encrypted file and one a patch removes, one whose list is encrypted."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, text in [
+            ("project.godot", "config_version=5\n"),
+            ("a.txt", "just some text\n"),
+            ("icon.svg", SVG_LOGO),
+            ("pack.gd", PACKS),
+        ]:
+            with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        made = [out("archives", "game.pck"), out("archives", "encrypted-list.pck")]
+        subprocess.run(
+            ["godot", "--headless", "--path", tmp, "-s", "pack.gd", "--", *made], check=True, capture_output=True
+        )
+
+
 def binaries():
     with open(out("binary", "every-byte.bin"), "wb") as f:
         f.write(bytes(range(256)) * 4)
@@ -304,5 +341,6 @@ if __name__ == "__main__":
     svgs()
     fonts()
     zips()
+    packs()
     binaries()
     print("made", sum(len(f) for _, _, f in os.walk(HERE)), "files in", HERE)

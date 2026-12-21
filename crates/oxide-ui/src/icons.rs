@@ -365,7 +365,7 @@ pub fn for_file(name: &str) -> &'static Icon {
         "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" | "webp" | "bmp" => image(),
         // Zip and its kin: what the archive viewer opens (D-546).
         "zip" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "7z" | "jar" | "war" | "ear" | "whl"
-        | "epub" | "nupkg" | "vsix" | "apk" | "aar" | "xpi" => archive(),
+        | "epub" | "nupkg" | "vsix" | "apk" | "aar" | "xpi" | "pck" => archive(),
         // What the font viewer opens, and the web's fonts (D-547).
         "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2" => font(),
         "ini" | "cfg" | "conf" | "properties" | "env" => config(),

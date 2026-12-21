@@ -9,7 +9,8 @@
 //! - **Fonts** (TTF, OTF, TTC, OTC; `font`, D-545): Preview, Quick Brown
 //!   Fox and Repertoire, in sections that fold, drawn in the font itself.
 //! - **Archives** (zip and its kin: jar, war, whl, nupkg, vsix, apk, aar,
-//!   epub; tar, tar.gz/tgz): their entries as a tree, with sizes.
+//!   epub; tar, tar.gz/tgz) and Godot's packs (`pck`): their entries as a
+//!   tree, with sizes.
 //! - **Anything else that isn't text:** a hex view, read only (offset, 16
 //!   bytes, their ASCII), the first [`HEX_LIMIT`] bytes of a larger file.
 //!
@@ -21,6 +22,7 @@
 //! view's read-only editor is inside it.
 
 mod font;
+mod pck;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -67,6 +69,10 @@ fn is_tar(path: &Path) -> bool {
     name.ends_with(".tar") || name.ends_with(".tar.gz") || name.ends_with(".tgz")
 }
 
+fn is_pck(path: &Path) -> bool {
+    lower_ext(path) == "pck"
+}
+
 /// The viewer a file's name asks for (`None`: open it as text, unless its
 /// bytes aren't: see [`is_binary`]).
 pub fn kind_by_name(path: &Path) -> Option<Kind> {
@@ -75,7 +81,7 @@ pub fn kind_by_name(path: &Path) -> Option<Kind> {
         Some(Kind::Image)
     } else if FONTS.contains(&ext.as_str()) {
         Some(Kind::Font)
-    } else if ZIPS.contains(&ext.as_str()) || is_tar(path) {
+    } else if ZIPS.contains(&ext.as_str()) || is_pck(path) || is_tar(path) {
         Some(Kind::Archive)
     } else {
         None
@@ -819,11 +825,16 @@ fn open_as(tree: &mut WidgetTree, path: &Path, kind: Kind) -> Result<WidgetId, S
             font::open(tree, &data, len)
         }
         Kind::Archive => {
-            let entries = archive_entries(path)?;
-            let files = entries.iter().filter(|e| !e.0.ends_with('/')).count();
-            let total: u64 = entries.iter().map(|e| e.1).sum();
+            let (what, entries) = if is_pck(path) {
+                let pack = pck::read(path)?;
+                (format!("{} \u{b7} ", pack.name), pack.entries)
+            } else {
+                (String::new(), archive_entries(path)?)
+            };
+            let files = entries.iter().filter(|e| !e.name.ends_with('/')).count();
+            let total: u64 = entries.iter().map(|e| e.size).sum();
             let info = format!(
-                "{} \u{b7} {files} file{} \u{b7} {} unpacked",
+                "{what}{} \u{b7} {files} file{} \u{b7} {} unpacked",
                 bytes_text(len),
                 if files == 1 { "" } else { "s" },
                 bytes_text(total)
@@ -896,8 +907,19 @@ fn face_style(f: &oxide_render::FontFace) -> String {
     }
 }
 
-/// An archive's entries: path (folders end in `/`) and unpacked size.
-pub fn archive_entries(path: &Path) -> Result<Vec<(String, u64)>, String> {
+/// A file or folder in an archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Its path; folders end in `/`.
+    pub name: String,
+    /// Unpacked.
+    pub size: u64,
+    /// What's unusual about it (`encrypted`), shown before its size.
+    pub note: Option<&'static str>,
+}
+
+/// A zip's or a tar's entries.
+pub fn archive_entries(path: &Path) -> Result<Vec<Entry>, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     if is_tar(path) {
         let gz = !path.to_string_lossy().to_lowercase().ends_with(".tar");
@@ -918,7 +940,11 @@ pub fn archive_entries(path: &Path) -> Result<Vec<(String, u64)>, String> {
             if e.header().entry_type().is_dir() && !name.ends_with('/') {
                 name.push('/');
             }
-            out.push((name, e.header().size().unwrap_or(0)));
+            out.push(Entry {
+                name,
+                size: e.header().size().unwrap_or(0),
+                note: None,
+            });
         }
         return Ok(out);
     }
@@ -926,21 +952,27 @@ pub fn archive_entries(path: &Path) -> Result<Vec<(String, u64)>, String> {
     (0..z.len())
         .map(|i| {
             let e = z.by_index(i).map_err(|e| e.to_string())?;
-            Ok((e.name().map_err(|e| e.to_string())?.into_owned(), e.size()))
+            Ok(Entry {
+                name: e.name().map_err(|e| e.to_string())?.into_owned(),
+                size: e.size(),
+                note: None,
+            })
         })
         .collect()
 }
 
 /// The entries as a tree (folders first, by name), and each node's size.
-fn archive_tree(root: &str, entries: &[(String, u64)]) -> (Vec<Node>, Vec<Option<Vec<String>>>) {
+fn archive_tree(root: &str, entries: &[Entry]) -> (Vec<Node>, Vec<Option<Vec<String>>>) {
     use std::collections::BTreeMap;
     #[derive(Default)]
     struct Dir {
         dirs: BTreeMap<String, Dir>,
-        files: BTreeMap<String, u64>,
+        files: BTreeMap<String, (u64, Option<&'static str>)>,
     }
+    // A column for the notes only when there are any.
+    let notes = entries.iter().any(|e| e.note.is_some());
     let mut top = Dir::default();
-    for (name, size) in entries {
+    for Entry { name, size, note } in entries {
         let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty()).collect();
         let Some((last, dirs)) = parts.split_last() else {
             continue;
@@ -952,13 +984,14 @@ fn archive_tree(root: &str, entries: &[(String, u64)]) -> (Vec<Node>, Vec<Option
         if name.ends_with('/') {
             d.dirs.entry(last.to_string()).or_default();
         } else {
-            d.files.insert(last.to_string(), *size);
+            d.files.insert(last.to_string(), (*size, *note));
         }
     }
     let mut nodes = vec![node(root, 0, 0, true)];
     let mut details = vec![None];
     fn add(
         d: &Dir,
+        notes: bool,
         parent: u32,
         depth: u16,
         nodes: &mut Vec<Node>,
@@ -969,16 +1002,17 @@ fn archive_tree(root: &str, entries: &[(String, u64)]) -> (Vec<Node>, Vec<Option
             nodes[parent as usize].children.push(id);
             nodes.push(node(name, parent, depth, true));
             details.push(None);
-            add(sub, id, depth + 1, nodes, details);
+            add(sub, notes, id, depth + 1, nodes, details);
         }
-        for (name, size) in &d.files {
+        for (name, (size, note)) in &d.files {
             let id = nodes.len() as u32;
             nodes[parent as usize].children.push(id);
             nodes.push(node(name, parent, depth, false));
-            details.push(Some(vec![bytes_text(*size)]));
+            let note = notes.then(|| note.unwrap_or_default().to_string());
+            details.push(Some(note.into_iter().chain([bytes_text(*size)]).collect()));
         }
     }
-    add(&top, 0, 1, &mut nodes, &mut details);
+    add(&top, notes, 0, 1, &mut nodes, &mut details);
     (nodes, details)
 }
 
@@ -1170,6 +1204,7 @@ mod tests {
         assert_eq!(kind_by_name(Path::new("Inter.ttf")), Some(Kind::Font));
         assert_eq!(kind_by_name(Path::new("lib.jar")), Some(Kind::Archive));
         assert_eq!(kind_by_name(Path::new("src.tar.gz")), Some(Kind::Archive));
+        assert_eq!(kind_by_name(Path::new("game.pck")), Some(Kind::Archive));
         assert_eq!(kind_by_name(Path::new("main.rs")), None);
         let dir = std::env::temp_dir().join("oxide-viewers-kinds");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1215,7 +1250,13 @@ mod tests {
         let (nodes, details) = archive_tree("a.zip", &entries);
         let names: Vec<&str> = nodes.iter().map(|n| &*n.name).collect();
         assert_eq!(names, ["a.zip", "src", "main.rs", "README.md"]);
-        assert_eq!(details[2].as_ref().unwrap()[0], "13 B");
+        assert_eq!(details[2].as_ref().unwrap()[..], ["13 B"]);
+        // One with a note: a column of them for every file.
+        let mut entries = entries;
+        entries[1].note = Some("encrypted");
+        let (_, details) = archive_tree("a.zip", &entries);
+        assert_eq!(details[2].as_ref().unwrap()[..], ["encrypted", "13 B"]);
+        assert_eq!(details[3].as_ref().unwrap()[..], ["", "4 B"]);
     }
 
     #[test]
