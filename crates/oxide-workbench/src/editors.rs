@@ -303,12 +303,18 @@ pub(crate) fn decode_bytes(data: &[u8], svg: Option<bool>) -> Option<Decoded> {
     if svg.unwrap_or_else(|| crate::web_images::looks_svg(data)) {
         return String::from_utf8(data.to_vec()).ok().map(Decoded::Svg);
     }
-    let img = image::load_from_memory(data).ok()?.into_rgba8();
-    let (width, height) = img.dimensions();
+    let (pixels, width, height) = match crate::viewers::icns::largest(data) {
+        Some(icon) => icon,
+        None => {
+            let img = image::load_from_memory(data).ok()?.into_rgba8();
+            let (width, height) = img.dimensions();
+            (img.into_raw(), width, height)
+        }
+    };
     Some(Decoded::Pixels(oxide_render::Frame {
         width,
         height,
-        pixels: img.into_raw().into(),
+        pixels: pixels.into(),
         dirty: None,
     }))
 }

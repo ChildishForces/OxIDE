@@ -68,6 +68,8 @@ bzip2 = "0.6"
 # Images opened in the editor (D-532): pure Rust decoders, only these.
 pulldown-cmark = { version = "0.13", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+# JPEG 2000 pictures inside .icns files (OS X 10.5 to 10.6 wrote them).
+hayro-jpeg2000 = { version = "0.6", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 # Signals to a run's process group (Stop, D-181).
