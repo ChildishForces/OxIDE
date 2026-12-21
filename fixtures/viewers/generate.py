@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Makes the viewers fixture's files (D-538). Python's standard library,
-plus macOS's `sips` (JPEG, GIF, BMP, ICO) and `cwebp` (WebP, Homebrew's
+plus macOS's `sips` (JPEG, GIF, BMP, ICO, JPEG 2000), `iconutil` (ICNS) and `cwebp` (WebP, Homebrew's
 `webp`). Run from anywhere: `python3 fixtures/viewers/generate.py`."""
 
 import datetime
@@ -12,6 +12,7 @@ import shutil
 import struct
 import subprocess
 import tarfile
+import tempfile
 import zipfile
 import zlib
 
@@ -122,6 +123,99 @@ def images():
     # Not an image at all, by its name.
     with open(out("images", "empty.png"), "wb") as f:
         pass
+
+
+def rows(size, pixel):
+    return [pixel(x, y) for y in range(size) for x in range(size)]
+
+
+def icns_entry(kind, data):
+    return kind + struct.pack(">I", len(data) + 8) + data
+
+
+def packed(plane):
+    """Apple's run-length packing of one channel."""
+    data, i, n = bytearray(), 0, len(plane)
+    literal = bytearray()
+
+    def flush():
+        while literal:
+            data.append(min(len(literal), 128) - 1)
+            data.extend(literal[:128])
+            del literal[:128]
+
+    while i < n:
+        k = 1
+        while i + k < n and k < 130 and plane[i + k] == plane[i]:
+            k += 1
+        if k >= 3:
+            flush()
+            data.extend([k + 125, plane[i]])
+        else:
+            literal.extend(plane[i : i + k])
+        i += k
+    flush()
+    return bytes(data)
+
+
+def bits(flags):
+    return bytes(sum(f << (7 - i) for i, f in enumerate(flags[k : k + 8])) for k in range(0, len(flags), 8))
+
+
+def classic(size, names):
+    """The 1, 4 and 8-bit icons of a size: a red ring with a black edge."""
+    px = rows(size, ring(size, size))
+    shown = [int(p[3] > 127) for p in px]
+    dark = [int(s and p[0] < 128) for s, p in zip(shown, px)]
+    four = [15 if d else 3 if s else 0 for d, s in zip(dark, shown)]
+    eight = [255 if d else 35 if s else 0 for d, s in zip(dark, shown)]
+    return [
+        icns_entry(names[0], bits(dark) + bits(shown)),
+        icns_entry(names[1], bytes(four[i] << 4 | four[i + 1] for i in range(0, len(four), 2))),
+        icns_entry(names[2], bytes(eight)),
+    ]
+
+
+def icons():
+    """Apple icon files: iconutil's, and one with every way a picture is
+    stored (OxIDE reads each itself)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        iconset = os.path.join(tmp, "icon.iconset")
+        os.mkdir(iconset)
+        for size in (16, 32, 128, 256):
+            for scale in (1, 2):
+                n = size * scale
+                name = f"icon_{size}x{size}{'@2x' if scale == 2 else ''}.png"
+                png(os.path.join(iconset, name), n, n, ring(n, n))
+        subprocess.run(["iconutil", "-c", "icns", iconset, "-o", out("images", "icon.icns")], check=True)
+
+        def file(size):
+            p = os.path.join(tmp, f"{size}.png")
+            png(p, size, size, ring(size, size))
+            return p
+
+        def read(p):
+            with open(p, "rb") as f:
+                return f.read()
+
+        jp2 = os.path.join(tmp, "256.jp2")
+        subprocess.run(
+            ["sips", "-s", "format", "jp2", file(256), "--out", jp2], check=True, capture_output=True
+        )
+        parts = [icns_entry(b"ic08", read(jp2)), icns_entry(b"ic12", read(file(64)))]
+        for size, kind, mask, head in [(128, b"it32", b"t8mk", bytes(4)), (48, b"ih32", b"h8mk", b"")]:
+            px = rows(size, ring(size, size))
+            parts.append(icns_entry(kind, head + b"".join(packed([p[c] for p in px]) for c in range(3))))
+            parts.append(icns_entry(mask, bytes(p[3] for p in px)))
+        px = [(p[3], *(p[c] * p[3] // 255 for c in range(3))) for p in rows(32, ring(32, 32))]
+        parts.append(icns_entry(b"ic05", b"ARGB" + b"".join(packed([p[c] for p in px]) for c in range(4))))
+        parts += classic(16, (b"ics#", b"ics4", b"ics8"))
+        # The dark look: an icon file of its own inside.
+        parts.append(icns_entry(b"\xfd\xd9\x2f\xa8", icns_entry(b"ic11", read(file(32))) + icns_entry(b"ic07", read(file(128)))))
+        with open(out("images", "icon-every-kind.icns"), "wb") as f:
+            f.write(icns_entry(b"icns", b"".join(parts)))
+        with open(out("images", "broken.icns"), "wb") as f:
+            f.write(icns_entry(b"icns", icns_entry(b"ic07", b"not really an image\n" * 4)))
 
 
 # ── SVG (opens as XML with its picture beside it) ───────────────────────
@@ -335,6 +429,7 @@ def binaries():
 
 if __name__ == "__main__":
     images()
+    icons()
     svgs()
     fonts()
     zips()

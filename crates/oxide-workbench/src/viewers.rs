@@ -6,6 +6,7 @@
 //!   Fit; a wheel, a trackpad or a pinch zooms about the pointer, a drag
 //!   pans (D-540 to D-543); shrunk by area averaging (D-541). An info
 //!   line: format, size in pixels, file size.
+//! - **Apple icon files** (`icns`): an image, its sizes in a menu.
 //! - **Fonts** (TTF, OTF, TTC, OTC; `font`, D-545): Preview, Quick Brown
 //!   Fox and Repertoire, in sections that fold, drawn in the font itself.
 //! - **Archives** (zip and its kin: jar, war, whl, nupkg, vsix, apk, aar,
@@ -21,6 +22,7 @@
 //! view's read-only editor is inside it.
 
 mod font;
+pub(crate) mod icns;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -45,7 +47,7 @@ pub enum Kind {
     Binary,
 }
 
-const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
+const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns"];
 const FONTS: &[&str] = &["ttf", "otf", "ttc", "otc"];
 const ZIPS: &[&str] = &[
     "zip", "jar", "war", "ear", "whl", "nupkg", "vsix", "apk", "aar", "epub", "xpi",
@@ -792,6 +794,9 @@ fn open_as(tree: &mut WidgetTree, path: &Path, kind: Kind) -> Result<WidgetId, S
     match kind {
         Kind::Image => {
             let data = std::fs::read(path).map_err(|e| e.to_string())?;
+            if icns::is_icns(&data) {
+                return icns::open(tree, &data, len, &name);
+            }
             let format = image::guess_format(&data).map_err(|e| e.to_string())?;
             let img =
                 image::load_from_memory_with_format(&data, format).map_err(|e| e.to_string())?;
@@ -1039,16 +1044,21 @@ enum Other {
 /// A viewer tab's container and its toolbar: the info line at the left
 /// (what goes at the right is the viewer's), a hairline under it (D-544).
 fn bar_host(tree: &mut WidgetTree, info: &str) -> (WidgetId, WidgetId) {
-    let host = tree.add(Panel::new(Style {
+    let host = column_host(tree);
+    let (bar, _) = header(tree, host, info);
+    (host, bar)
+}
+
+/// A viewer tab's container, empty.
+fn column_host(tree: &mut WidgetTree) -> WidgetId {
+    tree.add(Panel::new(Style {
         flex_direction: FlexDirection::Column,
         size: oxide_ui::kit::taffy::Size {
             width: Dimension::percent(1.0),
             height: Dimension::percent(1.0),
         },
         ..Default::default()
-    }));
-    let (bar, _) = header(tree, host, info);
-    (host, bar)
+    }))
 }
 
 /// A viewer's header in the column `host` (D-544; previews' too, D-1112):
@@ -1112,6 +1122,38 @@ pub(crate) fn header(tree: &mut WidgetTree, host: WidgetId, info: &str) -> (Widg
     (bar, label)
 }
 
+/// A picture's zoom buttons at the toolbar's right.
+fn zoom_buttons(tree: &mut WidgetTree, bar: WidgetId, view: WidgetId) {
+    // Small icon buttons, with their names as tooltips (D-544).
+    let acts: [ZoomAct; 4] = [
+        |p| p.zoom_by(1.0 / 1.25),
+        |p| p.zoom_by(1.25),
+        Picture::actual_size,
+        Picture::fit,
+    ];
+    tree.add_child(
+        bar,
+        IconBar::new(vec![
+            (
+                oxide_ui::icons::general_zoom_out().clone(),
+                "Zoom Out".into(),
+            ),
+            (oxide_ui::icons::general_zoom_in().clone(), "Zoom In".into()),
+            (
+                oxide_ui::icons::general_actual_zoom().clone(),
+                "Actual Size".into(),
+            ),
+            (oxide_ui::icons::general_fit_content().clone(), "Fit".into()),
+        ])
+        .small_hover()
+        .on_click(move |cx, i| {
+            if let Some(p) = cx.widget_mut::<Picture>(view) {
+                acts[i](p);
+            }
+        }),
+    );
+}
+
 /// The tab's container: an info line (with the picture's zoom buttons),
 /// then the picture or the other view.
 fn with_bar(
@@ -1124,34 +1166,7 @@ fn with_bar(
     match (picture, other) {
         (Some(p), _) => {
             let view = tree.add_child(host, p);
-            // Small icon buttons, with their names as tooltips (D-544).
-            let acts: [ZoomAct; 4] = [
-                |p| p.zoom_by(1.0 / 1.25),
-                |p| p.zoom_by(1.25),
-                Picture::actual_size,
-                Picture::fit,
-            ];
-            tree.add_child(
-                bar,
-                IconBar::new(vec![
-                    (
-                        oxide_ui::icons::general_zoom_out().clone(),
-                        "Zoom Out".into(),
-                    ),
-                    (oxide_ui::icons::general_zoom_in().clone(), "Zoom In".into()),
-                    (
-                        oxide_ui::icons::general_actual_zoom().clone(),
-                        "Actual Size".into(),
-                    ),
-                    (oxide_ui::icons::general_fit_content().clone(), "Fit".into()),
-                ])
-                .small_hover()
-                .on_click(move |cx, i| {
-                    if let Some(p) = cx.widget_mut::<Picture>(view) {
-                        acts[i](p);
-                    }
-                }),
-            );
+            zoom_buttons(tree, bar, view);
         }
         (None, Some(Other::Tree(t))) => {
             tree.add_child(host, *t);
