@@ -8,6 +8,7 @@ A project to try OxIDE's viewers on (D-532, D-538): open this folder and open ea
 | `svg/` | SVG opens as XML with its picture beside it: `logo.svg` (a gradient, strokes), `diagram.svg` (text, opacity), `broken.svg` (an unclosed element) |
 | `fonts/` | `Inter-Regular.ttf`, `Inter-Bold.ttf`; `InterVariable.ttf`, a variable font (weight 100 to 900, optical size 14 to 32: the toolbar's sliders; Inter 4.1's, downloaded, not made by `generate.py`, D-557); `Inter-Family.ttc`, a collection of three faces (Regular, Medium, Bold); `broken.ttf`. Inter is under the SIL Open Font License (`fonts/LICENSE.txt`), copied from `crates/oxide-render/fonts` |
 | `archives/` | `sample.zip`, `sample.tar`, `sample.tar.gz`, `sample.tgz`: the same tree (folders five deep, an empty folder, a 293 KB entry, a name in three scripts). Zip's kin by extension: `app.jar`, `sample_pkg-1.0-py3-none-any.whl`, `book.epub`. `many-entries.zip` (1,000 files in 20 folders), `empty.zip`, `broken.zip` |
+| `plists/` | Apple's property lists: `Info.plist` (XML) and `binary.plist` (the same values in the binary format: opens as XML, saves as binary, the status bar names the encoding); `broken.plist` (binary, cut short: the hex view) |
 | `binary/` | The hex view: `every-byte.bin` (0x00 to 0xFF, four times), `mixed.dat` (a header, numbers, ASCII), `no-extension` (binary by its content), `over-4mib.bin` (4.25 MiB, over the view's 4 MiB limit). `actually-text.bin` is text, and should open in the text editor |
 
 ## Shaders (`shaders/`, D-552)

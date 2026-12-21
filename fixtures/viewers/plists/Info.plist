@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Fixture</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.example.fixture</string>
+	<key>CFBundleVersion</key>
+	<string>42</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 A &amp; B</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Notes</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>note</string>
+				<string>txt</string>
+			</array>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Pictures</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>png</string>
+			</array>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+		</dict>
+	</array>
+	<key>Settings</key>
+	<dict>
+		<key>Ratio</key>
+		<real>0.75</real>
+		<key>Retries</key>
+		<integer>3</integer>
+		<key>Offset</key>
+		<integer>-12</integer>
+		<key>LastOpened</key>
+		<date>2026-01-31T09:30:00Z</date>
+		<key>Bookmark</key>
+		<data>
+		AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKiss
+		LS4vMDEyMzQ1Njc4OTo7PD0+Pw==
+		</data>
+		<key>Empty</key>
+		<dict/>
+	</dict>
+</dict>
+</plist>

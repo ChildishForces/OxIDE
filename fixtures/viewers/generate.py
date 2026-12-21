@@ -3,9 +3,11 @@
 plus macOS's `sips` (JPEG, GIF, BMP, ICO) and `cwebp` (WebP, Homebrew's
 `webp`). Run from anywhere: `python3 fixtures/viewers/generate.py`."""
 
+import datetime
 import io
 import math
 import os
+import plistlib
 import shutil
 import struct
 import subprocess
@@ -282,6 +284,38 @@ def zips():
 # ── Binary files (the hex view) ─────────────────────────────────────────
 
 
+def plists():
+    """Apple's property lists: the same values in XML and in binary."""
+    values = {
+        "CFBundleName": "Fixture",
+        "CFBundleIdentifier": "com.example.fixture",
+        "CFBundleVersion": "42",
+        "LSMinimumSystemVersion": "13.0",
+        "NSHighResolutionCapable": True,
+        "NSHumanReadableCopyright": "Copyright \u00a9 2026 A & B",
+        "CFBundleDocumentTypes": [
+            {"CFBundleTypeName": "Notes", "CFBundleTypeExtensions": ["note", "txt"], "LSHandlerRank": "Owner"},
+            {"CFBundleTypeName": "Pictures", "CFBundleTypeExtensions": ["png"], "LSHandlerRank": "Alternate"},
+        ],
+        "Settings": {
+            "Ratio": 0.75,
+            "Retries": 3,
+            "Offset": -12,
+            "LastOpened": datetime.datetime(2026, 1, 31, 9, 30),
+            "Bookmark": bytes(range(64)),
+            "Empty": {},
+        },
+    }
+    for name, fmt in [("Info.plist", plistlib.FMT_XML), ("binary.plist", plistlib.FMT_BINARY)]:
+        with open(out("plists", name), "wb") as f:
+            plistlib.dump(values, f, fmt=fmt, sort_keys=False)
+    # Cut short: the hex view.
+    with open(out("plists", "binary.plist"), "rb") as f:
+        whole = f.read()
+    with open(out("plists", "broken.plist"), "wb") as f:
+        f.write(whole[:200])
+
+
 def binaries():
     with open(out("binary", "every-byte.bin"), "wb") as f:
         f.write(bytes(range(256)) * 4)
@@ -304,5 +338,6 @@ if __name__ == "__main__":
     svgs()
     fonts()
     zips()
+    plists()
     binaries()
     print("made", sum(len(f) for _, _, f in os.walk(HERE)), "files in", HERE)

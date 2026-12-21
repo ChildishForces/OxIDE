@@ -10,6 +10,7 @@ The reference throughout is IntelliJ (RustRover's look where they differ), with 
 
 - The rope is ropey 1.6 (2.0 was in beta when chosen). Positions are char indices, converted to byte offsets within a line for shaping (`line_col_to_byte`, `line_byte_to_col`). Revisit for a SumTree if multi-cursor anchors need it (D-035).
 - Text is `\n` in memory and saved with the file's own line separator (`oxide_text::{decode, encode, read_text}`); every read that is compared with a buffer decodes the same way. Encodings are UTF-8 (a BOM detected and kept) and UTF-16LE/BE by BOM (`oxide_text::Encoding`), the maintainer's choice over legacy encodings. A file that isn't valid in a supported encoding is never overwritten by workspace edits (D-146, D-150, maintainer).
+- **A binary format edited as text** (D-1797849471) is an encoding too: a language registers an `oxide_text::BinaryFormat` (magic bytes, `decode`, `encode`), and everything that goes through `decode`, `encode` and `read_text` (the editor, diffs, staging, search, reloads) handles its files. `encode` never loses text: what the format can't say is written as UTF-8 (`encode_or_text` says why), and `reload_changed` doesn't take that for a conversion. Read and write files' text through `oxide_text`, never `std::fs::read_to_string`, or these files break.
 - Indentation is detected per file (2, 4 or 8 spaces, or tabs) and used by Tab, Enter and Backspace; when `detected_indent` can't tell, the configured indent applies (D-146, D-160).
 
 ### Shared documents and views

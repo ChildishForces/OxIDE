@@ -84,6 +84,57 @@ pub enum Encoding {
     Utf8Bom,
     Utf16Le,
     Utf16Be,
+    /// A binary format edited as text: see [`BinaryFormat`].
+    Binary(&'static BinaryFormat),
+}
+
+/// A binary format that says the same as a text one, so its files open,
+/// diff and are searched as that text, and are saved in the format again.
+/// Whoever knows it contributes it ([`register_binary_format`]).
+#[derive(Debug)]
+pub struct BinaryFormat {
+    /// As the status bar names it, among the encodings.
+    pub name: &'static str,
+    /// How its files begin.
+    pub magic: &'static [u8],
+    /// Files offered it as an encoding, whatever they're in now.
+    pub extensions: &'static [&'static str],
+    pub decode: fn(&[u8]) -> Result<String, String>,
+    /// Fails for text that isn't (yet) what the format can say.
+    pub encode: fn(&str) -> Result<Vec<u8>, String>,
+}
+
+impl PartialEq for BinaryFormat {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for BinaryFormat {}
+
+static BINARY_FORMATS: std::sync::RwLock<Vec<&'static BinaryFormat>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Files in this format are text from now on.
+pub fn register_binary_format(format: &'static BinaryFormat) {
+    let mut all = BINARY_FORMATS.write().unwrap_or_else(|e| e.into_inner());
+    if !all.contains(&format) {
+        all.push(format);
+    }
+}
+
+fn binary_formats() -> Vec<&'static BinaryFormat> {
+    BINARY_FORMATS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// The registered format these bytes begin as.
+pub fn binary_format(bytes: &[u8]) -> Option<&'static BinaryFormat> {
+    binary_formats()
+        .into_iter()
+        .find(|f| bytes.starts_with(f.magic))
 }
 
 impl Encoding {
@@ -101,7 +152,26 @@ impl Encoding {
             Encoding::Utf8Bom => "UTF-8 BOM",
             Encoding::Utf16Le => "UTF-16LE",
             Encoding::Utf16Be => "UTF-16BE",
+            Encoding::Binary(f) => f.name,
         }
+    }
+
+    /// The encodings to offer for the file at `path`, in `self` now: the
+    /// text ones, and the binary formats its extension or `self` names.
+    pub fn choices(self, path: &Path) -> Vec<Encoding> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let named = |f: &&'static BinaryFormat| {
+            self == Encoding::Binary(f) || f.extensions.iter().any(|x| x.eq_ignore_ascii_case(ext))
+        };
+        Self::ALL
+            .into_iter()
+            .chain(
+                binary_formats()
+                    .into_iter()
+                    .filter(named)
+                    .map(Encoding::Binary),
+            )
+            .collect()
     }
 }
 
@@ -122,21 +192,27 @@ const BOM: &str = "\u{feff}";
 
 /// Why a file can't be read as text.
 #[derive(Debug)]
-pub struct DecodeError(pub &'static str);
+pub struct DecodeError(pub std::borrow::Cow<'static, str>);
 
 impl std::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
+        f.write_str(&self.0)
     }
 }
 
 impl std::error::Error for DecodeError {}
 
+impl From<&'static str> for DecodeError {
+    fn from(why: &'static str) -> Self {
+        Self(why.into())
+    }
+}
+
 /// UTF-16 code units from `bytes` (after the BOM), `le` or big-endian.
 fn utf16(bytes: &[u8], le: bool) -> Result<String, DecodeError> {
     let (pairs, rest) = bytes.as_chunks::<2>();
     if !rest.is_empty() {
-        return Err(DecodeError("not valid UTF-16 (odd length)"));
+        return Err("not valid UTF-16 (odd length)".into());
     }
     let units = pairs.iter().map(|&p| {
         if le {
@@ -147,7 +223,7 @@ fn utf16(bytes: &[u8], le: bool) -> Result<String, DecodeError> {
     });
     char::decode_utf16(units)
         .collect::<Result<String, _>>()
-        .map_err(|_| DecodeError("not valid UTF-16"))
+        .map_err(|_| "not valid UTF-16".into())
 }
 
 /// The text with `\n` line ends, and the file's format. The line ending is
@@ -155,11 +231,14 @@ fn utf16(bytes: &[u8], le: bool) -> Result<String, DecodeError> {
 /// detected from the lines' leading whitespace.
 pub fn decode(bytes: &[u8]) -> Result<(String, FileFormat), DecodeError> {
     let (encoding, owned) = match bytes {
+        _ if let Some(f) = binary_format(bytes) => (
+            Encoding::Binary(f),
+            (f.decode)(bytes).map_err(|why| DecodeError(why.into()))?,
+        ),
         [0xff, 0xfe, rest @ ..] => (Encoding::Utf16Le, utf16(rest, true)?),
         [0xfe, 0xff, rest @ ..] => (Encoding::Utf16Be, utf16(rest, false)?),
         _ => {
-            let text =
-                std::str::from_utf8(bytes).map_err(|_| DecodeError("not UTF-8 or UTF-16 text"))?;
+            let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 or UTF-16 text")?;
             match text.strip_prefix(BOM) {
                 Some(rest) => (Encoding::Utf8Bom, rest.to_string()),
                 None => (Encoding::Utf8, text.to_string()),
@@ -195,6 +274,23 @@ pub fn decode(bytes: &[u8]) -> Result<(String, FileFormat), DecodeError> {
 
 /// The file's bytes for `text` (with `\n` line ends) in `format`.
 pub fn encode(text: &str, format: &FileFormat) -> Vec<u8> {
+    encode_or_text(text, format).0
+}
+
+/// [`encode`], and why the bytes are the text itself when they had to be:
+/// text a [`BinaryFormat`] can't say (it's half typed) is written as it
+/// is, in UTF-8, rather than lost or refused.
+pub fn encode_or_text(text: &str, format: &FileFormat) -> (Vec<u8>, Option<String>) {
+    if let Encoding::Binary(f) = format.encoding {
+        return match (f.encode)(text) {
+            Ok(bytes) => (bytes, None),
+            Err(why) => (text.as_bytes().to_vec(), Some(why)),
+        };
+    }
+    (encode_text(text, format), None)
+}
+
+fn encode_text(text: &str, format: &FileFormat) -> Vec<u8> {
     let mut out = String::with_capacity(text.len() + 3);
     if format.encoding != Encoding::Utf8 {
         out.push_str(BOM);
@@ -204,7 +300,7 @@ pub fn encode(text: &str, format: &FileFormat) -> Vec<u8> {
         e => out.push_str(&text.replace('\n', e.as_str())),
     }
     match format.encoding {
-        Encoding::Utf8 | Encoding::Utf8Bom => out.into_bytes(),
+        Encoding::Utf8 | Encoding::Utf8Bom | Encoding::Binary(_) => out.into_bytes(),
         Encoding::Utf16Le => out.encode_utf16().flat_map(u16::to_le_bytes).collect(),
         Encoding::Utf16Be => out.encode_utf16().flat_map(u16::to_be_bytes).collect(),
     }
@@ -285,6 +381,48 @@ mod tests {
             assert!(!text.contains('\r'));
             assert_eq!(encode(&text, &f), bytes.as_bytes());
         }
+    }
+
+    /// A registered binary format is text to every reader, and binary
+    /// again when written; text it can't say is written as it is.
+    #[test]
+    fn a_binary_format_reads_as_its_text() {
+        static LOUD: BinaryFormat = BinaryFormat {
+            name: "Loud",
+            magic: b"LOUD\0",
+            extensions: &["loud"],
+            decode: |b| match std::str::from_utf8(&b[5..]) {
+                Ok(s) if !s.is_empty() => Ok(s.to_lowercase()),
+                _ => Err("nothing in it".into()),
+            },
+            encode: |t| match t.contains('?') {
+                true => Err("a question".into()),
+                false => Ok([b"LOUD\0", t.to_uppercase().as_bytes()].concat()),
+            },
+        };
+        register_binary_format(&LOUD);
+        register_binary_format(&LOUD);
+        let (text, mut f) = decode(b"LOUD\0A\n").unwrap();
+        assert_eq!((text.as_str(), f.encoding_label()), ("a\n", "Loud"));
+        assert_eq!(encode("b\n", &f), b"LOUD\0B\n");
+        let (bytes, why) = encode_or_text("b?\n", &f);
+        assert_eq!(
+            (&bytes[..], why.as_deref()),
+            (&b"b?\n"[..], Some("a question"))
+        );
+        assert_eq!(decode(b"LOUD\0").unwrap_err().to_string(), "nothing in it");
+        // Offered where it belongs, once: to its extension's files, and
+        // to a file already in it.
+        let offered = |e: Encoding, p: &str| {
+            let all = e.choices(Path::new(p));
+            all.iter().filter(|e| e.label() == "Loud").count()
+        };
+        assert_eq!(offered(Encoding::Utf8, "a.LOUD"), 1);
+        assert_eq!(offered(Encoding::Utf8, "a.txt"), 0);
+        assert_eq!(offered(f.encoding, "a.txt"), 1);
+        // Converted to plain text.
+        f.encoding = Encoding::Utf8;
+        assert_eq!(encode("b\n", &f), b"b\n");
     }
 
     #[test]

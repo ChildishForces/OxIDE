@@ -357,7 +357,8 @@ pub fn for_file(name: &str) -> &'static Icon {
         "md" | "markdown" => markdown(),
         "toml" => toml(),
         "yaml" | "yml" => yaml(),
-        "xml" | "plist" => xml(),
+        "xml" | "plist" | "entitlements" | "stringsdict" | "xcprivacy" | "mobileconfig"
+        | "webloc" => xml(),
         "html" | "htm" => html(),
         "css" | "scss" | "less" => css(),
         "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" => script(),

@@ -23383,8 +23383,12 @@ impl Workbench {
                 continue;
             };
             let mine = e.buffer.format();
+            // Our own save of text its binary format couldn't say, left as
+            // text: it's still to be saved in that format.
+            let unsaid = || oxide_text::encode_or_text(&disk, &mine).1.is_some();
             if e.buffer.saved_hash() == Some(oxide_text::hash_text(&disk))
-                && (mine.line_ending, mine.encoding) == (format.line_ending, format.encoding)
+                && ((mine.line_ending, mine.encoding) == (format.line_ending, format.encoding)
+                    || unsaid())
             {
                 continue;
             }
@@ -26830,7 +26834,10 @@ impl Workbench {
                     self.line_endings.show(tree, anchor, rows, at);
                 }
                 Button::Encoding => {
-                    let rows: Vec<(String, oxide_text::Encoding)> = oxide_text::Encoding::ALL
+                    let path = self.editors.active().map(|d| d.path.clone());
+                    let rows: Vec<(String, oxide_text::Encoding)> = f
+                        .encoding
+                        .choices(&path.unwrap_or_default())
                         .into_iter()
                         .map(|e| (e.label().to_string(), e))
                         .collect();
@@ -50281,6 +50288,68 @@ but your token has only been granted the: ['repo'] scopes."
         wb.reload_changed(&mut tree, std::slice::from_ref(&a));
         assert!(wb.editors.docs.is_empty());
         let _ = status(&mut tree, &wb);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A binary format edited as text: it opens in the editor, not the hex
+    /// view, saves in its format, and keeps it through a save of text the
+    /// format can't say (half typed), which is written as it is.
+    #[test]
+    fn a_binary_format_edits_as_text_and_saves_as_itself() {
+        static SHOUT: oxide_text::BinaryFormat = oxide_text::BinaryFormat {
+            name: "Shout",
+            magic: b"SHOUT\0",
+            extensions: &[],
+            decode: |b| match std::str::from_utf8(&b[6..]) {
+                Ok(s) if !s.is_empty() => Ok(s.to_lowercase()),
+                _ => Err("nothing in it".into()),
+            },
+            encode: |t| match t.contains('?') {
+                true => Err("a question".into()),
+                false => Ok([b"SHOUT\0", t.to_uppercase().as_bytes()].concat()),
+            },
+        };
+        oxide_text::register_binary_format(&SHOUT);
+        let (mut tree, mut wb, dir) = bench();
+        let a = dir.join("a.shout");
+        std::fs::write(&a, b"SHOUT\0HEY\n").unwrap();
+        wb.open(&mut tree, &a).unwrap();
+        let editor = wb.editors.docs[0].editor;
+        let edit = |tree: &mut WidgetTree, text: &str| {
+            let e = tree.get_mut::<EditorView>(editor).unwrap();
+            let n = e.buffer.len_chars();
+            e.buffer.apply_edits(vec![(0..n, text.into())], 0);
+            e.save();
+            e.status.clone().unwrap_or_default()
+        };
+        let label = |tree: &mut WidgetTree| {
+            let e = tree.get_mut::<EditorView>(editor).unwrap();
+            e.buffer.format().encoding_label()
+        };
+        assert_eq!(label(&mut tree), "Shout");
+        edit(&mut tree, "you\n");
+        assert_eq!(std::fs::read(&a).unwrap(), b"SHOUT\0YOU\n");
+        // Half typed: kept as text, and said so. The watcher seeing our
+        // save doesn't take it for a conversion.
+        let status = edit(&mut tree, "you?\n");
+        assert!(
+            status.ends_with("as text, not as Shout: a question"),
+            "{status}"
+        );
+        assert_eq!(std::fs::read(&a).unwrap(), b"you?\n");
+        wb.reload_changed(&mut tree, std::slice::from_ref(&a));
+        assert_eq!(label(&mut tree), "Shout");
+        edit(&mut tree, "you!\n");
+        assert_eq!(std::fs::read(&a).unwrap(), b"SHOUT\0YOU!\n");
+        // Another app converting it is one.
+        std::fs::write(&a, b"you!\n").unwrap();
+        wb.reload_changed(&mut tree, std::slice::from_ref(&a));
+        assert_eq!(label(&mut tree), "UTF-8");
+        // One that can't be read is bytes, as any binary file.
+        let b = dir.join("b.shout");
+        std::fs::write(&b, b"SHOUT\0").unwrap();
+        assert!(viewers::is_binary(&b));
+        wb.open(&mut tree, &b).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -7207,7 +7207,8 @@ impl EditorView {
             self.buffer.set_final_newline(on);
         }
         // In the file's own line separator and encoding (D-146).
-        let bytes = oxide_text::encode(&self.buffer.text(), &self.buffer.format());
+        let format = self.buffer.format();
+        let (bytes, not_encoded) = oxide_text::encode_or_text(&self.buffer.text(), &format);
         let written = if SAFE_WRITE.load(std::sync::atomic::Ordering::Relaxed) {
             write_safely(path, &bytes)
         } else {
@@ -7216,7 +7217,15 @@ impl EditorView {
         match written {
             Ok(()) => {
                 self.buffer.mark_saved();
-                self.status = Some(format!("Saved {}", path.display()));
+                self.status = Some(match not_encoded {
+                    None => format!("Saved {}", path.display()),
+                    // Text its binary format can't say, for now.
+                    Some(why) => format!(
+                        "Saved {} as text, not as {}: {why}",
+                        path.display(),
+                        format.encoding_label()
+                    ),
+                });
             }
             Err(e) => self.status = Some(format!("Save failed: {e}")),
         }

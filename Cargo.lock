@@ -8279,10 +8279,12 @@ dependencies = [
 name = "oxide-lang-xml"
 version = "0.3.4"
 dependencies = [
+ "base64 0.22.1",
  "oxide-lsp",
  "oxide-net",
  "oxide-render",
  "oxide-syntax",
+ "oxide-text",
  "oxide-ui",
  "oxide-workbench",
  "regex",
