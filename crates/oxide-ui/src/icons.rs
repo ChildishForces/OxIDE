@@ -363,7 +363,7 @@ pub fn for_file(name: &str) -> &'static Icon {
         "css" | "scss" | "less" => css(),
         "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" => script(),
         "sh" | "bash" | "zsh" | "fish" => shell(),
-        "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" | "webp" | "bmp" => image(),
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" | "icns" | "webp" | "bmp" => image(),
         // Zip and its kin: what the archive viewer opens (D-546).
         "zip" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "7z" | "jar" | "war" | "ear" | "whl"
         | "epub" | "nupkg" | "vsix" | "apk" | "aar" | "xpi" => archive(),
