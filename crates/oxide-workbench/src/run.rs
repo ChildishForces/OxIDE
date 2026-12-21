@@ -498,6 +498,9 @@ impl Widget for FindKeys {
 
 #[derive(Default)]
 pub struct Run {
+    /// The tool window sits at the bottom: its terminals' rows sit on its
+    /// bottom edge (D-1797855126), set by the workbench.
+    pub at_bottom: bool,
     /// Highlights tasks' styled output (D-801), set by the workbench.
     pub styler: Option<crate::console::Styler>,
     /// The theme the styled output was highlighted in.
@@ -1467,7 +1470,8 @@ impl Run {
             // A terminal run (D-638): its output drawn, and its end.
             if t.program.is_none() {
                 if let Some(v) = tree.get_mut_quiet::<oxide_terminal::TerminalView>(t.editor) {
-                    let rects = v.poll();
+                    let mut rects = v.set_bottom_aligned(self.at_bottom);
+                    rects.extend(v.poll());
                     if v.session.exited && !t.exited {
                         t.exited = true;
                         let code = v.session.exit_code;

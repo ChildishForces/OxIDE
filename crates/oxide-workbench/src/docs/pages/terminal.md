@@ -142,6 +142,8 @@ Typing scrolls back down to the prompt if you'd scrolled up.
 
 The terminal keeps 10,000 lines of scrollback per session.
 
+While the Terminal is at the bottom of the window, its text stays where it is as you drag the panel's top edge: a taller panel uncovers more of the scrollback above.
+
 ## Full-screen programs and the mouse
 
 Full-screen programs such as `less`, `vim` and `htop` work as they do in any terminal. On their screen, the scroll wheel sends arrow keys. Programs that use the mouse (`vim` with `mouse=a`, `htop`) get its clicks, drags, movement and scrolling; hold Shift to select text instead.

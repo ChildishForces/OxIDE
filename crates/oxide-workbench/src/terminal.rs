@@ -407,6 +407,9 @@ pub struct Terminal {
     /// Sessions moved to editor tabs (S12), and their titles and spinners
     /// as last told.
     in_editor: Vec<Tab>,
+    /// The tool window sits at the bottom, its top edge the one dragged:
+    /// its sessions' rows sit on its bottom edge (D-1797855126).
+    pub at_bottom: bool,
     /// Text for a program's session not open yet (D-913: a REPL's first
     /// lines), by its title.
     program_input: Vec<(String, String)>,
@@ -1165,6 +1168,17 @@ impl Terminal {
             self.request_new();
         }
         self.start_sessions(tree, cwd, wake, &mut out);
+        let grouped = self.groups.iter().flat_map(|g| &g.tabs);
+        for (t, bottom) in grouped
+            .map(|t| (t, self.at_bottom))
+            .chain(self.in_editor.iter().map(|t| (t, false)))
+        {
+            if let Some(v) = tree.get_mut_quiet::<TerminalView>(t.view) {
+                for r in v.set_bottom_aligned(bottom) {
+                    tree.invalidate(r);
+                }
+            }
+        }
         self.flush_program_input(tree);
         // The focus picks the current group.
         if let Some(f) = tree.focused()
@@ -3261,6 +3275,16 @@ mod tests {
         assert!(!tree.is_hidden(header), "one group: its tabs in the header");
         // Split and Move Right: the session in a group of its own.
         let first = t.groups[0].tabs[0].view;
+        // The tool window at the bottom: every session's rows on its
+        // bottom edge (D-1797855126); at a side, from the top.
+        for bottom in [true, false, true] {
+            t.at_bottom = bottom;
+            sync(&mut t, &mut tree, &dir);
+            for tab in &t.groups[0].tabs {
+                let v = tree.get_mut_quiet::<TerminalView>(tab.view).unwrap();
+                assert_eq!(v.bottom_aligned(), bottom);
+            }
+        }
         t.split(&mut tree, first, Axis::Horizontal, true);
         assert_eq!(tab_counts(&t), [1, 1]);
         assert!(tree.is_hidden(header), "several: each group its own tabs");
@@ -3292,6 +3316,9 @@ mod tests {
         t.move_to_editor(&mut tree, first, &mut out);
         assert_eq!(tab_counts(&t), [1]);
         let (pane, title) = out.to_editor[0].clone();
+        sync(&mut t, &mut tree, &dir);
+        let v = tree.get_mut_quiet::<TerminalView>(first).unwrap();
+        assert!(!v.bottom_aligned(), "in an editor tab: from the top");
         assert_eq!(title, "Local");
         assert!(t.is_pane(pane));
         assert_eq!(t.in_tool_window(first), None);

@@ -371,7 +371,13 @@ impl Session {
         }
         let size = Size { cols: 80, rows: 24 };
         let cell = (8, 16);
-        let pty = tty::new(&options, window_size(size, cell), 0)?;
+        // One at a time: macOS sometimes fails to open a pty (error -6)
+        // while another is being opened.
+        static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let pty = {
+            let _one = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+            tty::new(&options, window_size(size, cell), 0)?
+        };
         #[cfg(unix)]
         let pid = Some(pty.child().id() as i32);
         #[cfg(not(unix))]
@@ -574,7 +580,9 @@ impl Session {
     }
 
     /// Fit the grid (and the pty) to `cols` × `rows` cells of `cell` px.
-    fn resize(&mut self, size: Size, cell: (u16, u16)) {
+    /// With `keep_top`, rows added go under the text, the screen's top line
+    /// staying its top: alacritty fills them from the scrollback.
+    fn resize(&mut self, size: Size, cell: (u16, u16), keep_top: bool) {
         if size == self.size && cell == self.cell {
             return;
         }
@@ -582,7 +590,24 @@ impl Session {
         self.cell = cell;
         let mut term = self.term.lock();
         let base = self.line_base(term.grid());
+        let pulled = if keep_top && !term.mode().contains(TermMode::ALT_SCREEN) {
+            let grid = term.grid();
+            (size.rows.saturating_sub(grid.screen_lines())).min(grid.history_size())
+        } else {
+            0
+        };
         term.resize(size);
+        if pulled > 0 {
+            // Back into the scrollback, the selection and cursors along.
+            let screen = Line(0)..Line(size.rows as i32);
+            let selection = term.selection.take();
+            term.selection = selection.and_then(|s| s.rotate(&*term, &screen, pulled as i32));
+            let grid = term.grid_mut();
+            grid.scroll_up(&screen, pulled);
+            for c in [&mut grid.cursor, &mut grid.saved_cursor] {
+                c.point.line = Line((c.point.line.0 - pulled as i32).max(0));
+            }
+        }
         // Lines reflowed: ids start again past those given (D-855), and a
         // search runs again.
         self.lines.set((base + ID_JUMP, row_key(term.grid(), 0)));
@@ -1265,8 +1290,19 @@ pub struct TerminalView {
     /// display offset (logical px, whole device pixels, under a line):
     /// that much of the line above the top row shows (D-1797339683). The
     /// view's place in the scrollback is `(history - offset) × line - sub`
-    /// (`pos`).
+    /// (`pos`), less `lead` when that shows scrollback.
     sub: f32,
+    /// The view's top edge moves when it's resized (a tool window at the
+    /// bottom): its rows sit on its bottom edge (D-1797855126).
+    bottom: bool,
+    /// The room above the top row then: what's left of the height after
+    /// whole rows (logical px, whole device pixels, under a line). The
+    /// scrollback's end shows in it.
+    lead: f32,
+    /// The screen was cleared, or has room under its text, so it keeps to
+    /// the view's top though there's scrollback: the scrollback's size
+    /// then. Until a line scrolls off the screen.
+    top: Option<usize>,
     /// A mouse wheel's glide (as `ScrollView`'s, D-140), and what
     /// snapping to device pixels kept back from its steps.
     momentum: Momentum,
@@ -1327,6 +1363,29 @@ fn claims(options: &TerminalOptions, ks: &oxide_ui::kit::Keystroke, actions: &[A
         })
 }
 
+type TermGrid = alacritty_terminal::grid::Grid<alacritty_terminal::term::cell::Cell>;
+
+/// Whether screen line `line` holds nothing.
+fn blank(grid: &TermGrid, line: i32) -> bool {
+    (0..grid.columns()).all(|c| {
+        use alacritty_terminal::grid::GridCell;
+        grid[Line(line)][Column(c)].is_empty()
+    })
+}
+
+/// Whether the screen's last line is in use.
+fn foot_used(grid: &TermGrid) -> bool {
+    let last = grid.bottommost_line().0;
+    grid.cursor.point.line.0 == last || !blank(grid, last)
+}
+
+/// Whether the screen was just cleared (⌃L): the cursor at its top, in a
+/// prompt of up to three lines, and nothing under it.
+fn cleared(grid: &TermGrid) -> bool {
+    let (at, last) = (grid.cursor.point.line.0, grid.bottommost_line().0);
+    at <= 2 && at < last && (at + 1..=last).all(|l| blank(grid, l))
+}
+
 /// Which command lines the IDE can run (S21).
 type IdeCommands = Box<dyn Fn(&str) -> bool>;
 
@@ -1361,6 +1420,9 @@ impl TerminalView {
             clipboard: arboard::Clipboard::new().ok(),
             scroll_acc: 0.0,
             sub: 0.0,
+            bottom: false,
+            lead: 0.0,
+            top: None,
             momentum: Momentum { velocity: 0.0 },
             wheel_rest: SubpixelRest::default(),
             repaint: false,
@@ -1458,6 +1520,79 @@ impl TerminalView {
         }
         self.momentum.velocity = 0.0;
         self.wheel_rest = SubpixelRest::default();
+        self.stop_at_top();
+    }
+
+    /// Keep the view's rows on its bottom edge (D-1797855126): for a view whose
+    /// top edge is the one that moves, so its text stays put while it's
+    /// resized. Returns what to repaint.
+    pub fn set_bottom_aligned(&mut self, on: bool) -> Vec<Rect> {
+        if self.bottom == on {
+            return Vec::new();
+        }
+        self.bottom = on;
+        self.align();
+        if std::mem::take(&mut self.repaint) {
+            vec![self.bounds]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Whether the rows sit on the view's bottom edge.
+    pub fn bottom_aligned(&self) -> bool {
+        self.bottom
+    }
+
+    /// Work out `lead` again: after output, a resize, or a move to or from
+    /// the bottom. Text that doesn't reach the screen's foot (a new
+    /// terminal's, a cleared one's) hangs from the view's top instead: rows
+    /// come and go under it, so that's where it's still.
+    fn align(&mut self) {
+        let lead = if self.bottom {
+            let term = self.session.term.lock();
+            let grid = term.grid();
+            let history = grid.history_size();
+            let hangs = if term.mode().contains(TermMode::ALT_SCREEN) {
+                false
+            } else {
+                if self
+                    .top
+                    .is_some_and(|at| history > at || (history >= HISTORY && foot_used(grid)))
+                {
+                    self.top = None;
+                }
+                if history > 0 && self.top.is_none() && cleared(grid) {
+                    self.top = Some(history);
+                }
+                self.top = self.top.map(|at| at.min(history));
+                history == 0 || self.top.is_some()
+            };
+            if hangs {
+                0.0
+            } else {
+                let s = self.device_scale();
+                let rows = self.session.size.rows as f32 * self.line_h;
+                (((self.bounds.h - 2.0 * PAD - rows) * s).round() / s).max(0.0)
+            }
+        } else {
+            self.top = None;
+            0.0
+        };
+        if lead != self.lead {
+            self.lead = lead;
+            self.repaint = true;
+        }
+        self.stop_at_top();
+    }
+
+    /// Never scrolled past the scrollback's first line: at the very top it
+    /// is at the view's top edge, with no gap where `lead` is.
+    fn stop_at_top(&mut self) {
+        if self.pos() < -1e-3 {
+            self.set_pos(0.0);
+            self.repaint = true;
+        }
     }
 
     /// Clear the terminal (⌘K, S12; [`Session::clear`]). Returns what to
@@ -1468,6 +1603,7 @@ impl TerminalView {
         }
         // The line being typed stays known (D-855): its line kept its id.
         self.jumped();
+        self.align();
         self.rows.clear();
         let _ = self.damage();
         vec![self.bounds]
@@ -1748,14 +1884,15 @@ impl TerminalView {
     }
 
     /// The top of view row `row`: 0 is the top row at alacritty's display
-    /// offset, -1 the one above it, part shown while `sub` isn't 0.
+    /// offset, -1 the one above it, part shown while `sub` or `lead` isn't
+    /// 0 (and -2, with both).
     fn row_y(&self, row: i32) -> f32 {
-        self.bounds.y + PAD + self.sub + row as f32 * self.line_h
+        self.bounds.y + PAD + self.lead + self.sub + row as f32 * self.line_h
     }
 
     /// The view row at `y` (unclamped).
     fn row_at(&self, y: f32) -> i32 {
-        ((y - self.bounds.y - PAD - self.sub) / self.line_h).floor() as i32
+        ((y - self.bounds.y - PAD - self.lead - self.sub) / self.line_h).floor() as i32
     }
 
     /// The view's place in the scrollback (D-1797339683): px from the
@@ -1764,7 +1901,13 @@ impl TerminalView {
         let term = self.session.term.lock();
         let grid = term.grid();
         let lines = grid.history_size() - grid.display_offset();
-        lines as f32 * self.line_h - self.sub
+        // `lead` shows the scrollback's end, when there is any.
+        let lead = if grid.history_size() > 0 {
+            self.lead
+        } else {
+            0.0
+        };
+        lines as f32 * self.line_h - self.sub - lead
     }
 
     /// Put the view's top `y` px into the scrollback (clamped, whole
@@ -1777,7 +1920,13 @@ impl TerminalView {
         let line = (self.line_h * s).round().max(1.0) as i64;
         let mut term = self.session.term.lock();
         let history = term.grid().history_size() as i64;
-        let y = ((y.max(0.0) * s).round() as i64).min(history * line);
+        let lead = if history > 0 {
+            (self.lead * s).round() as i64
+        } else {
+            0
+        };
+        // Where the top row goes: `lead` under the view's top.
+        let y = ((y.max(0.0) * s).round() as i64 + lead).min(history * line);
         // The lines above the top row, and how much of the one above it
         // shows.
         let above = (y + line - 1) / line;
@@ -1838,7 +1987,7 @@ impl TerminalView {
     /// The view onto the scrollback, for the scrollbar: the history above
     /// the screen, the view's top `pos` px into it.
     fn geometry(&self) -> Geometry {
-        let history = self.session.history_size() as f32 * self.line_h;
+        let history = (self.session.history_size() as f32 * self.line_h - self.lead).max(0.0);
         Geometry {
             view: self.bounds,
             content: (self.bounds.w, self.bounds.h + history),
@@ -1894,6 +2043,7 @@ impl TerminalView {
         }
         // Output: the caret shows again and blinking restarts.
         self.blink_epoch = std::time::Instant::now();
+        self.align();
         self.damage()
     }
 
@@ -1907,7 +2057,7 @@ impl TerminalView {
             TermDamage::Full => vec![self.bounds],
             TermDamage::Partial(lines) => {
                 let b = self.bounds;
-                let top = b.y + PAD + self.sub;
+                let top = b.y + PAD + self.lead + self.sub;
                 let mut rects: Vec<Rect> = lines
                     .map(|d| Rect::new(b.x, top + d.line as f32 * self.line_h, b.w, self.line_h))
                     .collect();
@@ -2060,8 +2210,13 @@ impl TerminalView {
         (Point::new(Line(line), Column(col)), side)
     }
 
-    /// Fit the grid to the widget.
+    /// Fit the grid to the widget, and its rows in it.
     fn fit(&mut self) {
+        self.fit_grid();
+        self.align();
+    }
+
+    fn fit_grid(&mut self) {
         let cols = ((self.bounds.w - 2.0 * PAD) / self.char_w).floor().max(2.0) as usize;
         let rows = ((self.bounds.h - 2.0 * PAD) / self.line_h).floor().max(1.0) as usize;
         let cell = (self.char_w.round() as u16, self.line_h.round() as u16);
@@ -2080,7 +2235,33 @@ impl TerminalView {
             Some((c.line.0 as i64 - line) * cols + c.column.0 as i64 - col as i64)
                 .filter(|&b| b >= 0)
         });
-        self.session.resize(size, cell);
+        // Sitting on the bottom edge (D-1797855126): the lines at the view's
+        // foot stay there, scrolled up too, and text with room under it
+        // stays at the top.
+        let was = self.session.size;
+        let (offset, pushed, alt) = {
+            let term = self.session.term.lock();
+            let grid = term.grid();
+            (
+                grid.display_offset() as i32,
+                grid.cursor.point.line.0 >= size.rows as i32,
+                term.mode().contains(TermMode::ALT_SCREEN),
+            )
+        };
+        self.session
+            .resize(size, cell, self.bottom && self.top.is_some());
+        if self.bottom && !alt {
+            let mut term = self.session.term.lock();
+            let history = term.grid().history_size();
+            if size.cols == was.cols {
+                let now = term.grid().display_offset() as i32;
+                term.scroll_display(Scroll::Delta(offset - now));
+                if size.rows < was.rows {
+                    self.top = (!pushed).then_some(history);
+                }
+            }
+            self.top = self.top.map(|_| history);
+        }
         self.command_start = back.and_then(|back| {
             let term = self.session.term.lock();
             let grid = term.grid();
@@ -2173,7 +2354,10 @@ impl Widget for TerminalView {
         }
         if self.bounds != b {
             self.bounds = b;
+            // (All of it is being drawn already.)
+            let repaint = self.repaint;
             self.fit();
+            self.repaint = repaint;
         }
         cx.scene.quad(Quad::fill(b, theme::BG.get()));
         let focused = cx.is_focused() && cx.is_window_focused();
@@ -2191,12 +2375,13 @@ impl Widget for TerminalView {
             self.sub = 0.0;
         }
         let lh = self.line_h;
-        let top = b.y + PAD + self.sub;
+        let top = b.y + PAD + self.lead + self.sub;
         let area = Rect::new(b.x, b.y + PAD, b.w, (b.h - PAD).max(0.0));
         let (cols, rows) = (grid.columns(), self.session.size.rows);
-        // The view rows drawn: from the one part shown above the top row,
+        // The view rows drawn: from those part shown above the top row,
         // to the last line there is or the bottom edge, whichever's first.
-        let first: i32 = if self.sub > 0.0 { -1 } else { 0 };
+        let above = ((self.lead + self.sub) / lh - 1e-3).ceil().max(0.0) as i32;
+        let first = -above.min((history - offset).max(0));
         let below = ((b.y + b.h - top) / lh).ceil() as i32;
         let last = (below - 1).min(rows as i32 - 1 + offset);
         let count = (last - first + 1).max(0) as usize;
@@ -3370,6 +3555,143 @@ mod tests {
         v.send(Vec::new());
         assert_eq!((offset(&v), v.sub), (0, 0.0));
         assert!(v.damage().contains(&v.bounds));
+    }
+
+    /// A view on the window's bottom edge, `h` high (its top edge moves).
+    fn dock(v: &mut TerminalView, h: f32) {
+        v.bounds = Rect::new(0.0, 1000.0 - h, 400.0, h);
+        v.fit();
+    }
+
+    /// The y of the line reading `text` in the view.
+    fn y_of(v: &TerminalView, text: &str) -> f32 {
+        let line = {
+            let term = v.session.term.lock();
+            let grid = term.grid();
+            (grid.topmost_line().0..=grid.bottommost_line().0)
+                .find(|&l| {
+                    let row: String = (0..grid.columns())
+                        .map(|c| grid[Line(l)][Column(c)].c)
+                        .collect();
+                    row.trim_end() == text
+                })
+                .map(|l| l + grid.display_offset() as i32)
+        };
+        v.row_y(line.unwrap_or_else(|| panic!("{text} is gone")))
+    }
+
+    /// Drag the view's top edge to each height in `to`, half a pixel at a
+    /// time, checking `still` each time.
+    fn drag(v: &mut TerminalView, to: &[f32], still: impl Fn(&TerminalView)) {
+        for &to in to {
+            while v.bounds.h != to {
+                let h = v.bounds.h;
+                dock(v, h + (to - h).clamp(-0.5, 0.5));
+                still(v);
+            }
+        }
+    }
+
+    fn docked(lines: usize) -> TerminalView {
+        let mut v = TerminalView::new(quiet_session());
+        v.scale = 2.0;
+        v.set_bottom_aligned(true);
+        dock(&mut v, 200.0);
+        for i in 0..lines {
+            v.session.print(&format!("line {i}\r\n"));
+        }
+        v.session.print("$");
+        v.align();
+        v
+    }
+
+    /// D-1797855126: at the window's bottom, the text stays where it is as the
+    /// view's top edge is dragged, at the end of the scrollback and
+    /// scrolled up; what's above shows in the room over the top row.
+    #[test]
+    fn text_stays_put_as_a_bottom_view_is_resized() {
+        let mut v = docked(100);
+        let at = 1000.0 - PAD - v.line_h;
+        assert_eq!(y_of(&v, "$"), at, "on the bottom edge");
+        drag(&mut v, &[331.5, 90.0, 200.0], |v| {
+            assert_eq!(y_of(v, "$"), at, "{} high", v.bounds.h);
+            assert!(v.lead >= 0.0 && v.lead < v.line_h);
+        });
+        // The mouse finds the lines where they're drawn.
+        dock(&mut v, 205.0);
+        assert!(v.lead > 0.0);
+        let (point, _) = v.point_at((20.0, v.bounds.y + PAD + 0.5));
+        assert_eq!(point.line, Line(-1), "the scrollback's, over the top row");
+        assert_eq!(v.row_at(y_of(&v, "line 95") + 1.0), v.row_at(at) - 5);
+        // Scrolled up, by a part of a line.
+        v.set_pos(v.pos() - 303.5);
+        let at = y_of(&v, "line 80");
+        drag(&mut v, &[331.5, 90.0, 200.0], |v| {
+            assert_eq!(y_of(v, "line 80"), at, "{} high", v.bounds.h);
+        });
+    }
+
+    /// D-1797855126: scrolled to the very top, the first line is at the view's
+    /// top edge, whatever room there is; and the bottom is the bottom.
+    #[test]
+    fn a_bottom_view_scrolls_from_end_to_end() {
+        let mut v = docked(100);
+        dock(&mut v, 205.0);
+        assert!(v.lead > 0.0);
+        let end = v.pos();
+        let g = v.geometry();
+        assert_eq!(end, g.content.1 - g.view.h, "the bar at its foot");
+        v.set_pos(-50.0);
+        assert_eq!(v.pos(), 0.0);
+        assert_eq!(y_of(&v, "line 0"), v.bounds.y + PAD);
+        drag(&mut v, &[260.0], |v| {
+            assert_eq!(y_of(v, "line 0"), v.bounds.y + PAD);
+        });
+        v.session.term.lock().scroll_display(Scroll::Bottom);
+        v.jumped();
+        v.session.term.lock().scroll_display(Scroll::Top);
+        v.jumped();
+        assert_eq!(y_of(&v, "line 0"), v.bounds.y + PAD, "a jump there");
+        v.set_pos(1e9);
+        assert_eq!(y_of(&v, "$"), 1000.0 - PAD - v.line_h);
+    }
+
+    /// D-1797855126: text that doesn't reach the foot (a new terminal's, a
+    /// cleared one's) stays at the view's top, and goes to the bottom
+    /// edge once it fills the screen.
+    #[test]
+    fn short_text_stays_at_a_bottom_views_top() {
+        let top = |v: &TerminalView, text: &str| y_of(v, text) - v.bounds.y - PAD;
+        let mut v = docked(2);
+        drag(&mut v, &[331.5, 90.0, 205.0], |v| {
+            assert_eq!(top(v, "line 0"), 0.0, "{} high", v.bounds.h);
+        });
+        // Down to where it doesn't fit, its end stays on the bottom edge.
+        drag(&mut v, &[2.0 * PAD + 1.5 * 16.0], |_| {});
+        assert_eq!(y_of(&v, "$"), 1000.0 - PAD - v.line_h);
+        // Cleared by the program (⌃L), the scrollback kept.
+        let mut v = docked(100);
+        dock(&mut v, 205.0);
+        v.session.print("\x1b[H\x1b[2J% ls");
+        v.align();
+        assert!(v.session.history_size() > 90);
+        assert_eq!(top(&v, "% ls"), 0.0);
+        drag(&mut v, &[331.5, 90.0, 205.0], |v| {
+            assert_eq!(top(v, "% ls"), 0.0, "{} high", v.bounds.h);
+            assert_eq!(v.session.term.lock().grid().cursor.point.line, Line(0));
+        });
+        // Output that doesn't fill the screen leaves it; a line scrolling
+        // off puts the rows on the bottom edge.
+        v.session.print("\r\na\r\nb\r\nc");
+        v.align();
+        assert_eq!(top(&v, "% ls"), 0.0);
+        v.session.print(&"\r\nmore".repeat(20));
+        v.session.print("\r\n%");
+        v.align();
+        assert_eq!(y_of(&v, "%"), 1000.0 - PAD - v.line_h);
+        // Not at the bottom: from the top, as ever.
+        v.set_bottom_aligned(false);
+        assert_eq!((v.lead, v.row_y(0)), (0.0, v.bounds.y + PAD));
     }
 
     /// D-1797339683: a trackpad's scroll moves what's drawn (a blit) and
