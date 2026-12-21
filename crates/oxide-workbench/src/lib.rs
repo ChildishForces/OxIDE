@@ -43267,9 +43267,10 @@ but your token has only been granted the: ['repo'] scopes."
         wb.answer_gpg_for_tests(true, "AAAA1111BBBB2222");
         wb.run_gpg_dialog(&mut tree);
         wait(&mut wb, &mut tree, &|_, _| {
-            oxide_git::signing::signing_config(&dir).key.as_deref() == Some("AAAA1111BBBB2222")
+            // Both settings: they're written one after the other.
+            let config = oxide_git::signing::signing_config(&dir);
+            config.sign && config.key.as_deref() == Some("AAAA1111BBBB2222")
         });
-        assert!(oxide_git::signing::signing_config(&dir).sign);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
