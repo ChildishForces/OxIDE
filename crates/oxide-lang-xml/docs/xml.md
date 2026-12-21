@@ -15,7 +15,7 @@ Many formats are XML underneath, and open as XML:
 |---|---|
 | XML, schemas and stylesheets | `.xml`, `.xsd`, `.xsl`, `.xslt`, `.wsdl` |
 | Pictures and feeds | `.svg`, `.rss`, `.atom` |
-| Apple's | `.plist`, `.xib`, `.storyboard` |
+| Apple's | `.plist`, `.entitlements`, `.stringsdict`, `.xcprivacy`, `.mobileconfig`, `.webloc`, `.xib`, `.storyboard` |
 | .NET's and MSBuild's | `.csproj`, `.fsproj`, `.vbproj`, `.props`, `.targets`, `.resx`, `.xaml`, `.slnx`, `.nuspec` |
 | IntelliJ's modules | `.iml` |
 
@@ -28,6 +28,17 @@ Many formats are XML underneath, and open as XML:
 - **Quotes** close as you type them.
 - **New files:** the Project view's **New ▸ XML File**.
 - **SVG pictures** open with the picture drawn beside their XML, updated as you type; the tab's menu shows the **Editor**, the **Preview** or both. See [File previews](doc:file-previews).
+
+## Binary property lists
+
+Many of Apple's property lists are in a binary format. OxIDE opens them as the XML they stand for, whatever their extension, and saves them in the binary format again. Find in Files, diffs, the history and staging read them as XML too.
+
+- **The status bar** shows **Binary property list** where a file's encoding is. Click it to convert: choose **UTF-8** to save the file as XML from now on, or **Binary property list** to save an XML property list as binary.
+- **While the XML isn't a valid property list** (a tag half typed, a key without a value), saving writes it as XML text, so nothing you typed is lost, and the status bar says why. The next save once it's valid writes the binary format again, as long as the tab is open.
+- **Comments** have no place in the binary format: they're gone the next time the file is opened.
+- A date with a fraction of a second shows it as an attribute, `<date fraction="0.25">`, since the XML format's own dates stop at seconds. Leave it to keep the date exact, or remove it.
+
+A binary property list that can't be read opens in the [hex view](doc:file-previews#images-fonts-archives-and-binary-files). A `.mobileconfig` that's signed isn't a property list by itself, and opens there too.
 
 ## Checking as you type
 

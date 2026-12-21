@@ -22,6 +22,7 @@ pub mod doc_shots;
 pub mod dom;
 pub mod format;
 pub mod generate;
+pub mod plist;
 pub mod resources;
 mod run;
 pub mod schema;
@@ -41,6 +42,11 @@ const EXTENSIONS: &[&str] = &[
     "xslt",
     "svg",
     "plist",
+    "entitlements",
+    "stringsdict",
+    "xcprivacy",
+    "mobileconfig",
+    "webloc",
     "xaml",
     "xib",
     "storyboard",
@@ -59,6 +65,17 @@ const EXTENSIONS: &[&str] = &[
     "nuspec",
 ];
 
+/// The ones that are Apple's property lists, in XML or in their binary
+/// format.
+const PLISTS: &[&str] = &[
+    "plist",
+    "entitlements",
+    "stringsdict",
+    "xcprivacy",
+    "mobileconfig",
+    "webloc",
+];
+
 pub struct Xml;
 
 impl Language for Xml {
@@ -72,6 +89,7 @@ impl Language for Xml {
 
     fn contributions(&self) -> LanguageContributions {
         oxide_lsp::register_in_process(server::COMMAND, server::serve);
+        oxide_text::register_binary_format(&plist::BINARY);
         LanguageContributions {
             // Its words for the spellchecker and the Grammar inspection (D-723).
             dictionary: vec![include_str!("dictionary.dic")],

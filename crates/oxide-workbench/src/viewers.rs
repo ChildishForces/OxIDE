@@ -99,6 +99,10 @@ pub fn is_binary(path: &Path) -> bool {
     let mut head = vec![0u8; 8192];
     let n = f.read(&mut head).unwrap_or(0);
     head.truncate(n);
+    // A binary format edited as text, if this file of it can be read.
+    if oxide_text::binary_format(&head).is_some() {
+        return oxide_text::read_text(path).is_err();
+    }
     let utf16 = head.starts_with(&[0xff, 0xfe]) || head.starts_with(&[0xfe, 0xff]);
     if utf16 {
         return false;

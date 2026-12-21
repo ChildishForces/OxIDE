@@ -21,8 +21,8 @@ mod format;
 pub mod smart;
 pub use folded::{Folded, Region, WrapMap, wrap_line};
 pub use format::{
-    DecodeError, Encoding, FileFormat, Indent, LineEnding, decode, detect_indent, detected_indent,
-    encode, read_text,
+    BinaryFormat, DecodeError, Encoding, FileFormat, Indent, LineEnding, binary_format, decode,
+    detect_indent, detected_indent, encode, encode_or_text, read_text, register_binary_format,
 };
 
 /// The default indent width (spaces), when a file doesn't show its own.
