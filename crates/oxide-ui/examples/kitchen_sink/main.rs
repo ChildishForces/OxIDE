@@ -34,9 +34,9 @@ use chrome::{
 use oxide_render::Icon;
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, FlexWrap, Size, Style};
 use oxide_ui::kit::widgets::{
-    CodeStyler, ContextMenu, DiagramRenderer, Dialog, DocPopup, Label, MenuEntry, MenuRow, Panel,
-    PopUpButton, RadioGroup, ScrollView, SearchField, SegmentedControl, TabBar, TableSpot,
-    TableView, TextField, Toast, Toaster, Toggle, scroll_view,
+    CodeStyler, ContextMenu, DiagramRenderer, Dialog, DocPopup, Label, MenuEntry, MenuRow,
+    OutlineTable, Panel, PopUpButton, RadioGroup, ScrollView, SearchField, SegmentedControl,
+    TabBar, TableSpot, TableView, TextField, Toast, Toaster, Toggle, scroll_view,
 };
 use oxide_ui::kit::{KitWindow, WidgetId, WidgetTree, WindowDelegate};
 use oxide_ui::{Cx, HostOptions, theme};
@@ -224,6 +224,8 @@ pub enum Request {
     Theme(usize),
     /// Show these toasts (the window's toaster gives their ids).
     Toasts(Vec<Toast>),
+    /// An outline table's rows filtered.
+    OutlineFilter(WidgetId, String),
     /// A table's rows filtered; its right-click menu (D-386).
     TableFilter(WidgetId, String),
     TableMenu(WidgetId, (f32, f32), TableSpot),
@@ -677,6 +679,11 @@ impl WindowDelegate for Sink {
                 }
                 Request::TableFilter(id, text) => {
                     if let Some(t) = tree.get_mut::<TableView>(id) {
+                        t.set_filter(&text);
+                    }
+                }
+                Request::OutlineFilter(id, text) => {
+                    if let Some(t) = tree.get_mut::<OutlineTable>(id) {
                         t.set_filter(&text);
                     }
                 }

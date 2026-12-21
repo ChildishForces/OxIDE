@@ -10,10 +10,10 @@ use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size,
 use oxide_ui::kit::widgets::{
     Avatar, Button, ButtonSize, ColorPicker, ColorWell, ContextMenu, Disclosure, DocPopup,
     DragHandle, FadeIn, Hairline, IconBar, Label, Link, ListEditor, ListItems, ListView,
-    MemoryTable, MenuEntry, MenuRow, NavItem, Panel, PopUpButton, PopupItem, PopupList,
-    ProgressBar, Prose, RadioGroup, ReorderStack, SearchField, SegmentedControl, Shimmer, Slider,
-    Spinner, TabBar, TabItem, TableView, TextField, Toast, ToastLevel, Toggle, Tooltip,
-    scroll_view, split_view,
+    MemoryOutline, MemoryTable, MenuEntry, MenuRow, NavItem, OutlineTable, Panel, PopUpButton,
+    PopupItem, PopupList, ProgressBar, Prose, RadioGroup, ReorderStack, SearchField,
+    SegmentedControl, Shimmer, Slider, Spinner, TabBar, TabItem, TableView, TextField, Toast,
+    ToastLevel, Toggle, Tooltip, scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -599,6 +599,23 @@ pub fn stories() -> Vec<Story> {
                 "Put a filter above long tables.",
             ],
             donts: &["Use a table for a single column: use a list."],
+        },
+        Story {
+            group: "Collections",
+            name: "Outline Table",
+            icon: icons::tool_window_structure,
+            lead: "A tree with columns, edited in place: nested keys and values. A cell is text, a choice or fixed; what the model refuses stays in its editor, with the reason under it (type letters for a number).",
+            api: "kit::widgets::OutlineTable",
+            refs: &["D-1797851285"],
+            knobs: &[Knob::Toggle("Expanded", true), Knob::Toggle("Filter", true)],
+            play: Some(play_outline),
+            code: code_outline,
+            gallery: None,
+            dos: &[
+                "Give each row a key that lasts: open rows and the selection are kept by it.",
+                "Say why a value is refused in a few words; they show under the cell.",
+            ],
+            donts: &["Use it for rows that don't nest: use a table."],
         },
         Story {
             group: "Collections",
@@ -2416,6 +2433,86 @@ fn code_table(k: &Knobs) -> String {
     let mut s = format!(
         "let model = MemoryTable::new(columns, rows /* {n} of them */);\nlet table = tree.add_child(frame, TableView::new(model.shared()).labeled(\"People\"));"
     );
+    if k.on("Filter") {
+        s += "\n// A filter above it:\nSearchField::new(\"Filter rows\")\n    .on_change(move |_, text| { /* table.set_filter(text) */ });";
+    }
+    s
+}
+
+// ── Outline table ──────────────────────────────────────────────────────
+
+fn play_outline(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let row = |depth: usize, name: &str, kind: &str, value: &str| {
+        (depth, [name.to_string(), kind.into(), value.into()])
+    };
+    let model = MemoryOutline {
+        headers: ["Key", "Type", "Value"].map(String::from),
+        kinds: ["Group", "Text", "Number"].map(String::from).to_vec(),
+        group: "Group".into(),
+        rows: vec![
+            row(0, "Settings", "Group", ""),
+            row(1, "Name", "Text", "Fixture"),
+            row(1, "Window", "Group", ""),
+            row(2, "Width", "Number", "1280"),
+            row(2, "Height", "Number", "720"),
+            row(1, "Colors", "Group", ""),
+            row(2, "Accent", "Text", "#3771e1"),
+            row(2, "Warning", "Text", "#f2c55c"),
+        ],
+        check: |kind, value| match kind {
+            "Number" if value.parse::<f64>().is_err() => Err("That isn't a number".into()),
+            _ => Ok(()),
+        },
+        version: 1,
+    };
+    let mut st = column(8.0);
+    st.size = Size {
+        width: Dimension::length(560.0),
+        height: Dimension::length(320.0),
+    };
+    let holder = tree.add_child(at, Panel::new(st));
+    let filter = k
+        .on("Filter")
+        .then(|| tree.add_child(holder, Panel::new(sized(260.0, 28.0))));
+    let frame = tree.add_child(
+        holder,
+        Panel::new(Style {
+            flex_grow: 1.0,
+            min_size: Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        })
+        .background(theme::BG)
+        .border(1.0, theme::BORDER)
+        .clipping(),
+    );
+    let mut table = OutlineTable::new(model.shared()).labeled("Settings");
+    if k.on("Expanded") {
+        table.set_all_open(true);
+    }
+    let id = tree.add_child(frame, table);
+    if let Some(filter) = filter {
+        let r = cx.requests.clone();
+        tree.add_child(
+            filter,
+            SearchField::new("Filter rows").on_change(move |_, text| {
+                r.borrow_mut()
+                    .push(Request::OutlineFilter(id, text.to_string()));
+            }),
+        );
+    }
+}
+
+fn code_outline(k: &Knobs) -> String {
+    let mut s = String::from(
+        "// `model` implements OutlineModel: its rows, and the changes asked of it.\nlet mut table = OutlineTable::new(model).labeled(\"Settings\");",
+    );
+    if k.on("Expanded") {
+        s += "\ntable.set_all_open(true);";
+    }
+    s += "\nlet table = tree.add_child(frame, table);";
     if k.on("Filter") {
         s += "\n// A filter above it:\nSearchField::new(\"Filter rows\")\n    .on_change(move |_, text| { /* table.set_filter(text) */ });";
     }

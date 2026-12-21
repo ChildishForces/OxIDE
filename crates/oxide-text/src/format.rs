@@ -156,6 +156,15 @@ impl Encoding {
         }
     }
 
+    /// The extensions a binary format's files usually have; none for a
+    /// text encoding.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Encoding::Binary(f) => f.extensions,
+            _ => &[],
+        }
+    }
+
     /// The encodings to offer for the file at `path`, in `self` now: the
     /// text ones, and the binary formats its extension or `self` names.
     pub fn choices(self, path: &Path) -> Vec<Encoding> {

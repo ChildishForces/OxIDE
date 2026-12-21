@@ -40,7 +40,7 @@ const UID_KEY: &str = "CF$UID";
 const FRACTION: &str = "fraction";
 
 /// Deeper than any real file nests: a file made to overflow the stack.
-const MAX_DEPTH: usize = 256;
+pub const MAX_DEPTH: usize = 256;
 /// Objects can be shared, so a small file can say an enormous one: this
 /// much of it (objects and bytes) is read.
 const MAX_SIZE: usize = 256 << 20;

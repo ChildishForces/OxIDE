@@ -151,6 +151,7 @@ impl Language for Rust {
             live_templates: vec![live_templates::contribution()],
             diagrams: Vec::new(),
             tables: Vec::new(),
+            outlines: Vec::new(),
             file_types: Vec::new(),
             fetcher: None,
             // Enter in a string literal (S19).
