@@ -1166,6 +1166,100 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
             }),
         ));
     }
+    // The outline table: rows opened and closed, scrolled by the smallest
+    // steps, edited, refused, added and removed.
+    {
+        use oxide_ui::kit::widgets::{MemoryOutline, OutlineTable};
+        use oxide_ui::kit::{Event, actions};
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let outline: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let id = outline.clone();
+        steps.push((
+            "outline: added",
+            Box::new(move |t: &mut WidgetTree| {
+                let mut rows = vec![(0, ["Root", "Group", ""].map(String::from))];
+                for g in 0..30 {
+                    rows.push((1, [format!("Group {g}"), "Group".into(), String::new()]));
+                    for i in 0..5 {
+                        rows.push((2, [format!("Item {i}"), "Number".into(), format!("{i}")]));
+                    }
+                }
+                let model = MemoryOutline {
+                    headers: ["Key", "Type", "Value"].map(String::from),
+                    kinds: ["Group", "Number"].map(String::from).to_vec(),
+                    group: "Group".into(),
+                    rows,
+                    check: |_, v| match v.parse::<f64>() {
+                        Ok(_) => Ok(()),
+                        Err(_) => Err("That isn't a number".into()),
+                    },
+                    version: 1,
+                };
+                let doc = t.children(detail_scroll)[0];
+                let holder = t.add_child(
+                    doc,
+                    Panel::new(Style {
+                        size: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::Dimension::length(300.0),
+                            height: oxide_ui::kit::taffy::Dimension::length(220.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                t.detach(holder);
+                t.insert_at(doc, 0, holder);
+                id.set(Some(t.add_child(holder, OutlineTable::new(model.shared()))));
+            }),
+        ));
+        let act = |a: oxide_ui::kit::Action| {
+            let id = outline.clone();
+            Box::new(move |t: &mut WidgetTree| {
+                t.set_focus(id.get());
+                t.perform_action(&a);
+            }) as Box<dyn Fn(&mut WidgetTree)>
+        };
+        let scroll = |dx: f32, dy: f32| {
+            let id = outline.clone();
+            Box::new(move |t: &mut WidgetTree| {
+                let f = t.frame(id.get().unwrap());
+                t.scroll((f.x + 100.0, f.y + 120.0), dx, dy, false);
+            }) as Box<dyn Fn(&mut WidgetTree)>
+        };
+        let typed = |s: &'static str| {
+            let id = outline.clone();
+            Box::new(move |t: &mut WidgetTree| {
+                t.set_focus(id.get());
+                t.key_event(&Event::Ime(winit::event::Ime::Commit(s.into())));
+            }) as Box<dyn Fn(&mut WidgetTree)>
+        };
+        steps.push(("outline: down one row", act(actions::MOVE_DOWN)));
+        steps.push(("outline: a row opened", act(actions::MOVE_RIGHT)));
+        steps.push(("outline: into it", act(actions::MOVE_DOWN)));
+        steps.push(("outline: right one cell", act(actions::MOVE_RIGHT)));
+        steps.push(("outline: down 1 px", scroll(0.0, 1.0)));
+        steps.push(("outline: right 1 px", scroll(1.0, 0.0)));
+        steps.push(("outline: down 37 px", scroll(0.0, 37.0)));
+        steps.push(("outline: right 23 px", scroll(23.0, 0.0)));
+        steps.push(("outline: back left 3 px", scroll(-3.0, 0.0)));
+        steps.push(("outline: diagonal 2 px", scroll(2.0, 3.0)));
+        steps.push(("outline: back up 9 px", scroll(0.0, -9.0)));
+        steps.push(("outline: to the value", act(actions::MOVE_TO_END_OF_LINE)));
+        steps.push(("outline: typed into it", typed("x")));
+        steps.push(("outline: one more letter", typed("y")));
+        steps.push(("outline: refused", act(actions::INSERT_NEWLINE)));
+        steps.push(("outline: scrolled, refused", scroll(0.0, 5.0)));
+        steps.push(("outline: typed again", typed("z")));
+        steps.push(("outline: canceled", act(actions::CANCEL)));
+        steps.push(("outline: a page down", act(actions::PAGE_DOWN)));
+        steps.push(("outline: a row added", act(actions::START_NEW_LINE)));
+        steps.push(("outline: kept", act(actions::INSERT_NEWLINE)));
+        steps.push(("outline: moved down", act(actions::MOVE_LINE_DOWN)));
+        steps.push(("outline: removed", act(actions::DELETE_BACKWARD)));
+        steps.push(("outline: all opened", act(actions::EXPAND_ALL_REGIONS)));
+        steps.push(("outline: to its end", act(actions::MOVE_TO_END_OF_DOCUMENT)));
+        steps.push(("outline: all closed", act(actions::COLLAPSE_ALL_REGIONS)));
+    }
     // A list editor (D-782): selection, hover, rows added, removed and
     // edited (the list growing and shrinking under the table).
     {

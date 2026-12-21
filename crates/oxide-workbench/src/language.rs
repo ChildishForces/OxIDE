@@ -257,6 +257,9 @@ pub struct LanguageContributions {
     /// Shows its files as an editable table beside their text (CSV, TSV;
     /// D-387).
     pub tables: Vec<TableContribution>,
+    /// Shows its files as an outline of keys and values beside their text
+    /// (property lists).
+    pub outlines: Vec<OutlineContribution>,
     /// Files it owns that an extension doesn't say (D-396): by name
     /// (`.bashrc`), or by the `#!` interpreter of a file without one.
     pub file_types: Vec<FileTypeContribution>,
@@ -317,6 +320,61 @@ pub struct TableFormat {
     pub fields: fn(options: &str, text: &str, extension: &str) -> Vec<FormField>,
     pub options: fn(values: &[String]) -> String,
     pub presets: fn() -> Vec<(&'static str, String)>,
+}
+
+/// Files of nested keys and values (property lists), shown as an outline
+/// beside their text: rows that open, edited in place. Rows are numbered
+/// from the document's first, each before those in it. A row changed is
+/// asked of the text, and only what it changes is written.
+#[derive(Clone)]
+pub struct OutlineContribution {
+    /// The files, by extension; also those in a binary format
+    /// ([`oxide_text::BinaryFormat`]) for one of them, whatever their own.
+    pub extensions: Vec<&'static str>,
+    /// What the outline is called ("Property List").
+    pub title: &'static str,
+    pub columns: Vec<&'static str>,
+    /// The rows, or why the text has none.
+    pub read: fn(text: &str) -> Result<Vec<OutlineRow>, String>,
+    /// All of a cell's text, to edit.
+    pub text: fn(text: &str, row: usize, column: usize) -> Result<String, String>,
+    /// The edits that make a change, or why it can't be made.
+    pub act:
+        fn(text: &str, act: &oxide_ui::kit::widgets::OutlineAct) -> Result<OutlineChange, String>,
+    /// A row as text, for the clipboard.
+    pub copy: fn(text: &str, row: usize) -> Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlineRow {
+    pub depth: usize,
+    /// Whether it can hold rows.
+    pub expandable: bool,
+    /// Its path: which row it is once the text around it changed.
+    pub key: String,
+    pub cells: Vec<OutlineCell>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlineCell {
+    /// What's shown (the start of something long).
+    pub text: String,
+    pub editor: OutlineCellEditor,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutlineCellEditor {
+    Fixed,
+    Text,
+    Choice(&'static [&'static str]),
+}
+
+/// An outline's change as its text's: what replaces what (bytes, apart
+/// from each other), and the row to select after.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OutlineChange {
+    pub edits: Vec<(std::ops::Range<usize>, String)>,
+    pub select: usize,
 }
 
 /// A diagram language (D-384): the names its code blocks are fenced with
@@ -3019,6 +3077,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.project_templates.extend(c.project_templates);
         all.diagrams.extend(c.diagrams);
         all.tables.extend(c.tables);
+        all.outlines.extend(c.outlines);
         all.file_types.extend(c.file_types);
         if c.fetcher.is_some() {
             all.fetcher = c.fetcher;

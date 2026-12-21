@@ -18,6 +18,7 @@ pub mod link;
 mod list;
 mod list_editor;
 mod nav_item;
+mod outline_table;
 mod popup;
 pub mod popup_button;
 mod progress;
@@ -63,6 +64,9 @@ pub use link::Link;
 pub use list::{ListView, ROW_HEIGHT, StyledRow};
 pub use list_editor::{ListEditor, ListItems};
 pub use nav_item::{NAV_ROW, NavItem};
+pub use outline_table::{
+    CellEditor, MemoryOutline, OutlineAct, OutlineModel, OutlineTable, SharedOutline,
+};
 pub use popup::{
     Accepted, OnAccept, POPUP_ROW, Popup, PopupItem, PopupList, draw_framed_popup, draw_popup,
     elide,

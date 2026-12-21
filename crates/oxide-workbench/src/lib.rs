@@ -150,6 +150,7 @@ mod mnemonic_popup;
 mod move_dialog;
 mod navigation;
 mod notifications;
+mod outline_pane;
 mod pair_dialog;
 mod params;
 mod partial;
@@ -8078,6 +8079,10 @@ impl Workbench {
         if let Some((view, at, spot)) = tables.into_iter().last() {
             self.show_table_menu(tree, view, at, spot);
         }
+        let outlines: Vec<_> = self.editors.outline_menus.borrow_mut().drain(..).collect();
+        if let Some((view, at, row)) = outlines.into_iter().last() {
+            self.show_outline_menu(tree, view, at, row);
+        }
         self.sync_table_toolbar(tree);
         for (editor, path) in self.all_docs() {
             // A table's marker (D-1092, D-1095): its toolbar, or its
@@ -9242,6 +9247,43 @@ impl Workbench {
         {
             tree.close_overlay(t.overlay);
         }
+    }
+
+    /// An outline's context menu: its rows' commands, as its keys do them.
+    fn show_outline_menu(
+        &mut self,
+        tree: &mut WidgetTree,
+        view: WidgetId,
+        at: (f32, f32),
+        row: Option<usize>,
+    ) {
+        use oxide_ui::kit::actions as a;
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow, OutlineTable};
+        let Some(t) = tree.get_mut_quiet::<OutlineTable>(view) else {
+            return;
+        };
+        let (edits, nested) = t.can_change(row);
+        let mut acts: Vec<CtxAct> = Vec::new();
+        let mut item = |title: &str, keys: &str, act: Action, on: bool| {
+            acts.push(CtxAct::Action(act));
+            MenuEntry::Item(MenuRow::new(title, acts.len() - 1).keys(keys).enabled(on))
+        };
+        let entries = vec![
+            item("Add Row", "⇧⏎", a::START_NEW_LINE, edits),
+            item("Duplicate", "⌘D", a::DUPLICATE_LINE, nested),
+            item("Remove", "⌫", a::DELETE_BACKWARD, nested),
+            MenuEntry::Separator,
+            item("Move Up", "⌥⇧↑", a::MOVE_LINE_UP, nested),
+            item("Move Down", "⌥⇧↓", a::MOVE_LINE_DOWN, nested),
+            MenuEntry::Separator,
+            item("Cut", "⌘X", a::CUT, nested),
+            item("Copy", "⌘C", a::COPY, row.is_some()),
+            item("Paste", "⌘V", a::PASTE, edits),
+            MenuEntry::Separator,
+            item("Expand All", "", a::EXPAND_ALL_REGIONS, true),
+            item("Collapse All", "", a::COLLAPSE_ALL_REGIONS, true),
+        ];
+        self.show_ctx_menu(tree, entries, acts, at);
     }
 
     /// A table's context menu (D-387): rows, columns and the header.
@@ -21189,6 +21231,16 @@ impl Workbench {
         }
     }
 
+    /// Outline languages (property lists), for files opened from now.
+    pub fn set_outlines(&mut self, outlines: Vec<language::OutlineContribution>) {
+        let outlines = Rc::new(outlines);
+        self.editors.outlines = outlines.clone();
+        for g in &mut self.other_groups {
+            g.outlines = outlines.clone();
+            g.outline_menus = self.editors.outline_menus.clone();
+        }
+    }
+
     pub fn set_previews(&mut self, previews: Vec<language::PreviewContribution>) {
         let previews = Rc::new(previews);
         self.editors.previews = previews.clone();
@@ -22329,6 +22381,8 @@ impl Workbench {
         group.tables = self.editors.tables.clone();
         group.shaders = self.editors.shaders.clone();
         group.table_menus = self.editors.table_menus.clone();
+        group.outlines = self.editors.outlines.clone();
+        group.outline_menus = self.editors.outline_menus.clone();
         group.live = self.editors.live.clone();
         group.colors = self.editors.colors.clone();
         group.ignored = self.editors.ignored.clone();
@@ -36120,14 +36174,15 @@ impl Workbench {
             );
             return true;
         }
-        // A table's Undo and Redo are its text's (D-387): one history.
+        // A table's or an outline's Undo and Redo are its text's (D-387):
+        // one history.
         if (*action == actions::UNDO || *action == actions::REDO)
             && let Some(view) = tree.focused()
         {
             let areas: Vec<&editors::EditorArea> = std::iter::once(&self.editors)
                 .chain(&self.other_groups)
                 .collect();
-            if let Some((_, editor)) = editors::table_of(&areas, view) {
+            if let Some(editor) = editors::text_of(&areas, view) {
                 if let Some(e) = tree.get_mut::<EditorView>(editor) {
                     if *action == actions::UNDO {
                         e.buffer.undo();

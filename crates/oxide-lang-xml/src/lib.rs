@@ -23,6 +23,7 @@ pub mod dom;
 pub mod format;
 pub mod generate;
 pub mod plist;
+mod plist_outline;
 pub mod resources;
 mod run;
 pub mod schema;
@@ -93,6 +94,7 @@ impl Language for Xml {
         LanguageContributions {
             // Its words for the spellchecker and the Grammar inspection (D-723).
             dictionary: vec![include_str!("dictionary.dic")],
+            outlines: vec![plist_outline::contribution()],
             language_servers: vec![oxide_workbench::language::LanguageServer {
                 language_id: "xml",
                 extensions: EXTENSIONS.to_vec(),

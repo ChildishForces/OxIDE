@@ -29,6 +29,20 @@ Many formats are XML underneath, and open as XML:
 - **New files:** the Project view's **New ▸ XML File**.
 - **SVG pictures** open with the picture drawn beside their XML, updated as you type; the tab's menu shows the **Editor**, the **Preview** or both. See [File previews](doc:file-previews).
 
+## Property lists
+
+A property list opens with its keys and values as an outline beside the XML. The buttons at the top right show the text, both, or the outline alone.
+
+- **Rows** are the keys, with their type and value. Click a chevron to open a dictionary or an array (with ⌥ held, everything in it too), or use the left and right arrows.
+- **Edit** a key or a value with a double-click, Enter, or by typing. Tab keeps it and goes on to the next cell. A value that isn't right for its type stays open, with the reason under it.
+- **Type** and yes-or-no values are lists: click one twice, or its arrow. Changing a type keeps what the new one can hold.
+- **Dates** can be written as `2026-01-31` or `2026-01-31 09:30`, in UTC. **Data** is bytes in hexadecimal. In a string with several lines, `↵` stands for each new line.
+- **Rows are added** with {{action:editor.startNewLine}}: inside the selected row if it's open, else after it. ⌫ removes one, {{action:editor.moveLineUp}} and {{action:editor.moveLineDown}} move it, and {{action:editor.duplicateLine}} duplicates it. The toolbar and the context menu have these too.
+- **Copy and paste** rows as XML, between files too. Other text pastes as a string.
+- **Filter rows** by a key, a type or a value.
+
+The outline changes only what you edit: comments and the file's layout stay. Undo works in either side, on the same history. While the XML can't be read, the outline shows the last rows it had, with what's wrong above them.
+
 ## Binary property lists
 
 Many of Apple's property lists are in a binary format. OxIDE opens them as the XML they stand for, whatever their extension, and saves them in the binary format again. Find in Files, diffs, the history and staging read them as XML too.

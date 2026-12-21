@@ -65,7 +65,7 @@ pub struct Preview {
     /// The switcher's names for the modes (a table's text is "Text",
     /// D-387), and whether the preview is below the editor (S25), which
     /// its Editor and Preview icon shows.
-    titles: [&'static str; 3],
+    titles: [String; 3],
     below: bool,
     asked: Rc<std::cell::Cell<Option<PreviewMode>>>,
     pub mode: PreviewMode,
@@ -123,6 +123,8 @@ pub enum PreviewContent {
     },
     /// A shader drawn live, its uniforms under it (D-555).
     Shader(Box<crate::shader_pane::ShaderPane>),
+    /// The text as an outline of keys and values.
+    Outline(Box<crate::outline_pane::OutlinePane>),
 }
 
 /// A link clicked in a preview (D-672): the document's editor and the
@@ -330,6 +332,10 @@ enum PaneKind {
     ),
     Table(crate::language::TableContribution, String, TableMenus),
     Shader(crate::language::ShaderPreviewContribution),
+    Outline(
+        crate::language::OutlineContribution,
+        crate::outline_pane::OutlineMenus,
+    ),
 }
 
 /// Tables' right-clicks (D-387): the table, where, and on what; the
@@ -396,6 +402,18 @@ pub fn table_of(
             }) if *v == view => Some((model.clone(), d.editor)),
             _ => None,
         })
+}
+
+/// The editor whose text the table or outline `view` shows.
+pub fn text_of(areas: &[&EditorArea], view: WidgetId) -> Option<WidgetId> {
+    areas.iter().flat_map(|a| &a.docs).find_map(|d| {
+        let own = match &d.preview.as_ref()?.content {
+            PreviewContent::Table { view, .. } => *view,
+            PreviewContent::Outline(o) => o.view,
+            _ => return None,
+        };
+        (own == view).then_some(d.editor)
+    })
 }
 
 /// A table pane and its file's text in step (D-387): the table changed
@@ -759,6 +777,9 @@ pub struct EditorArea {
     /// Table languages (CSV, TSV; D-387), and their tables' right-clicks.
     pub tables: Rc<Vec<crate::language::TableContribution>>,
     pub table_menus: TableMenus,
+    /// Outline languages (property lists), and their right-clicks.
+    pub outlines: Rc<Vec<crate::language::OutlineContribution>>,
+    pub outline_menus: crate::outline_pane::OutlineMenus,
     /// Profiles' live previews (D-333).
     pub live: Rc<Vec<LivePreviewContribution>>,
     /// Tabs closed, newest last (D-587), with where their caret was: for
@@ -869,7 +890,7 @@ fn previewed(
     let describe = match &kind {
         PaneKind::Markup(c, ..) => c.info,
         PaneKind::Shader(c) => c.info,
-        PaneKind::Table(..) => None,
+        PaneKind::Table(..) | PaneKind::Outline(..) => None,
     };
     let header = PreviewHeader {
         info,
@@ -882,13 +903,23 @@ fn previewed(
     let editor = tree.add(view);
     let pane = tree.add(Panel::new(fill_column()).background(theme::BG));
     // The modes' names: a table's text is "Text" (D-387).
-    let titles: [&'static str; 3] = match kind {
-        PaneKind::Markup(..) | PaneKind::Shader(_) => ["Editor", "Editor and Preview", "Preview"],
-        PaneKind::Table(..) => ["Text", "Text and Table", "Table"],
+    let titles: [String; 3] = match &kind {
+        PaneKind::Markup(..) | PaneKind::Shader(_) => {
+            ["Editor", "Editor and Preview", "Preview"].map(String::from)
+        }
+        PaneKind::Table(..) => ["Text", "Text and Table", "Table"].map(String::from),
+        PaneKind::Outline(o, _) => [
+            "Text".into(),
+            format!("Text and {}", o.title),
+            o.title.into(),
+        ],
     };
     let content = match kind {
         PaneKind::Shader(c) => PreviewContent::Shader(Box::new(
             crate::shader_pane::ShaderPane::build(tree, pane, c),
+        )),
+        PaneKind::Outline(o, menus) => PreviewContent::Outline(Box::new(
+            crate::outline_pane::OutlinePane::build(tree, pane, o, menus),
         )),
         // A filter over an editable table (D-387).
         PaneKind::Table(table, extension, menus) => {
@@ -1069,7 +1100,7 @@ fn sync_header(tree: &mut WidgetTree, editor: WidgetId, path: &Path, p: &mut Pre
                 oxide_ui::icons::preview_only(),
             ];
             let mut dirty = Vec::new();
-            for (i, (icon, title)) in icons.into_iter().zip(p.titles).enumerate() {
+            for (i, (icon, title)) in icons.into_iter().zip(&p.titles).enumerate() {
                 dirty.extend(bar.set_icon(
                     i,
                     icon.clone(),
@@ -1229,6 +1260,8 @@ impl EditorArea {
             tables: Rc::default(),
             shaders: Rc::default(),
             table_menus: Rc::default(),
+            outlines: Rc::default(),
+            outline_menus: Rc::default(),
             live: Rc::default(),
             colors: Rc::default(),
             ignored: Rc::default(),
@@ -1395,6 +1428,7 @@ impl EditorArea {
         let ext = ext.as_deref().unwrap_or("");
         // Live previews (a profile's) aren't in the tab: they go to the
         // Preview tool window from the gutter (D-352).
+        let saved_as = view.buffer.format().encoding.extensions();
         let kind = self
             .shaders
             .iter()
@@ -1405,6 +1439,17 @@ impl EditorArea {
                     .iter()
                     .find(|t| t.extensions.iter().any(|x| x.eq_ignore_ascii_case(ext)))
                     .map(|t| PaneKind::Table(t.clone(), ext.to_string(), self.table_menus.clone()))
+            })
+            // Its files by extension, and any file in a binary format of
+            // theirs.
+            .or_else(|| {
+                self.outlines
+                    .iter()
+                    .find(|o| {
+                        let own = |x: &&str| x.eq_ignore_ascii_case(ext) || saved_as.contains(x);
+                        o.extensions.iter().any(own)
+                    })
+                    .map(|o| PaneKind::Outline(o.clone(), self.outline_menus.clone()))
             })
             .or_else(|| {
                 self.previews
@@ -1675,6 +1720,10 @@ impl EditorArea {
             if let PreviewContent::Table { .. } = &p.content {
                 let opts = table_options(&d.path);
                 sync_table(tree, d.editor, &mut p.content, &opts, wake);
+                continue;
+            }
+            if let PreviewContent::Outline(o) = &mut p.content {
+                o.sync(tree, d.editor, shown, wake);
                 continue;
             }
             if let PreviewContent::Shader(s) = &mut p.content {
@@ -2352,6 +2401,128 @@ mod tests {
         });
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.text().lines().count(), 5);
+    }
+
+    /// An outline file: its rows' changes are edits of the text, each its
+    /// own step to undo; text it can't read leaves the rows, to look at.
+    #[test]
+    fn an_outline_and_its_text_stay_in_step() {
+        use crate::language::{
+            OutlineCell, OutlineCellEditor, OutlineChange, OutlineContribution, OutlineRow,
+        };
+        use oxide_ui::kit::widgets::{OutlineAct, OutlineTable};
+        // `name=value` lines in a row of their own; an empty line is wrong.
+        fn read(text: &str) -> Result<Vec<OutlineRow>, String> {
+            let cell = |t: &str, editor| OutlineCell {
+                text: t.into(),
+                editor,
+            };
+            let row = |depth, name: &str, value: &str, editor| OutlineRow {
+                depth,
+                expandable: depth == 0,
+                key: name.into(),
+                cells: vec![cell(name, editor), cell(value, editor)],
+            };
+            let mut out = vec![row(0, "Root", "", OutlineCellEditor::Fixed)];
+            for l in text.lines() {
+                let (n, v) = l.split_once('=').ok_or("A line has no =")?;
+                out.push(row(1, n, v, OutlineCellEditor::Text));
+            }
+            Ok(out)
+        }
+        fn act(text: &str, act: &OutlineAct) -> Result<OutlineChange, String> {
+            let start = |row: usize| text.split_inclusive('\n').take(row - 1).map(str::len).sum();
+            Ok(match act {
+                OutlineAct::Set { row, text: new, .. } => {
+                    let line: usize = start(*row);
+                    let from = line + text[line..].find('=').unwrap() + 1;
+                    let to = from + text[from..].find('\n').unwrap();
+                    OutlineChange {
+                        edits: vec![(from..to, new.clone())],
+                        select: *row,
+                    }
+                }
+                OutlineAct::Remove { row } => OutlineChange {
+                    edits: vec![(start(*row)..start(row + 1), String::new())],
+                    select: row - 1,
+                },
+                _ => return Err("No".into()),
+            })
+        }
+        let mut tree = WidgetTree::new();
+        let mut area = EditorArea::new(&mut tree);
+        area.outlines = Rc::new(vec![OutlineContribution {
+            extensions: vec!["pairs"],
+            title: "Pairs",
+            columns: vec!["Name", "Value"],
+            read,
+            text: |t, row, column| Ok(read(t)?[row].cells[column].text.clone()),
+            act,
+            copy: |_, _| None,
+        }]);
+        let text = "\u{e9}=1\nb=2\nc=3\n";
+        let path = Path::new("/p/a.pairs");
+        let e = EditorView::new(text, Some(path.into()), Box::new(|_| Vec::new()));
+        let i = area.add_view(&mut tree, path, e);
+        let sync = |area: &mut EditorArea, tree: &mut WidgetTree| {
+            area.sync_previews(tree, &no_styler(), None, None, 1.0, &|_| true, &|_| {
+                String::new()
+            });
+        };
+        sync(&mut area, &mut tree);
+        let editor = area.docs[i].editor;
+        let p = area.docs[i].preview.as_ref().unwrap();
+        assert_eq!(p.titles, ["Text", "Text and Pairs", "Pairs"]);
+        let PreviewContent::Outline(o) = &p.content else {
+            panic!("an outline");
+        };
+        let view = o.view;
+        assert_eq!(text_of(&[&area], view), Some(editor));
+        let now = |tree: &mut WidgetTree| {
+            let e = tree.get_mut::<EditorView>(editor).unwrap();
+            e.buffer.text()
+        };
+        // Two changes in one frame, the second to what the first left.
+        let t = tree.get_mut::<OutlineTable>(view).unwrap();
+        t.act(OutlineAct::Set {
+            row: 2,
+            column: 1,
+            text: "twenty".into(),
+        })
+        .unwrap();
+        t.act(OutlineAct::Remove { row: 1 }).unwrap();
+        sync(&mut area, &mut tree);
+        assert_eq!(now(&mut tree), "b=twenty\nc=3\n");
+        let undo = |tree: &mut WidgetTree| {
+            tree.get_mut::<EditorView>(editor).unwrap().buffer.undo();
+        };
+        undo(&mut tree);
+        assert_eq!(now(&mut tree), "\u{e9}=1\nb=twenty\nc=3\n");
+        undo(&mut tree);
+        assert_eq!(now(&mut tree), text);
+        sync(&mut area, &mut tree);
+        // Text it can't read: the rows stay, and can't be changed.
+        let typed = |tree: &mut WidgetTree, t: &str| {
+            let e = tree.get_mut::<EditorView>(editor).unwrap();
+            let n = e.buffer.len_chars();
+            e.buffer.apply_edits(vec![(0..n, t.into())], 0);
+        };
+        typed(&mut tree, "oops\n");
+        sync(&mut area, &mut tree);
+        let t = tree.get_mut::<OutlineTable>(view).unwrap();
+        assert_eq!(t.can_change(Some(3)), (false, false));
+        let why = t.act(OutlineAct::Remove { row: 3 }).unwrap_err();
+        assert_eq!(why, "A line has no =");
+        typed(&mut tree, "d=4\n");
+        sync(&mut area, &mut tree);
+        let t = tree.get_mut::<OutlineTable>(view).unwrap();
+        assert_eq!(t.can_change(Some(1)), (true, true));
+        // Read-only: neither.
+        let e = tree.get_mut::<EditorView>(editor).unwrap();
+        e.buffer.set_read_only(true);
+        sync(&mut area, &mut tree);
+        let t = tree.get_mut::<OutlineTable>(view).unwrap();
+        assert_eq!(t.can_change(Some(1)), (false, false));
     }
 
     /// What a cell's edit costs in a 100 MB table (S26): `cargo test
