@@ -562,7 +562,6 @@ impl TableView {
             return;
         }
         let body = self.body(b);
-        let g = self.gutter();
         // Rows move with the row numbers; columns with the header. The
         // corner stays.
         if dy != 0.0 {
@@ -585,8 +584,10 @@ impl TableView {
             .flatten()
         {
             cx.set_needs_display_in(r);
+            // Their pixels moved with the cells, out of the tracks too:
+            // where they went is drawn again.
+            cx.set_needs_display_in(Rect::new(r.x + dx, r.y + dy, r.w, r.h));
         }
-        let _ = g;
         cx.accessibility_changed();
     }
 

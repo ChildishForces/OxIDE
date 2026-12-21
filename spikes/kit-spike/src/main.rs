@@ -1123,6 +1123,8 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
         };
         steps.push(("table: down 1 px", scroll(0.0, 1.0)));
         steps.push(("table: right 1 px", scroll(1.0, 0.0)));
+        steps.push(("table: right 4 px", scroll(4.0, 0.0)));
+        steps.push(("table: left 3 px", scroll(-3.0, 0.0)));
         steps.push(("table: down 37 px", scroll(0.0, 37.0)));
         steps.push(("table: right 53 px", scroll(53.0, 0.0)));
         steps.push(("table: diagonal 17 px", scroll(17.0, 23.0)));
