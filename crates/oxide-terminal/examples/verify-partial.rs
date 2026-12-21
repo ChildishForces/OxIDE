@@ -41,6 +41,18 @@ fn output(t: &mut WidgetTree, id: WidgetId) {
     panic!("no output");
 }
 
+/// The room over the terminal, `h` high.
+fn room_style(h: f32) -> taffy::Style {
+    taffy::Style {
+        flex_shrink: 0.0,
+        size: taffy::Size {
+            width: taffy::Dimension::percent(1.0),
+            height: taffy::Dimension::length(h),
+        },
+        ..Default::default()
+    }
+}
+
 fn main() {
     // `cat` echoes what's written and prints it back: output as a shell's
     // arrives, without the user's shell or its configuration.
@@ -65,6 +77,10 @@ fn main() {
         ..Default::default()
     }));
     tree.set_root(root);
+    // Room over it, taken and given back as a bottom panel's edge is dragged.
+    let mut panel = Panel::new(room_style(0.0));
+    panel.background = Some(theme::BG.into());
+    let room = tree.add_child(root, panel);
     let term = tree.add_child(root, TerminalView::new(session));
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -221,6 +237,54 @@ fn main() {
                 t.mouse_up((f.x + f.w - 4.0, f.y + 42.3), MouseButton::Left);
             }),
         ),
+    ]);
+    // A tool window at the bottom (D-1797855126): its rows on its bottom edge, its
+    // top edge dragged, the scrollback showing over the top row.
+    let drag = move |h: f32| -> Step {
+        Box::new(move |t: &mut WidgetTree| {
+            t.get_mut::<Panel>(room).unwrap().style = room_style(h);
+        })
+    };
+    steps.extend::<Vec<(&str, Step)>>(vec![
+        ("back to the bottom again", scroll(100_000.0)),
+        (
+            "rows on the bottom edge",
+            Box::new(move |t: &mut WidgetTree| {
+                let v = t.get_mut_quiet::<TerminalView>(term).unwrap();
+                for r in v.set_bottom_aligned(true) {
+                    t.invalidate(r);
+                }
+            }),
+        ),
+        ("top edge dragged 0.5 px", drag(0.5)),
+        ("top edge dragged 1 px", drag(1.5)),
+        ("top edge dragged 7 px", drag(8.5)),
+        ("top edge dragged 100 px", drag(108.5)),
+        ("bottom: scroll 1 px up", scroll(-1.0)),
+        ("bottom: scroll 12 px up", scroll(-12.0)),
+        ("bottom: scroll 230.3 px up", scroll(-230.3)),
+        ("bottom: edge dragged, scrolled up", drag(97.0)),
+        ("bottom: scroll 5 px down", scroll(5.0)),
+        ("bottom: scroll to the end", scroll(100_000.0)),
+        (
+            "bottom: output",
+            Box::new(move |t: &mut WidgetTree| {
+                let v = t.get_mut_quiet::<TerminalView>(term).unwrap();
+                v.session.write(b"at the bottom\n".to_vec());
+                output(t, term);
+            }),
+        ),
+        (
+            "bottom: typed, no new line",
+            Box::new(move |t: &mut WidgetTree| {
+                let v = t.get_mut_quiet::<TerminalView>(term).unwrap();
+                v.session.write(b"abc".to_vec());
+                output(t, term);
+            }),
+        ),
+        ("bottom: scroll to the top", scroll(-1_000_000.0)),
+        ("bottom: scroll 2 px down from it", scroll(2.0)),
+        ("bottom: edge dragged up", drag(40.0)),
     ]);
 
     let to_px = |r: Rect, round: bool| {

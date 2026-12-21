@@ -17963,6 +17963,7 @@ impl Workbench {
             self.run.styler = Some(self.syntax.code_styler());
             self.run.highlighter = Some(self.syntax.highlighter());
         }
+        self.run.at_bottom = self.sits_at_bottom(&run::Run::action());
         let out = self.run.sync(tree, self.waker.as_ref());
         for p in &out.open {
             if let Err(e) = self.open(tree, p) {
@@ -23548,6 +23549,7 @@ impl Workbench {
             );
         }
         let editor_area = tree.frame(self.groups_box);
+        self.terminal.at_bottom = self.sits_at_bottom(&action);
         let out = self
             .terminal
             .sync(tree, shown, &root, self.waker.as_ref(), editor_area);
@@ -24575,6 +24577,19 @@ impl Workbench {
                 .position(|(act, _, _)| act == action)
                 .map(|w| (a, w))
         })
+    }
+
+    /// Whether a tool window sits at the window's bottom, so that its top
+    /// edge is the one that moves when it's resized (D-1797855126): docked there or
+    /// undocked over the editors there, not in a window of its own.
+    fn sits_at_bottom(&self, action: &Action) -> bool {
+        let placed = self
+            .find_tool_window(action)
+            .is_some_and(|(a, _)| Anchor::of_index(a).group() == 2);
+        placed
+            && self
+                .floating_of(action)
+                .is_none_or(|i| self.floating[i].mode == tool_modes::ViewMode::Undock)
     }
 
     /// The first focusable widget in `id`'s subtree.
@@ -45751,6 +45766,10 @@ but your token has only been granted the: ['repo'] scopes."
             wb.find_tool_window(&terminal).map(|(a, _)| a),
             Some(Anchor::BottomRight.index())
         );
+        // Its sessions' rows sit on its bottom edge there, not at a side
+        // (D-1797855126).
+        assert!(wb.sits_at_bottom(&terminal));
+        assert!(!wb.sits_at_bottom(&Action::new("toolwindow.project")));
         assert_eq!(
             wb.group_buttons(&tree, Anchor::BottomRight),
             vec![button],
