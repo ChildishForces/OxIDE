@@ -453,6 +453,17 @@ mod tests {
     }
 
     #[test]
+    fn the_app_answers_export_compliance_itself() {
+        // App Store Connect asks for each build unless the app says
+        // (D-1797943911).
+        let plist = std::fs::read_to_string(root().join("apps/ios/Config/Info.plist")).unwrap();
+        assert!(
+            plist.contains("<key>ITSAppUsesNonExemptEncryption</key>\n\t<false/>"),
+            "apps/ios/Config/Info.plist must answer ITSAppUsesNonExemptEncryption"
+        );
+    }
+
+    #[test]
     fn only_an_app_store_profile_for_the_app_in_date_passes() {
         let p = profile();
         assert!(p.check("com.example.app", "2026-12-16").is_ok());
