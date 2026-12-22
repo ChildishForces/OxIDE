@@ -2,6 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- Export compliance, answered here so App Store Connect doesn't ask
+	     for each build (D-1797943911): the companion encrypts its sessions
+	     itself (TLS 1.3 through rustls and ring, not Apple's encryption),
+	     which no exemption covers. Once App Store Connect approves the
+	     encryption documentation, add the key it gives as
+	     ITSEncryptionExportComplianceCode. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<true/>
 	<!-- The app icon in the middle of the screen, as `LaunchView` draws it
 	     next. Both names are assets `cargo xtask ios-core` writes. -->
 	<key>UILaunchScreen</key>
