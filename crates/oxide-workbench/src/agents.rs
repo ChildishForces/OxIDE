@@ -42,6 +42,7 @@ use serde_json::{Value, json};
 use crate::{Anchor, ToolWindow};
 
 mod asks;
+mod gallery;
 mod log;
 mod media;
 mod panes;
@@ -404,23 +405,24 @@ fn shown_media(call: &oxide_acp::ToolCall, home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// A picture or a video from a message opened (D-1137): a picture the
-/// image viewer reads (or an SVG) in a tab, anything else in the system's
-/// app for it.
-fn open_media(path: &Path) -> Option<Effect> {
+/// What the gallery asked for (D-1797942146): its picture in an editor
+/// tab, its file in the system's app for it or in the file manager.
+fn gallery_act(act: gallery::Act) -> Option<Effect> {
+    let (gallery::Act::OpenInEditor(path)
+    | gallery::Act::OpenExternally(path)
+    | gallery::Act::Reveal(path)) = &act;
     if !path.exists() {
         return Some(Effect::Notice(format!(
             "{} isn't there any more",
             path.display()
         )));
     }
-    let svg = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
-    if svg || crate::viewers::kind_by_name(path) == Some(crate::viewers::Kind::Image) {
-        return Some(Effect::OpenFile(path.to_path_buf()));
-    }
-    (!oxide_ui::open_file(path)).then(|| Effect::Notice(format!("Can't open {}", path.display())))
+    let done = match &act {
+        gallery::Act::OpenInEditor(path) => return Some(Effect::OpenFile(path.clone())),
+        gallery::Act::OpenExternally(path) => oxide_ui::open_file(path),
+        gallery::Act::Reveal(path) => oxide_ui::reveal_in_file_manager(path),
+    };
+    (!done).then(|| Effect::Notice(format!("Can't open {}", path.display())))
 }
 
 /// `path` with its `.` and `..` worked out as the filesystem does: `..`
@@ -1177,8 +1179,11 @@ enum ChatClick {
     Place(usize),
     /// A worktree's changes into your checkout.
     Accept,
-    /// A picture or a video in a message clicked: opened (D-1137).
+    /// A picture or a video in a message clicked: the session's gallery
+    /// opened at it (D-1797942146).
     OpenMedia(PathBuf),
+    /// The gallery asked to open its picture or video elsewhere.
+    Gallery(gallery::Act),
     /// A link in a message clicked (D-1161): a web page, or a file.
     OpenLink(String),
 }
@@ -3378,6 +3383,7 @@ impl Agents {
         }
         // Thumbnails decoded for messages' pictures and videos (D-1137).
         media::arrived(tree, self.wake.as_ref());
+        gallery::snapshot(tree);
         // References' titles that came in.
         if let Some(rx) = &self.title_answers {
             for (url, t) in rx.try_iter() {
@@ -5105,6 +5111,44 @@ impl Agents {
         self.keep(i);
     }
 
+    /// Chat `i`'s pictures and videos shown over the window, from `path`
+    /// on (D-1797942146): every one in its messages, oldest first, each
+    /// once, as the phone's gallery has them.
+    fn open_gallery(&mut self, tree: &mut WidgetTree, i: usize, path: PathBuf) -> Option<Effect> {
+        if !path.exists() {
+            return Some(Effect::Notice(format!(
+                "{} isn't there any more",
+                path.display()
+            )));
+        }
+        let mut items: Vec<PathBuf> = Vec::new();
+        for e in &self.chats[i].log.entries {
+            let files = match e {
+                Entry::User { text, .. } => media::split(text).1,
+                Entry::Media { paths } => paths.clone(),
+                _ => continue,
+            };
+            for f in files {
+                if !items.contains(&f) {
+                    items.push(f);
+                }
+            }
+        }
+        let at = match items.iter().position(|p| *p == path) {
+            Some(at) => at,
+            None => {
+                items = vec![path];
+                0
+            }
+        };
+        let clicks = self.chats[i].clicks.clone();
+        let back = tree.focused();
+        gallery::Gallery::show(tree, items, at, back, move |act| {
+            clicks.borrow_mut().push(ChatClick::Gallery(act))
+        });
+        None
+    }
+
     /// A chat's clicks, typing, and its pickers and button kept current.
     fn run_chat(&mut self, tree: &mut WidgetTree, i: usize) -> Vec<Effect> {
         let mut out = Vec::new();
@@ -5173,7 +5217,8 @@ impl Agents {
                 }
                 // Saved where the agent can read it, then attached as any
                 // file (D-285).
-                ChatClick::OpenMedia(path) => out.extend(open_media(&path)),
+                ChatClick::OpenMedia(path) => out.extend(self.open_gallery(tree, i, path)),
+                ChatClick::Gallery(act) => out.extend(gallery_act(act)),
                 // Relative to where the session works: its worktree's
                 // files, not the checkout's.
                 ChatClick::OpenLink(url) => out.extend(open_link(&url, &self.cwd_of(i))),
@@ -11281,11 +11326,40 @@ done"#,
         assert_eq!(words, "");
         assert_eq!(files.len(), 1);
         assert!(files[0].starts_with(std::env::temp_dir().join("oxide-agent-images")));
-        // Clicked: a picture in its tab; one gone, a notice.
+        // Clicked: the session's gallery at it, every picture and video
+        // in it there, oldest first (D-1797942146).
+        tree.set_focus(Some(agents.chats[0].composer));
         agents.chats[0]
             .clicks
             .borrow_mut()
-            .push(ChatClick::OpenMedia(shot.clone()));
+            .push(ChatClick::OpenMedia(clip.clone()));
+        let effects = agents.poll(&mut tree, None);
+        assert!(effects.is_empty(), "{effects:?}");
+        let g = tree.focused().unwrap();
+        let shown = tree
+            .get_mut_quiet::<gallery::Gallery>(g)
+            .expect("the gallery has the focus")
+            .items_for_test();
+        assert_eq!(shown.0, [shot.clone(), clip.clone(), files[0].clone()]);
+        assert_eq!(shown.1, 1);
+        // Its picture to an editor tab: it closes, the focus back.
+        tree.perform_action(&oxide_ui::kit::actions::MOVE_LEFT);
+        if tree.root().is_none() {
+            tree.set_root(agents.chats[0].container);
+        }
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1000.0, 700.0), 1.0, &mut text);
+        tree.paint(&mut oxide_render::Scene::new(1.0), &mut text);
+        let r = tree
+            .get_mut_quiet::<gallery::Gallery>(g)
+            .unwrap()
+            .open_in_editor_for_test()
+            .expect("a picture opens in a tab");
+        let pos = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        tree.mouse_down(pos, winit::event::MouseButton::Left, 1);
+        tree.mouse_up(pos, winit::event::MouseButton::Left);
+        assert!(!tree.is_overlay(g));
+        assert_eq!(tree.focused(), Some(agents.chats[0].composer));
         let effects = agents.poll(&mut tree, None);
         assert!(
             effects

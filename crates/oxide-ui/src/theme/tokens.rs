@@ -84,6 +84,9 @@ tokens! {
     SCRIM = "ui.scrim";
     /// Behind a video thumbnail's play mark (D-1137).
     MEDIA_BADGE = "ui.media_badge";
+    /// Behind a gallery of pictures and videos shown over the window
+    /// (D-1797942146): dark in every theme, as Quick Look's and Photos'.
+    GALLERY_SCRIM = "ui.gallery_scrim";
 
     // ── Lines ──
     BORDER = "ui.border";

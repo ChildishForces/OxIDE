@@ -1398,3 +1398,188 @@ fn cg_pixels(image: &objc2_core_graphics::CGImage) -> Option<oxide_render::Frame
         dirty: None,
     })
 }
+
+// MARK: Playing a video (D-1797942146)
+
+/// A video played by AVFoundation's `AVPlayer`, as the phone's gallery
+/// plays one: its sound through the system, its frames read as pixels
+/// (`AVPlayerItemVideoOutput`) for the UI to draw as any picture.
+pub struct VideoPlayer {
+    player: objc2::rc::Retained<objc2_av_foundation::AVPlayer>,
+    item: objc2::rc::Retained<objc2_av_foundation::AVPlayerItem>,
+    output: objc2::rc::Retained<objc2_av_foundation::AVPlayerItemVideoOutput>,
+    /// Quarter turns clockwise the track asks to be shown at (a phone's
+    /// portrait video is kept on its side).
+    turns: u8,
+}
+
+impl VideoPlayer {
+    /// A player for the video at `path`, paused at its start; `None` off
+    /// the main thread (tests) or when AVFoundation has no video track in
+    /// it.
+    pub fn open(path: &std::path::Path) -> Option<Self> {
+        use objc2::AnyThread;
+        use objc2_av_foundation::{
+            AVAsset, AVMediaTypeVideo, AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem,
+            AVPlayerItemVideoOutput,
+        };
+        use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
+
+        let mtm = objc2::MainThreadMarker::new()?;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        // SAFETY: AVFoundation's calls on objects made here, on the main
+        // thread; the attributes are Core Video's key with an NSNumber.
+        unsafe {
+            let asset = AVAsset::assetWithURL(&url);
+            #[allow(deprecated)]
+            let tracks = asset.tracksWithMediaType(AVMediaTypeVideo?);
+            let track = tracks.firstObject()?;
+            let t = track.preferredTransform();
+            let turns = super::quarter_turns(t.a, t.b, t.c, t.d);
+            let item = AVPlayerItem::playerItemWithAsset(&asset, mtm);
+            let key: &NSString = &*(objc2_core_video::kCVPixelBufferPixelFormatTypeKey
+                as *const objc2_core_foundation::CFString)
+                .cast::<NSString>();
+            let format = NSNumber::new_u32(objc2_core_video::kCVPixelFormatType_32BGRA);
+            let attributes =
+                NSDictionary::from_slices(&[key], &[&*format as &objc2::runtime::AnyObject]);
+            let output = AVPlayerItemVideoOutput::initWithPixelBufferAttributes(
+                AVPlayerItemVideoOutput::alloc(),
+                Some(&attributes),
+            );
+            item.addOutput(&output);
+            let player = AVPlayer::playerWithPlayerItem(Some(&item), mtm);
+            player.setActionAtItemEnd(AVPlayerActionAtItemEnd::Pause);
+            Some(Self {
+                player,
+                item,
+                output,
+                turns,
+            })
+        }
+    }
+
+    pub fn play(&self) {
+        // From the start again once it has ended, as Photos does.
+        if self.ended() {
+            self.seek(0.0, true);
+        }
+        // SAFETY: a plain call on the player.
+        unsafe { self.player.play() }
+    }
+
+    pub fn pause(&self) {
+        // SAFETY: a plain call on the player.
+        unsafe { self.player.pause() }
+    }
+
+    /// Playing, or waiting for more to play.
+    pub fn is_playing(&self) -> bool {
+        // SAFETY: a plain call on the player.
+        unsafe {
+            self.player.timeControlStatus()
+                != objc2_av_foundation::AVPlayerTimeControlStatus::Paused
+        }
+    }
+
+    /// Where it is (seconds).
+    pub fn position(&self) -> f64 {
+        // SAFETY: plain calls on the item and its time.
+        let s = unsafe { self.item.currentTime().seconds() };
+        if s.is_finite() { s.max(0.0) } else { 0.0 }
+    }
+
+    /// How long it is (seconds), 0 until it's known.
+    pub fn duration(&self) -> f64 {
+        // SAFETY: plain calls on the item and its time.
+        let s = unsafe { self.item.duration().seconds() };
+        if s.is_finite() { s.max(0.0) } else { 0.0 }
+    }
+
+    /// Played to its end.
+    pub fn ended(&self) -> bool {
+        let d = self.duration();
+        d > 0.0 && self.position() >= d - 0.05 && !self.is_playing()
+    }
+
+    /// Go to `seconds`: to the frame exactly, or (while a scrubber is
+    /// dragged) to the nearest one quick to show.
+    pub fn seek(&self, seconds: f64, exact: bool) {
+        use objc2_core_media::{CMTime, kCMTimePositiveInfinity, kCMTimeZero};
+        // SAFETY: plain calls on the player with Core Media's constants.
+        unsafe {
+            let to = CMTime::with_seconds(seconds.max(0.0), 600);
+            let tolerance = if exact {
+                kCMTimeZero
+            } else {
+                kCMTimePositiveInfinity
+            };
+            self.player
+                .seekToTime_toleranceBefore_toleranceAfter(to, tolerance, tolerance);
+        }
+    }
+
+    /// Why it can't be played, once AVFoundation has said.
+    pub fn failed(&self) -> Option<String> {
+        // SAFETY: plain calls on the item.
+        unsafe {
+            (self.item.status() == objc2_av_foundation::AVPlayerItemStatus::Failed).then(|| {
+                self.item
+                    .error()
+                    .map(|e| e.localizedDescription().to_string())
+                    .unwrap_or_else(|| "The video can't be played.".into())
+            })
+        }
+    }
+
+    /// The frame to show now, if it's a new one, upright and at most
+    /// `max` px on its longer side.
+    pub fn frame(&self, max: u32) -> Option<oxide_render::Frame> {
+        use objc2_core_video::{
+            CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
+            CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
+            CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_32BGRA,
+        };
+        // SAFETY: the output's calls with the item's time; the buffer's
+        // memory is read only between its lock and unlock, within the
+        // bounds Core Video gives for it.
+        unsafe {
+            let now = self.item.currentTime();
+            if !self.output.hasNewPixelBufferForItemTime(now) {
+                return None;
+            }
+            let buffer = self
+                .output
+                .copyPixelBufferForItemTime_itemTimeForDisplay(now, std::ptr::null_mut())?;
+            if CVPixelBufferGetPixelFormatType(&buffer) != kCVPixelFormatType_32BGRA {
+                return None;
+            }
+            if CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly) != 0 {
+                return None;
+            }
+            let (w, h) = (
+                CVPixelBufferGetWidth(&buffer),
+                CVPixelBufferGetHeight(&buffer),
+            );
+            let stride = CVPixelBufferGetBytesPerRow(&buffer);
+            let base = CVPixelBufferGetBaseAddress(&buffer) as *const u8;
+            let frame = (!base.is_null() && w > 0 && h > 0).then(|| {
+                let bytes = std::slice::from_raw_parts(base, stride * h);
+                super::bgra_frame(bytes, w, h, stride, self.turns, max)
+            });
+            CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly);
+            frame
+        }
+    }
+}
+
+impl Drop for VideoPlayer {
+    fn drop(&mut self) {
+        // SAFETY: plain calls on the player and its item.
+        unsafe {
+            self.player.pause();
+            self.item.removeOutput(&self.output);
+            self.player.replaceCurrentItemWithPlayerItem(None);
+        }
+    }
+}
