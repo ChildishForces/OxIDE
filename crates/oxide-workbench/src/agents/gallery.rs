@@ -3,7 +3,8 @@
 //! on a message's thumbnail opens it at that one, large (fitted to the
 //! window, never past its own size), over a dark scrim. ← and → (and the
 //! buttons either side) go through every picture and video in the
-//! session's messages, oldest first; "3 of 7" says where you are. A
+//! session's messages, oldest first, sliding across the window as the
+//! phone's swipe does; "3 of 7" says where you are. A
 //! video plays in place, as on the phone (AVFoundation's player): play or
 //! pause, where it is, a scrubber and what's left. Esc, the close button
 //! or a click outside the picture close it, the focus going back to where
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use oxide_render::{Quad, Rect, ShapedLine};
+use oxide_ui::anim::Spring;
 use oxide_ui::kit::{
     AccessCx, Action, Composite, DrawCx, Event, EventCx, OverlayOptions, OverlayWindow, Placement,
     Widget, WidgetId, WidgetTree, actions,
@@ -128,6 +130,9 @@ struct Parts {
     /// The video's bar, and its scrubber's track.
     video: Option<Rect>,
     track: Rect,
+    /// What the pictures cross as they slide: the window's width, from
+    /// under the top bar down.
+    strip: Rect,
     controls: Vec<(Control, Rect)>,
 }
 
@@ -142,6 +147,12 @@ pub(super) struct Gallery {
     frames: oxide_render::Surface,
     /// The latest frame's size (px), once one came.
     frame_size: Option<(f32, f32)>,
+    /// How far (logical px) the picture shown is from its place, on its
+    /// way there: turning to another moves the strip of them.
+    slide: Spring,
+    /// The video turned from, its last frame and that frame's size, while
+    /// it slides away.
+    left: Option<(usize, oxide_render::Surface, (f32, f32))>,
     /// Frames looked for until then while paused (opened, sought).
     wait_frames: Option<Instant>,
     playing: bool,
@@ -176,6 +187,8 @@ impl Gallery {
                 player: None,
                 frames: oxide_render::Surface::new(),
                 frame_size: None,
+                slide: motion::SPRING_PAGE.spring(0.0),
+                left: None,
                 wait_frames: None,
                 playing: false,
                 clock: (-1, -1),
@@ -233,7 +246,11 @@ impl Gallery {
     }
 
     fn video(&self) -> bool {
-        media::kind(self.path()) == Some(Kind::Video)
+        self.is_video(self.at)
+    }
+
+    fn is_video(&self, k: usize) -> bool {
+        media::kind(&self.items[k]) == Some(Kind::Video)
     }
 
     /// The picture shown can open in an editor tab: one the image viewer
@@ -270,11 +287,19 @@ impl Gallery {
         if to >= self.items.len() || to == self.at {
             return;
         }
+        if let Some(size) = self.frame_size.take() {
+            self.left = Some((self.at, std::mem::take(&mut self.frames), size));
+        }
+        if motion::instant() {
+            self.left = None;
+        } else {
+            // The strip stays where it is and heads for `to`: turned again
+            // on the way, it carries on from there at its speed.
+            self.slide.value += (to as f32 - self.at as f32) * self.parts.strip.w;
+        }
         self.at = to;
         self.shown(cx.id());
-        if self.player.is_some() {
-            cx.request_animation();
-        }
+        cx.request_animation();
         // Everything but the scrim changes.
         cx.set_needs_display();
         cx.accessibility_changed();
@@ -398,14 +423,13 @@ impl Gallery {
         l
     }
 
-    /// The picture's own size (px) as it'll be shown, and whether it's a
-    /// video's (fitted to the stage, however small its poster is).
-    fn media_size(&self) -> Option<(f32, f32)> {
-        if let Some(s) = self.frame_size {
-            return Some(s);
+    /// Item `k`'s own size (px) as it'll be shown.
+    fn media_size(&self, k: usize) -> Option<(f32, f32)> {
+        if let Some((_, size)) = self.frame_of(k) {
+            return Some(size);
         }
         let mut size = None;
-        media::picture_of(self.path(), |p| size = p.map(|(_, s, _)| s));
+        media::picture_of(&self.items[k], |p| size = p.map(|(_, s, _)| s));
         size
     }
 
@@ -464,25 +488,59 @@ impl Gallery {
         }
         // The picture between the bars, and the round buttons either side.
         let stage_top = top + BAR + MARGIN;
-        let stage_bottom = video.map_or(b.y + b.h - MARGIN, |v| v.y - MARGIN);
         let side = self.items.len() > 1;
-        let inset = if side { MARGIN + SIDE + MARGIN } else { MARGIN };
-        let stage = Rect::new(
-            b.x + inset,
-            stage_top,
-            (b.w - 2.0 * inset).max(0.0),
-            (stage_bottom - stage_top).max(0.0),
-        );
+        let stage = self.stage_in(b, stage_top, self.at);
         if side {
-            let y = snap(stage.y + (stage.h - SIDE) / 2.0);
+            // The same place beside a picture and a video, whose area is
+            // shorter: they stay still as the pictures slide.
+            let h = b.y + b.h - MARGIN - stage_top;
+            let y = snap(stage_top + (h - SIDE) / 2.0);
             controls.push((Control::Previous, Rect::new(b.x + MARGIN, y, SIDE, SIDE)));
             controls.push((
                 Control::Next,
                 Rect::new(b.x + b.w - MARGIN - SIDE, y, SIDE, SIDE),
             ));
         }
-        let media = match self.media_size() {
-            Some((w, h)) => fit((w, h), stage, scale, self.video()),
+        let media = self.media_in(stage, self.at, scale);
+        Parts {
+            stage,
+            media,
+            title,
+            actions,
+            video,
+            track,
+            strip: Rect::new(b.x, stage_top, b.w, (b.y + b.h - stage_top).max(0.0)),
+            controls,
+        }
+    }
+
+    /// Item `k`'s area in `b` (window px), from `top` down: over the bar a
+    /// video has, and between the round buttons either side.
+    fn stage_in(&self, b: Rect, top: f32, k: usize) -> Rect {
+        let bottom = if self.is_video(k) {
+            MARGIN + BAR + MARGIN
+        } else {
+            MARGIN
+        };
+        let inset = if self.items.len() > 1 {
+            MARGIN + SIDE + MARGIN
+        } else {
+            MARGIN
+        };
+        Rect::new(
+            b.x + inset,
+            top,
+            (b.w - 2.0 * inset).max(0.0),
+            (b.y + b.h - bottom - top).max(0.0),
+        )
+    }
+
+    /// Item `k` fitted in `stage`; a tile when there's nothing of it to
+    /// show.
+    fn media_in(&self, stage: Rect, k: usize, scale: f32) -> Rect {
+        let snap = |v: f32| (v * scale).round() / scale;
+        match self.media_size(k) {
+            Some((w, h)) => fit((w, h), stage, scale, self.is_video(k)),
             None => {
                 let (w, h) = (TILE.0.min(stage.w), TILE.1.min(stage.h));
                 Rect::new(
@@ -492,16 +550,78 @@ impl Gallery {
                     h,
                 )
             }
-        };
-        Parts {
-            stage,
-            media,
-            title,
-            actions,
-            video,
-            track,
-            controls,
         }
+    }
+
+    /// Item `k`'s latest video frame, if one came: the video shown's, or
+    /// the one turned from while it slides away.
+    fn frame_of(&self, k: usize) -> Option<(oxide_render::SurfaceId, (f32, f32))> {
+        if let Some(size) = self.frame_size.filter(|_| k == self.at) {
+            return Some((self.frames.id(), size));
+        }
+        self.left
+            .as_ref()
+            .filter(|l| l.0 == k)
+            .map(|(_, frames, size)| (frames.id(), *size))
+    }
+
+    /// Item `k` in `m`: the video's frame, else the picture decoded large,
+    /// else its thumbnail (scaled up until the large one comes), else a
+    /// tile saying why there's none. Out of sight (`!visible`), only its
+    /// pixels.
+    fn draw_item(&mut self, cx: &mut DrawCx, k: usize, m: Rect, visible: bool) {
+        let s = cx.scale;
+        if let Some((frames, _)) = self.frame_of(k) {
+            cx.scene.surface(frames, m, 1.0, 0.0);
+            return;
+        }
+        let path = self.items[k].clone();
+        let mut drawn = false;
+        let scene = &mut *cx.scene;
+        let known = media::picture_of(&path, |p| {
+            if let Some((_, _, surface)) = p {
+                scene.surface(surface.id(), m, 1.0, 0.0);
+                drawn = true;
+            }
+        });
+        if drawn || !visible {
+            return;
+        }
+        if !known {
+            // Still decoding.
+            cx.scene
+                .quad(Quad::fill(m, theme::FILL_SUBTLE.get()).rounded(6.0));
+            return;
+        }
+        pill_tile(cx, m);
+        let video = self.is_video(k);
+        let icon = if video {
+            oxide_ui::icons::run_run()
+        } else {
+            oxide_ui::icons::picture()
+        };
+        let why = if !path.exists() {
+            "It isn't there any more."
+        } else if video {
+            "This video can't be played here."
+        } else {
+            "This picture can't be shown."
+        };
+        let line = self.shaped(cx, &format!("why{k}"), why, theme::UI_TEXT_SECONDARY.get());
+        let iy = ((m.y + m.h / 2.0 - ICON - 6.0) * s).round() / s;
+        cx.text.paint_icon(
+            cx.scene,
+            icon,
+            (((m.x + (m.w - ICON) / 2.0) * s).round() / s, iy),
+            ICON,
+            1.0,
+        );
+        let tx = ((m.x + (m.w - line.width / s) / 2.0) * s).round() / s;
+        cx.text.paint_line(
+            cx.scene,
+            &line,
+            (tx, ((m.y + m.h / 2.0 + 4.0) * s).round() / s),
+        );
     }
 
     /// How far it has faded in, 0 to 1.
@@ -622,60 +742,26 @@ impl Widget for Gallery {
         let parts = self.parts.clone();
 
         cx.scene.quad(Quad::fill(b, theme::GALLERY_SCRIM.get()));
-        // The picture: the video's frame, else the picture decoded large,
-        // else its thumbnail (scaled up until the large one comes).
-        let m = parts.media;
-        let mut drawn = false;
-        if self.frame_size.is_some() {
-            cx.scene.surface(self.frames.id(), m, 1.0, 0.0);
-            drawn = true;
-        } else {
-            let scene = &mut *cx.scene;
-            let known = media::picture_of(self.path(), |p| {
-                if let Some((_, _, surface)) = p {
-                    scene.surface(surface.id(), m, 1.0, 0.0);
-                    drawn = true;
-                }
-            });
-            if !known {
-                // Still decoding.
-                cx.scene
-                    .quad(Quad::fill(m, theme::FILL_SUBTLE.get()).rounded(6.0));
-                drawn = true;
+        // The strip of pictures: the one shown and, while it moves, those
+        // it passes. The ones either side are drawn at rest too, past the
+        // window's edges: their pixels are on the GPU before they move.
+        let shift = self.slide.value;
+        for k in 0..self.items.len() {
+            let x = shift + (k as f32 - self.at as f32) * b.w;
+            let passing = x.abs() < b.w;
+            if passing || k.abs_diff(self.at) == 1 {
+                let r = self.media_in(self.stage_in(b, parts.strip.y, k), k, s);
+                let x = ((r.x + x) * s).round() / s;
+                self.draw_item(cx, k, Rect::new(x, r.y, r.w, r.h), passing);
             }
         }
         cx.scene.push_layer();
-        if !drawn {
-            // Can't be shown: a tile with its icon and why.
-            pill_tile(cx, m);
-            let icon = if self.video() {
-                oxide_ui::icons::run_run()
-            } else {
-                oxide_ui::icons::picture()
-            };
-            let why = if !self.path().exists() {
-                "It isn't there any more."
-            } else if self.video() {
-                "This video can't be played here."
-            } else {
-                "This picture can't be shown."
-            };
-            let line = self.shaped(cx, "why", why, theme::UI_TEXT_SECONDARY.get());
-            let iy = ((m.y + m.h / 2.0 - ICON - 6.0) * s).round() / s;
-            cx.text.paint_icon(
-                cx.scene,
-                icon,
-                (((m.x + (m.w - ICON) / 2.0) * s).round() / s, iy),
-                ICON,
-                1.0,
-            );
-            let tx = ((m.x + (m.w - line.width / s) / 2.0) * s).round() / s;
-            cx.text.paint_line(
-                cx.scene,
-                &line,
-                (tx, ((m.y + m.h / 2.0 + 4.0) * s).round() / s),
-            );
-        }
+        let m = Rect::new(
+            ((parts.media.x + shift) * s).round() / s,
+            parts.media.y,
+            parts.media.w,
+            parts.media.h,
+        );
         // A video's play mark over it while it's paused.
         if self.player.is_some() && !self.playing && !self.scrubbing {
             let d = 56.0f32.min(m.w - 8.0).min(m.h - 8.0).max(0.0);
@@ -803,10 +889,19 @@ impl Widget for Gallery {
         }
     }
 
-    /// The video's frames and clock, while it plays (or a frame is due).
-    fn update(&mut self, cx: &mut EventCx, _dt: f32) -> bool {
+    /// The pictures sliding, and the video's frames and clock while it
+    /// plays (or a frame is due).
+    fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
+        let sliding = !self.slide.is_settled();
+        if sliding || self.slide.value != 0.0 {
+            self.slide.step(dt);
+            cx.set_needs_display_in(self.parts.strip);
+        }
+        if !sliding {
+            self.left = None;
+        }
         let Some(p) = &self.player else {
-            return false;
+            return sliding;
         };
         if let Some(f) = p.frame(media::FULL_PX) {
             let size = (f.width as f32, f.height as f32);
@@ -844,10 +939,10 @@ impl Widget for Gallery {
         if p.failed().is_some() {
             self.player = None;
             cx.set_needs_display();
-            return false;
+            return sliding;
         }
         let waiting = self.wait_frames.is_some_and(|t| Instant::now() < t);
-        self.playing || self.scrubbing || waiting
+        sliding || self.playing || self.scrubbing || waiting
     }
 
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
@@ -1117,6 +1212,44 @@ mod tests {
         tree.perform_action(&actions::CANCEL);
         assert!(!tree.is_overlay(g));
         assert_eq!(tree.focused(), Some(root));
+    }
+
+    /// Turning slides the pictures: the next one comes from the right to
+    /// its place without overshooting, and turning back on the way carries
+    /// on from where they are.
+    #[test]
+    fn turning_slides_the_pictures() {
+        let items: Vec<PathBuf> = ["/x/a.png", "/x/b.png", "/x/c.png"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let (mut tree, _, g, _) = open(items, 0);
+        let slide = |tree: &mut WidgetTree| tree.get_mut_quiet::<Gallery>(g).unwrap().slide.value;
+        assert_eq!(slide(&mut tree), 0.0);
+        tree.perform_action(&actions::MOVE_RIGHT);
+        assert_eq!(at(&mut tree, g), 1);
+        assert_eq!(slide(&mut tree), 1000.0, "a window's width away");
+        let mut last = 1000.0;
+        for _ in 0..8 {
+            assert!(tree.update(1.0 / 120.0));
+            let now = slide(&mut tree);
+            assert!(now < last && now > 0.0, "{now} after {last}");
+            last = now;
+        }
+        // Back before it's there: nothing jumps.
+        tree.perform_action(&actions::MOVE_LEFT);
+        assert_eq!(at(&mut tree, g), 0);
+        assert_eq!(slide(&mut tree), last - 1000.0);
+        // It settles in its place, and then nothing runs.
+        let mut frames = 0;
+        while tree.update(1.0 / 120.0) {
+            frames += 1;
+            assert!(frames < 120, "settles within a second");
+        }
+        assert_eq!(slide(&mut tree), 0.0);
+        // At an end there's nowhere to go: it stays put.
+        tree.perform_action(&actions::MOVE_LEFT);
+        assert_eq!(slide(&mut tree), 0.0);
     }
 
     /// Its buttons: previous and next, open in the editor (a picture the
