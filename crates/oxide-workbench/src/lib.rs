@@ -25262,9 +25262,9 @@ impl Workbench {
         }
     }
 
-    /// The tab limit (S19, IntelliJ's): past it, the tabs shown least
-    /// recently close, unpinned and unmodified ones only, never the
-    /// selected one.
+    /// The tab limit (S19; off by default, unlike IntelliJ's 10, D-1797940340):
+    /// past it, the tabs shown least recently close, unpinned and
+    /// unmodified ones only, never the selected one.
     fn enforce_tab_limit(&mut self, tree: &mut WidgetTree, limit: usize) {
         while self.editors.docs.len() > limit {
             let selected = self.editors.selected;
@@ -53398,6 +53398,11 @@ but your token has only been granted the: ['repo'] scopes."
     fn system_and_editor_settings_take_effect() {
         let (mut tree, mut wb, dir) = bench();
         let global = settings::Scope::Global;
+        assert_eq!(
+            wb.settings.int(settings::TAB_LIMIT),
+            0,
+            "no tab limit by default (D-1797940340)"
+        );
         for n in ["a.txt", "b.txt", "c.txt"] {
             wb.open(&mut tree, &dir.join(n)).unwrap();
         }

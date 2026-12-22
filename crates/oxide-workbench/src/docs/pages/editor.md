@@ -195,7 +195,7 @@ With **Enable EditorConfig support** on (the default), a project's [`.editorconf
 
 ## Editor tabs
 
-Each open file is a tab. Past **Settings ▸ Editor ▸ General ▸ Editor Tabs ▸ Tab limit** (10, as IntelliJ's; 0 for none), the tab you looked at least recently closes as another opens; pinned tabs and ones with unsaved edits stay. The selected tab shows its close button; on any other, hover over it and it widens to show one. A dot marks a tab with unsaved changes, and when two open files share a name, their tabs show their folders too. Hover over a tab to see the file's full path.
+Each open file is a tab, and tabs stay open until you close them. To keep their number down, set **Settings ▸ Editor ▸ General ▸ Editor Tabs ▸ Tab limit** (0, the default, is no limit; IntelliJ's is 10): past it, the tab you looked at least recently closes as another opens; pinned tabs and ones with unsaved edits stay. The selected tab shows its close button; on any other, hover over it and it widens to show one. A dot marks a tab with unsaved changes, and when two open files share a name, their tabs show their folders too. Hover over a tab to see the file's full path.
 
 - **Switching:** click a tab, or use {{action:editor.nextTab}} and {{action:editor.previousTab}}.
 - **Closing:** {{action:editor.closeTab}}, a tab's ×, or a middle-click on the tab. Closing saves the file and selects a neighboring tab. {{action:ide.reopenClosedTab}} opens the last tab you closed again, with the caret where it was; press it again for the one before.
