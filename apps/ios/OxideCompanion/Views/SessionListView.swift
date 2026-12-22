@@ -17,6 +17,10 @@ struct SessionListView: View {
     /// What's in the search field, and whether it's being used.
     @State private var search = ""
     @State private var searching = false
+    /// Whether a keyboard is on screen, and whether it came up over the list
+    /// (for a session's composer or a sheet's field), not for the search.
+    @State private var keyboardUp = false
+    @State private var othersKeyboard = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -144,8 +148,17 @@ struct SessionListView: View {
             // Only the search field's keyboard makes room for itself: one
             // left up by a session's composer, as a swipe back reveals the
             // list under it, mustn't shrink the list and show the window's
-            // black below it.
-            .ignoresSafeArea(searching && path.isEmpty ? [] : .keyboard)
+            // black below it. Decided before the search field is tapped,
+            // never by the tap: changing it as the keyboard comes up puts
+            // the field in its new place at once, instead of moving it with
+            // the keyboard.
+            .ignoresSafeArea(covered || (othersKeyboard && !searching) ? .keyboard : [])
+            .onChange(of: covered) { _, now in othersKeyboard = now || keyboardUp }
+            .onReceive(keyboard(UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+            .onReceive(keyboard(UIResponder.keyboardDidHideNotification)) { _ in
+                keyboardUp = false
+                othersKeyboard = covered
+            }
             .refreshable { app.retryNow() }
         }
         #if DEBUG && targetEnvironment(simulator)
@@ -165,6 +178,15 @@ struct SessionListView: View {
         .onChange(of: app.previews) { DebugLaunch.openPreviewIfAsked(app, show: &previewed) }
         .onChange(of: app.projects) { DebugLaunch.newSessionIfAsked(app, show: &newSession) }
         #endif
+    }
+
+    /// Whether a session or a sheet is open over the list.
+    private var covered: Bool {
+        !path.isEmpty || showSettings || newSession || previewed != nil || reading != nil
+    }
+
+    private func keyboard(_ name: Notification.Name) -> NotificationCenter.Publisher {
+        NotificationCenter.default.publisher(for: name)
     }
 
     /// What's asked by no session listed, a section each: the card is the
