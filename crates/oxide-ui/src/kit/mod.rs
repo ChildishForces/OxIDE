@@ -227,6 +227,11 @@ impl EventCx<'_> {
         self.tree.frame(id)
     }
 
+    /// The part of `id`'s frame in sight ([`WidgetTree::visible_frame`]).
+    pub fn visible_frame(&self, id: WidgetId) -> Option<Rect> {
+        self.tree.visible_frame(id)
+    }
+
     pub fn modifiers(&self) -> ModifiersState {
         self.tree.modifiers
     }

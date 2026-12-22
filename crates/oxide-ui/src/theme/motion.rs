@@ -210,6 +210,9 @@ pub const SPRING_WIDEN: SpringConfig = SpringConfig { stiffness: 400.0 };
 /// A gallery's pictures sliding across the window as one turns to the
 /// next (D-1797977001): settling in about 330 ms.
 pub const SPRING_PAGE: SpringConfig = SpringConfig { stiffness: 400.0 };
+/// A picture lifted from where it's shown small to where it's shown large,
+/// and put back (D-1797979686): most of the way in about 200 ms.
+pub const SPRING_LIFT: SpringConfig = SpringConfig { stiffness: 500.0 };
 /// A toast swiped away: quicker.
 pub const SPRING_SWIPE: SpringConfig = SpringConfig { stiffness: 700.0 };
 
