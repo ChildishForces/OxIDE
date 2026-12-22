@@ -866,6 +866,84 @@ mod tests {
         );
     }
 
+    /// Hidden and shown again, as a tab switched away from and back: a
+    /// view scrolled up comes back where it was, to the device pixel, and
+    /// one at the end is still at the end of what arrived meanwhile.
+    #[test]
+    fn hidden_and_shown_again_it_keeps_its_place() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let column = || {
+            Panel::new(Style {
+                flex_direction: taffy::FlexDirection::Column,
+                flex_grow: 1.0,
+                min_size: taffy::Size {
+                    width: LengthPercentageAuto::length(0.0),
+                    height: LengthPercentageAuto::length(0.0),
+                },
+                ..Default::default()
+            })
+        };
+        // Two "tabs": the chat's, and another shown instead of it.
+        let tab = tree.add_child(root, column());
+        let other = tree.add_child(root, column());
+        tree.set_hidden(other, true);
+        let scroll = tree.add_child(tab, ScrollView::new().follows_end());
+        let doc = tree.add_child(
+            scroll,
+            Panel::new(Style {
+                flex_direction: taffy::FlexDirection::Column,
+                ..Default::default()
+            }),
+        );
+        for _ in 0..20 {
+            tree.add_child(doc, boxed(40.0));
+        }
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(2.0);
+        let mut frame = |tree: &mut WidgetTree| {
+            tree.layout((400.0, 300.0), 2.0, &mut text);
+            tree.paint(&mut scene, &mut text);
+            tree.get_mut_quiet::<ScrollView>(scroll).unwrap().offset().1
+        };
+        let switch = |tree: &mut WidgetTree, away: bool| {
+            tree.set_hidden(tab, away);
+            tree.set_hidden(other, !away);
+        };
+        assert_eq!(frame(&mut tree), 500.0, "800 px in 300: at the end");
+        // Scrolled up by a part of a pixel's worth of steps.
+        assert!(tree.scroll((100.0, 100.0), 0.0, -123.5, true));
+        let place = frame(&mut tree);
+        assert_eq!(place, 376.5, "a whole device pixel at 2x");
+        switch(&mut tree, true);
+        frame(&mut tree);
+        frame(&mut tree);
+        switch(&mut tree, false);
+        assert_eq!(frame(&mut tree), place, "back where it was");
+        // At the end, more arriving while it's away: still at the end.
+        assert!(tree.scroll((100.0, 100.0), 0.0, 1000.0, true));
+        assert_eq!(frame(&mut tree), 500.0);
+        switch(&mut tree, true);
+        frame(&mut tree);
+        for _ in 0..3 {
+            tree.add_child(doc, boxed(40.0));
+        }
+        frame(&mut tree);
+        switch(&mut tree, false);
+        assert_eq!(frame(&mut tree), 620.0, "followed what came meanwhile");
+        // The scroll view itself hidden (a chat's log while it loads).
+        assert!(tree.scroll((100.0, 100.0), 0.0, -200.0, true));
+        let place = frame(&mut tree);
+        tree.set_hidden(scroll, true);
+        frame(&mut tree);
+        tree.set_hidden(scroll, false);
+        assert_eq!(frame(&mut tree), place);
+    }
+
     #[test]
     fn document_overflows_and_scrolling_moves_frames_and_pixels() {
         let (mut tree, scroll, rows, _) = fixture();
