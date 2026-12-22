@@ -12,6 +12,8 @@
 //!   its own.
 //! - [`EnclaveKey`]: the phone's keys, implemented in Swift by the Secure
 //!   Enclave. Private keys never enter Rust: it asks for signatures.
+//! - [`VideoCacheIndex`]: which chunks of messages' videos the app keeps
+//!   on disk, under a cap (D-1797941083).
 //!
 //! Everything the Mac sends is decoded and checked by the protocol crate
 //! before the app sees it, and every text in it stays untrusted (T7).
@@ -26,6 +28,7 @@ mod net;
 mod pairing;
 mod session;
 pub mod types;
+mod video_cache;
 
 #[cfg(test)]
 mod tests;
@@ -38,6 +41,9 @@ use oxide_companion_proto::tls::{self, P256Key};
 pub use pairing::{Pairing, PairingListener};
 pub use session::{Connection, ConnectionListener};
 pub use types::*;
+pub use video_cache::{
+    CachedVideo, VideoCacheIndex, VideoCachePlan, video_cache_cap, video_cache_chunk,
+};
 
 uniffi::setup_scaffolding!();
 

@@ -1,9 +1,11 @@
 // A message's video, played in the gallery from the file on the Mac: AVPlayer
 // reads it through a resource loader that asks the Mac for ranges of it
 // (`Connection.getMedia`, at most a chunk of 512 KiB each), so it starts
-// before the whole file is here and seeks anywhere in it. What comes is
-// kept in memory only, a few dozen chunks at most, and never written to
-// the disk (D-1797746235).
+// before the whole file is here and seeks anywhere in it (D-1797746235).
+// Each chunk that comes is kept in the Mac's cache (`VideoCache`), and a
+// chunk kept there is read from it instead of being asked for again, so a
+// video plays again, even offline, without the Mac sending it twice
+// (D-1797941083). A few dozen chunks are held in memory as it plays.
 
 import AVFoundation
 import SwiftUI
@@ -18,6 +20,8 @@ final class VideoLoader: NSObject, AVAssetResourceLoaderDelegate {
     let media: EntryMedia
     let session: SessionRef
     private weak var app: AppModel?
+    /// The Mac whose cache keeps it.
+    private let mac: String?
     private let chunk: UInt64
     /// The file's size, once the first range says it; 0: there's none.
     private var size: UInt64?
@@ -27,6 +31,8 @@ final class VideoLoader: NSObject, AVAssetResourceLoaderDelegate {
     /// Chunks asked for and not yet come.
     private var asked: Set<UInt64> = []
     private var requests: [AVAssetResourceLoadingRequest] = []
+    /// It was stopped: chunks still being read from the cache are dropped.
+    private var stopped = false
     private static let scheme = "oxide-media"
     /// Chunks kept: 24 MiB.
     private static let kept = 48
@@ -37,6 +43,7 @@ final class VideoLoader: NSObject, AVAssetResourceLoaderDelegate {
         self.media = media
         self.session = session
         self.app = app
+        mac = app.mac?.id
         chunk = UInt64(app.mediaChunk)
         super.init()
     }
@@ -71,10 +78,24 @@ final class VideoLoader: NSObject, AVAssetResourceLoaderDelegate {
         }
     }
 
-    /// A range the Mac sent (`ConnectionListener.mediaRange`).
+    /// A range the Mac sent (`ConnectionListener.mediaRange`): kept in the
+    /// cache, and played.
     func received(offset: UInt64, size: UInt64, data: Data) {
+        guard !stopped else { return }
+        if let mac {
+            VideoCache.store(mac: mac, media: media.id, offset: offset, size: size, data: data)
+        }
+        arrived(offset: offset, size: size, data: data)
+    }
+
+    private func arrived(offset: UInt64, size: UInt64, data: Data) {
         let index = offset / chunk
         asked.remove(index)
+        if let known = self.size, known != size {
+            // The file changed on the Mac: what came of it before doesn't fit.
+            chunks = [:]
+            used = []
+        }
         self.size = size
         if size > 0, !data.isEmpty {
             chunks[index] = Data(data)
@@ -95,6 +116,7 @@ final class VideoLoader: NSObject, AVAssetResourceLoaderDelegate {
 
     /// Fails what AVPlayer still waits for, and forgets what came.
     func stop() {
+        stopped = true
         for r in requests where !r.isFinished && !r.isCancelled {
             r.finishLoading(with: CocoaError(.userCancelled))
         }
@@ -156,11 +178,28 @@ final class VideoLoader: NSObject, AVAssetResourceLoaderDelegate {
         requests = waiting
     }
 
+    /// Reads a chunk from the cache, or asks the Mac for it when it isn't
+    /// kept.
     private func ask(_ index: UInt64) {
-        guard chunks[index] == nil, !asked.contains(index), asked.count < Self.atOnce, let app,
-            app.getMedia(session: session, media: media.id, offset: index * chunk, len: UInt32(chunk))
+        guard !stopped, chunks[index] == nil, !asked.contains(index), asked.count < Self.atOnce
         else { return }
         asked.insert(index)
+        Task {
+            if let mac, let kept = await VideoCache.chunk(mac: mac, media: media.id, chunk: index) {
+                guard !stopped else { return }
+                arrived(offset: index * chunk, size: kept.size, data: kept.data)
+                return
+            }
+            // Dropped meanwhile (`lost`, `stop`): asked again when wanted.
+            guard !stopped, asked.contains(index) else { return }
+            guard let app,
+                app.getMedia(
+                    session: session, media: media.id, offset: index * chunk, len: UInt32(chunk))
+            else {
+                asked.remove(index)
+                return
+            }
+        }
     }
 
     /// Marks a chunk as just used, and lets the least recently used go.
