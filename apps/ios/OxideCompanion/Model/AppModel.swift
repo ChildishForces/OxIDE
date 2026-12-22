@@ -101,6 +101,9 @@ final class AppModel {
     /// Every session the Mac remembers, the last used first: from the
     /// cache until the Mac gives its list, and kept when it goes.
     private(set) var sessions: [SessionSummary] = []
+    /// The projects, by name, whose sessions the list hides under their
+    /// heading: the chosen Mac's, kept with its cached list.
+    private(set) var collapsedProjects: Set<String> = []
     /// Where `sessions` is from.
     private(set) var listing: Listing = .cached
     /// The open projects, then the recent ones the Mac would open, and the
@@ -212,6 +215,7 @@ final class AppModel {
         // Not checked since the app started, maybe long ago.
         if connection == nil, let mac, TranscriptCache.expire(mac) {
             sessions = []
+            collapsedProjects = []
             transcripts = [:]
         }
         if let connection {
@@ -317,6 +321,7 @@ final class AppModel {
             if !scopes.watch {
                 // No longer allowed to see them: nor what was kept.
                 sessions = []
+                collapsedProjects = []
                 transcripts = [:]
                 forgetThumbnails()
                 toaster.clear()
@@ -552,6 +557,7 @@ final class AppModel {
     fileprivate func revoking(generation gen: Int) {
         guard gen == generation else { return }
         sessions = []
+        collapsedProjects = []
         toaster.clear()
         listWrite?.cancel()
         projects = []
@@ -620,6 +626,7 @@ final class AppModel {
         toaster.clear()
         told = Told()
         sessions = []
+        collapsedProjects = []
         projects = []
         asks = []
         files = []
@@ -667,6 +674,13 @@ final class AppModel {
         listing = .cached
         guard let mac, !TranscriptCache.expire(mac) else { return }
         sessions = TranscriptCache.sessions(mac: mac.id)
+        collapsedProjects = TranscriptCache.collapsed(mac: mac.id)
+    }
+
+    /// Collapses a project in the session list, or shows its sessions again.
+    func toggleCollapsed(_ project: String) {
+        if collapsedProjects.remove(project) == nil { collapsedProjects.insert(project) }
+        if let mac { TranscriptCache.store(mac: mac.id, collapsed: collapsedProjects) }
     }
 
     /// The Mac's list, as it now is.

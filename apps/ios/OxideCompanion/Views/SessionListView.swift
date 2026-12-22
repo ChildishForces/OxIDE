@@ -1,7 +1,8 @@
 // The session list: every agent session the Mac remembers and lets this
 // iPhone see, open there or not, its project, agent and state, and how many
 // cards wait for an answer. Shown from the cache until the Mac answers.
-// The toolbar's search field filters them.
+// The toolbar's search field filters them, and a tap on a project's heading
+// collapses it to that line.
 
 import SwiftUI
 
@@ -17,6 +18,7 @@ struct SessionListView: View {
     /// What's in the search field, and whether it's being used.
     @State private var search = ""
     @State private var searching = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -67,13 +69,24 @@ struct SessionListView: View {
                     .listRowBackground(Oxide.background)
                 } else {
                     ForEach(projects(sessions), id: \.self) { project in
+                        let its = sessions.filter { $0.projectName == project }
+                        // What a search finds always shows, whatever is
+                        // collapsed.
+                        let collapsed = words.isEmpty && app.collapsedProjects.contains(project)
                         Section {
-                            ForEach(sessions.filter { $0.projectName == project }, id: \.id) { s in
-                                NavigationLink(value: s.id) { SessionRow(session: s) }
+                            if !collapsed {
+                                ForEach(its, id: \.id) { s in
+                                    NavigationLink(value: s.id) { SessionRow(session: s) }
+                                }
                             }
                         } header: {
-                            ProjectHeader(name: project)
+                            ProjectHeader(
+                                name: project, sessions: its, collapsed: collapsed,
+                                toggle: words.isEmpty ? { toggle(project) } : nil)
                         }
+                        // Collapsed headings are lines of one list, close
+                        // together.
+                        .listSectionSpacing(collapsed ? .custom(0) : .default)
                         .listRowBackground(Oxide.background)
                         .listRowSeparatorTint(Oxide.fill)
                     }
@@ -151,6 +164,7 @@ struct SessionListView: View {
         #if DEBUG && targetEnvironment(simulator)
         .task { await DebugLaunch.showToastsIfAsked(app) }
         .task { await DebugLaunch.searchIfAsked(text: $search, searching: $searching) }
+        .task { await DebugLaunch.tapProjectsIfAsked(tap: toggle) }
         .onChange(of: app.listing) {
             guard app.listing == .live else { return }
             let delay = DebugLaunch.openFirstDelay()
@@ -189,6 +203,10 @@ struct SessionListView: View {
         default:
             "Nothing to show until your Mac can be reached."
         }
+    }
+
+    private func toggle(_ project: String) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { app.toggleCollapsed(project) }
     }
 
     private func projects(_ sessions: [SessionSummary]) -> [String] {
@@ -410,21 +428,75 @@ struct StateText: View {
 }
 
 /// A project's heading: its tile (initials on its colour, as the desktop's
-/// project picker and sessions list show it) and its name in bold.
+/// project picker and sessions list show it) and its name in bold. A tap
+/// collapses the project's sessions or shows them again; collapsed, it says
+/// how many there are and whether one works, failed or waits for you.
 struct ProjectHeader: View {
     let name: String
+    let sessions: [SessionSummary]
+    let collapsed: Bool
+    /// Nil while there's a search: there's nothing to collapse.
+    let toggle: (() -> Void)?
 
     var body: some View {
+        Group {
+            if let toggle {
+                Button(action: toggle) { line }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(name)
+                    .accessibilityValue(spoken)
+                    .accessibilityHint(collapsed ? "Shows its sessions" : "Hides its sessions")
+            } else {
+                line.accessibilityElement(children: .combine)
+            }
+        }
+        .accessibilityAddTraits(.isHeader)
+        .textCase(nil)
+    }
+
+    private var line: some View {
         HStack(spacing: 8) {
             Text(Oxide.initials(name))
                 .font(Oxide.font(9, .bold, relativeTo: .caption2))
                 .foregroundStyle(.white)
                 .frame(width: 20, height: 20)
                 .background(Oxide.projectColour(name), in: RoundedRectangle(cornerRadius: 5))
+                .accessibilityHidden(true)
             Text(name)
                 .font(Oxide.smallBold)
                 .foregroundStyle(Oxide.text)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if collapsed {
+                if let state { Text(state.text).foregroundStyle(state.colour).lineLimit(1) }
+                Text("\(sessions.count)").foregroundStyle(Oxide.textGrey)
+            }
+            if toggle != nil {
+                OxideIcon("chevronRight", size: 14)
+                    .rotationEffect(.degrees(collapsed ? 0 : 90))
+            }
         }
-        .textCase(nil)
+        .font(Oxide.small)
+        // The whole line takes the tap, not only its words.
+        .frame(minHeight: toggle == nil ? nil : OxideShape.control)
+        .contentShape(Rectangle())
+    }
+
+    /// What matters most of what its sessions are doing: a collapsed project
+    /// mustn't hide an agent that waits.
+    private var state: (text: String, colour: Color)? {
+        let waiting = sessions.filter { $0.state == .waiting }.count
+        if waiting > 0 { return (waiting > 1 ? "\(waiting) need input" : "Needs input", Oxide.attention) }
+        let failed = sessions.filter { $0.state == .failed }.count
+        if failed > 0 { return (failed > 1 ? "\(failed) failed" : "Failed", Oxide.error) }
+        let working = sessions.filter { $0.state == .working }.count
+        if working > 0 { return (working > 1 ? "\(working) working" : "Working", Oxide.textSecondary) }
+        return nil
+    }
+
+    private var spoken: String {
+        guard collapsed else { return "Expanded" }
+        let count = sessions.count == 1 ? "1 session" : "\(sessions.count) sessions"
+        return ["Collapsed", count, state?.text].compactMap { $0 }.joined(separator: ", ")
     }
 }

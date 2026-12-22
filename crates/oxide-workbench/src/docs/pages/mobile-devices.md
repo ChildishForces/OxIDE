@@ -60,6 +60,8 @@ The app lists the sessions Agent Sessions lists here: those open in a tab and th
 
 To find one, type in the search field at the bottom of the list. It shows the sessions with every word you type in their title, project or agent, in any order. It searches the list, not what was said in the sessions, and works while your Mac can't be reached too. Tap × beside the field to see the whole list again.
 
+To make a long list shorter, tap a project's heading: its sessions collapse into that line, which says how many there are and whether any needs your input, has failed or is working. Tap it again to show them. The app remembers what you collapsed, for each Mac. A search finds sessions in collapsed projects too.
+
 The dot at the top left of the list shows the connection to your Mac: filled when connected, a ring when not. Tap it to see why your Mac can't be reached, and tap **Try Again** to connect at once.
 
 If the app says that OxIDE on your Mac and the app are versions that can't work together, one is newer than the other: update both, and restart OxIDE if it was open. The phone stays paired.
