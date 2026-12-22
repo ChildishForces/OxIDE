@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use oxide_companion_proto::act::{self, Scope, SignedAct};
 use oxide_companion_proto::msg::{
     Ask, ByeReason, ChoiceKind, Choices, Entry, EntryBody, MAX_CHUNK, MAX_THUMBNAIL, OpenedFile,
-    Preview, ProjectSummary, Refusal, Scopes, SessionRef, SessionSummary, ToMac, ToPhone, Validate,
+    Preview, ProjectSummary, QueuedPrompt, Refusal, Scopes, SessionRef, SessionSummary, ToMac,
+    ToPhone, Validate,
 };
 use oxide_companion_proto::pairing::{Invite, verify_proof};
 use oxide_companion_proto::tls::{self, P256Key, Peer, SoftwareKey};
@@ -188,6 +189,9 @@ pub(crate) struct State {
     texts: HashMap<u64, FileText>,
     /// What the sessions offer (their last [`ToPhone::Choices`]).
     choices: HashMap<SessionRef, ToPhone>,
+    /// The prompts waiting in the sessions that have some (their last
+    /// [`ToPhone::Queue`]).
+    queues: HashMap<SessionRef, ToPhone>,
 }
 
 impl State {
@@ -460,6 +464,7 @@ impl Hub {
                 files: Vec::new(),
                 texts: HashMap::new(),
                 choices: HashMap::new(),
+                queues: HashMap::new(),
             }),
             events: Mutex::new(events),
             wake,
@@ -1190,6 +1195,7 @@ impl Hub {
         }
         let live: HashSet<SessionRef> = st.sessions.iter().map(|s| s.id.clone()).collect();
         st.choices.retain(|s, _| live.contains(s));
+        st.queues.retain(|s, _| live.contains(s));
         let mut interest = false;
         for (id, ids) in updates {
             if let Some(c) = st.conns.get_mut(&id) {
@@ -1300,6 +1306,37 @@ impl Hub {
             }
         }
         st.choices.insert(session, m);
+    }
+
+    /// The prompts waiting in a session, to the phones with it open; one
+    /// opening it later is told then, if there are any. Not sent if it
+    /// isn't valid.
+    pub(crate) fn set_queue(&self, session: SessionRef, prompts: Vec<QueuedPrompt>, more: u32) {
+        let none = prompts.is_empty();
+        let m = ToPhone::Queue {
+            session: session.clone(),
+            prompts,
+            more,
+        };
+        let mut st = lock(&self.state);
+        let known = st.queues.get(&session);
+        if m.validate().is_err()
+            || !st.sessions.iter().any(|s| s.id == session)
+            || known == Some(&m)
+            || (none && known.is_none())
+        {
+            return;
+        }
+        for c in st.conns.values() {
+            if c.open.contains_key(&session) {
+                c.push(Input::Send(m.clone()));
+            }
+        }
+        if none {
+            st.queues.remove(&session);
+        } else {
+            st.queues.insert(session, m);
+        }
     }
 
     pub(crate) fn put_entry(&self, session: SessionRef, entry: Entry) {
@@ -1532,6 +1569,7 @@ impl Hub {
                 }
                 let held = st.transcripts.get(&session).cloned();
                 let choices = st.choices.get(&session).cloned().map(Out::Msg);
+                let queue = st.queues.get(&session).cloned().map(Out::Msg);
                 let c = st.conns.get_mut(&conn).expect("found above");
                 if !c.open.contains_key(&session) && c.open.len() >= self.limits.max_open {
                     return Err(ByeReason::ProtocolError);
@@ -1542,7 +1580,7 @@ impl Hub {
                     self.want(&mut st, session.clone());
                 }
                 let pages = held.map(|entries| Out::Pages(session, entries));
-                Ok(choices.into_iter().chain(pages).collect())
+                Ok(choices.into_iter().chain(queue).chain(pages).collect())
             }
             ToMac::Close { session } => {
                 let c = st.conns.get_mut(&conn).expect("found above");

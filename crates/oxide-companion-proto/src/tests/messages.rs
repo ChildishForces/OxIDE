@@ -102,6 +102,34 @@ fn an_opened_files_text_fits_a_frame() {
     assert!(list(MAX_FILES + 1).validate().is_err());
 }
 
+fn queued(id: u64, text: &str) -> QueuedPrompt {
+    QueuedPrompt {
+        id,
+        text: text.into(),
+        truncated: false,
+        attached: 1,
+    }
+}
+
+/// As much of a queue as may be listed fits a frame however it's escaped,
+/// and no more passes.
+#[test]
+fn a_sessions_queue_is_bounded() {
+    let m = |n: usize, each: usize| ToPhone::Queue {
+        session: session(),
+        prompts: (0..n)
+            .map(|k| queued(u64::MAX - k as u64, &"\u{1}".repeat(each)))
+            .collect(),
+        more: u32::MAX,
+    };
+    let each = MAX_QUEUE_TEXT / MAX_QUEUED;
+    assert!(encode(&m(MAX_QUEUED, each)).is_ok());
+    assert!(encode(&m(1, MAX_QUEUE_TEXT)).is_ok());
+    assert!(m(0, 0).validate().is_ok());
+    assert!(m(MAX_QUEUED + 1, 1).validate().is_err());
+    assert!(m(MAX_QUEUED, each + 1).validate().is_err());
+}
+
 fn choices(n: usize) -> Choices {
     Choices {
         current: "c0".into(),
@@ -402,6 +430,11 @@ pub(crate) fn samples() -> (Vec<ToMac>, Vec<ToPhone>) {
             session: session(),
             model: Some(choices(2)),
             mode: None,
+        },
+        ToPhone::Queue {
+            session: session(),
+            prompts: vec![queued(1, "Then the docs")],
+            more: 2,
         },
         ToPhone::Previews {
             previews: vec![preview()],
