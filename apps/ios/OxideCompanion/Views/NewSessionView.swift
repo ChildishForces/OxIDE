@@ -1,6 +1,7 @@
 // New Session: an agent session started on the Mac, in one of its open
-// projects, with one of the agents that can start there, and a first
-// prompt if there is one. The Mac opens it behind the tab it shows; the
+// or recent projects (one that isn't open opens in a window of its own),
+// with one of the agents that can start there, and a first prompt if
+// there is one. The Mac opens it behind the tab it shows; the
 // list opens it here once the agent has started it, and the prompt goes
 // to it as one sent from the composer would (ADR 0026: the `prompt`
 // scope; the Mac still refuses a session in a mode that skips approvals).
@@ -52,7 +53,7 @@ struct NewSessionView: View {
                     }
                     .pickerStyle(.navigationLink)
                 } footer: {
-                    Text("It opens on your Mac too, in a tab behind the one you're working in.")
+                    Text("It opens on your Mac too, in a tab behind the one you're working in. A project that isn't open there opens in a new window.")
                         .font(Oxide.caption).foregroundStyle(Oxide.textGrey)
                 }
                 .listRowBackground(Oxide.background)

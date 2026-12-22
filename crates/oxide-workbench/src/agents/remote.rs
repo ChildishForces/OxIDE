@@ -538,6 +538,14 @@ impl Agents {
             .collect()
     }
 
+    /// The other recent projects a phone may start a session in (those
+    /// trusted whose folder is there), with whether each is in a Git
+    /// repository; read again with the other projects' sessions, moving
+    /// [`Agents::records_rev`].
+    pub fn remote_projects(&self) -> &[super::RecentProject] {
+        &self.recent_projects
+    }
+
     /// The project `f` picks among this one and the other recent ones.
     pub fn root_by(&self, f: impl Fn(&Path) -> bool) -> Option<PathBuf> {
         std::iter::once(&self.root)

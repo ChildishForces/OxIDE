@@ -33,7 +33,8 @@ use crate::{CompanionError, EnclaveKey, Key, KeyError, hello_refused};
 /// work before returning.
 #[uniffi::export(callback_interface)]
 pub trait ConnectionListener: Send + Sync {
-    /// The open projects this device may see, each with the agents a new
+    /// The open projects this device may see, then the recent ones the Mac
+    /// opens when a session starts there, each with the agents a new
     /// session there may use (after `list_sessions`, before `sessions`;
     /// again whole whenever they change).
     fn projects(&self, projects: Vec<ProjectSummary>);

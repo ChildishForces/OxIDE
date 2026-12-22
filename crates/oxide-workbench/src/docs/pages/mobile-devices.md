@@ -46,7 +46,7 @@ Each phone has its own permissions, which you choose when you pair it and change
 |---|---|---|
 | **Watch** | List the sessions of every recent project, show their transcripts, and show what the Preview window shows and the files agents open | Yes |
 | **Answer** | Answer permission requests and questions, and allow or refuse what agents ask OxIDE to do (run, build, debug, push) | Yes |
-| **Prompt** | Send prompts (with pictures and videos), stop a session, choose its model, start a session in an open project, change the preview | Yes |
+| **Prompt** | Send prompts (with pictures and videos), stop a session, choose its model, start a session in an open or recent project, change the preview | Yes |
 | **Modes** | Switch a session's mode, and prompt or answer a session in a mode that asks less, such as Auto or Accept Edits | No |
 | **Allow Always** | Answer a permission request with Allow Always | No |
 
@@ -135,7 +135,9 @@ The app stays connected for about 20 seconds after you switch to another app or 
 
 ## Start a session from your phone
 
-With the **Prompt** permission, tap **+** in the app's session list (or **New Session** when there are none). Choose one of the projects open on your Mac and an agent, and type what it should do if you like. The phone offers only the agents that are on and can start, and only those that ask before running tools (an agent a phone can only watch isn't offered).
+With the **Prompt** permission, tap **+** in the app's session list (or **New Session** when there are none). Choose a project and an agent, and type what it should do if you like. The phone offers only the agents that are on and can start, and only those that ask before running tools (an agent a phone can only watch isn't offered).
+
+The projects open on your Mac come first, then your other [recent projects](doc:getting-started#the-welcome-screen) that the Mac trusts. Starting a session in one that isn't open opens it in a new window on your Mac (your other windows stay as they are), and the session starts there. A project the Mac doesn't trust isn't offered: open it on the Mac and trust it first.
 
 If the project is in a Git repository, choose where the session works under **Works in**: **Local**, the project's folder, or **New Worktree**, a [worktree](doc:coding-agents#sessions-in-a-worktree) of its own on a new branch, so the agent can't touch your working copy. The session's transcript names the branch. If the worktree can't be made, the app says why and the session doesn't start.
 

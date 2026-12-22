@@ -15,7 +15,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -166,6 +166,9 @@ struct Win {
     /// Every session it remembers, its project's and the other recent
     /// projects', open or not: shown idle where no window has it open.
     remembered: Vec<SessionSummary>,
+    /// The other recent projects a phone may start a session in, with
+    /// their folders (never sent): offered where no window has them open.
+    closed: Vec<(ProjectSummary, PathBuf)>,
     /// What it's asking before it does something for an agent.
     asks: Vec<Ask>,
     /// What its Preview window shows, and its picture.
@@ -214,6 +217,9 @@ struct Bridge {
     /// until the window whose session it is takes the ask.
     thumbnails: Vec<(SessionRef, u64, MediaAsk)>,
     acts: Vec<ActIn>,
+    /// Projects opening for a phone's new session there, and since when:
+    /// its act waits for their window.
+    opening: Vec<(String, Instant)>,
     notices: Vec<String>,
     pairing: Option<Pairing>,
     connected: HashMap<DeviceId, usize>,
@@ -295,12 +301,17 @@ pub fn register(root: &Path, wake: Wake) -> Registration {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push((key, wake));
-    bridge().windows.push(Win {
+    let project = project_id(root);
+    let mut b = bridge();
+    // A project opened for a phone's new session: the act is its now.
+    b.opening.retain(|(p, _)| *p != project);
+    b.windows.push(Win {
         key,
-        project: project_id(root),
+        project,
         summary: None,
         sessions: Vec::new(),
         remembered: Vec::new(),
+        closed: Vec::new(),
         asks: Vec::new(),
         preview: None,
         files: Vec::new(),
@@ -351,11 +362,87 @@ fn opener(windows: &[Win], s: &SessionRef) -> Option<u64> {
         .map(|w| w.key)
 }
 
+/// The projects phones may start a session in: the open ones, then the
+/// other recent ones no window has open (one of each), which open when a
+/// phone starts a session there.
+fn offered(windows: &[Win]) -> Vec<ProjectSummary> {
+    let mut seen: HashSet<&str> = windows.iter().map(|w| w.project.as_str()).collect();
+    let open = windows.iter().filter_map(|w| w.summary.clone());
+    let closed = windows
+        .iter()
+        .flat_map(|w| &w.closed)
+        .filter(|(p, _)| seen.insert(&p.id))
+        .map(|(p, _)| p.clone())
+        .collect::<Vec<_>>();
+    open.chain(closed).collect()
+}
+
+/// The window to open closed project `project` from, by its key, and the
+/// project's folder: the first that offers it. `None` when none does.
+fn closed_opener<'a>(windows: &'a [Win], project: &str) -> Option<(u64, &'a Path)> {
+    windows.iter().find_map(|w| {
+        w.closed
+            .iter()
+            .find(|(p, _)| p.id == project)
+            .map(|(_, root)| (w.key, root.as_path()))
+    })
+}
+
+/// How long a project opened for a phone's new session may take to open
+/// its window before the phone is told it didn't.
+const OPEN_WAIT: Duration = Duration::from_secs(60);
+
+/// What becomes of a phone's new session in a project no window has open.
+#[derive(Debug, PartialEq)]
+enum ClosedStart {
+    /// It waits: its project's window is opening, or another window is to
+    /// open it.
+    Wait,
+    /// This window opens the project (at this folder), and it waits.
+    Open(PathBuf),
+    Refuse(Refusal),
+}
+
+/// Where a new session in `project`, which no window has open, goes in
+/// the pass of window `key`. Marks the project opening when it's this
+/// window's to open; `trusted` checks a folder only then.
+fn closed_start(
+    b: &mut Bridge,
+    project: &str,
+    key: u64,
+    now: Instant,
+    trusted: impl Fn(&Path) -> bool,
+) -> ClosedStart {
+    if let Some(k) = b.opening.iter().position(|(p, _)| p == project) {
+        if now.saturating_duration_since(b.opening[k].1) < OPEN_WAIT {
+            return ClosedStart::Wait;
+        }
+        b.opening.remove(k);
+        return ClosedStart::Refuse(Refusal::Failed {
+            message: "The project didn't open on the Mac.".into(),
+        });
+    }
+    match closed_opener(&b.windows, project) {
+        None => ClosedStart::Refuse(Refusal::Failed {
+            message: "That project isn't on the Mac any more.".into(),
+        }),
+        Some((k, _)) if k != key => ClosedStart::Wait,
+        // Trust may have been taken back since the list was read.
+        Some((_, root)) if !trusted(root) => ClosedStart::Refuse(Refusal::Failed {
+            message: "The Mac doesn't trust this project: open it there first.".into(),
+        }),
+        Some((_, root)) => {
+            let root = root.to_path_buf();
+            b.opening.push((project.to_string(), now));
+            ClosedStart::Open(root)
+        }
+    }
+}
+
 /// Every window's sessions and projects to the companion, if they
 /// changed.
 fn republish(b: &mut Bridge) {
-    let projects: Vec<ProjectSummary> =
-        b.windows.iter().filter_map(|w| w.summary.clone()).collect();
+    let projects = offered(&b.windows);
     if projects != b.published_projects {
         if let Some(c) = &b.companion {
             c.set_projects(projects.clone());
@@ -984,8 +1071,24 @@ impl Workbench {
         );
         // Worked out again only when one changed: there may be hundreds.
         let rev = self.agents.records_rev();
-        let remembered: Option<Vec<SessionSummary>> = (self.companion.remembered != Some(rev))
-            .then(|| self.agents.remote_records().iter().map(summary).collect());
+        let fresh = self.companion.remembered != Some(rev);
+        let remembered: Option<Vec<SessionSummary>> =
+            fresh.then(|| self.agents.remote_records().iter().map(summary).collect());
+        // The recent projects not open here, offered with this window's
+        // agents: again when either changes.
+        let agents_changed =
+            self.companion.project.as_ref().map(|p| &p.agents) != Some(&project.agents);
+        let closed: Option<Vec<(ProjectSummary, PathBuf)>> = (fresh || agents_changed).then(|| {
+            let agents = self.agents.phone_agents();
+            self.agents
+                .remote_projects()
+                .iter()
+                .map(|p| {
+                    let summary = project_summary(&p.root, agents.clone(), p.repository);
+                    (summary, p.root.clone())
+                })
+                .collect()
+        });
         self.companion.remembered = Some(rev);
         let (acts, interest, wanted, thumbnails, reopen, notices, companion) = {
             let mut b = bridge();
@@ -999,6 +1102,9 @@ impl Workbench {
             {
                 if let Some(r) = remembered {
                     w.remembered = r;
+                }
+                if let Some(c) = closed {
+                    w.closed = c;
                 }
                 w.sessions = sessions.clone();
                 w.summary = Some(project.clone());
@@ -1019,6 +1125,37 @@ impl Workbench {
             b.acts = others;
             let mut reopen: Vec<SessionRef> = Vec::new();
             for a in orphans {
+                // A new session in a recent project no window has open:
+                // its window opens, and takes the act once it's there.
+                if let (None, ActKind::NewSession { project, .. }) = (&a.act.session, &a.act.kind) {
+                    let refusal = match closed_start(
+                        &mut b,
+                        project,
+                        key,
+                        Instant::now(),
+                        crate::trust::is_trusted,
+                    ) {
+                        ClosedStart::Wait => {
+                            b.acts.push(a);
+                            continue;
+                        }
+                        ClosedStart::Open(root) => {
+                            b.acts.push(a);
+                            self.windows_asked
+                                .push(vec![root.to_string_lossy().into_owned()]);
+                            // Told it didn't open if it hasn't by then.
+                            if let Some(w) = &self.waker {
+                                wake_at(w.clone(), Instant::now() + OPEN_WAIT);
+                            }
+                            continue;
+                        }
+                        ClosedStart::Refuse(r) => r,
+                    };
+                    if let Some(c) = &b.companion {
+                        c.act_done(a.ticket, Err(refusal));
+                    }
+                    continue;
+                }
                 let closed = a.act.session.as_ref().map(|s| (s, opener(&b.windows, s)));
                 let refusal = match closed {
                     Some((s, Some(k))) if k == key => {
@@ -2462,10 +2599,112 @@ mod tests {
             summary: None,
             sessions: open.to_vec(),
             remembered: all.to_vec(),
+            closed: Vec::new(),
             asks: Vec::new(),
             preview: None,
             files: Vec::new(),
         }
+    }
+
+    fn project(id: &str) -> ProjectSummary {
+        ProjectSummary {
+            id: id.into(),
+            name: id.into(),
+            agents: vec![AgentChoice {
+                id: "agent".into(),
+                name: "Agent".into(),
+            }],
+            worktrees: false,
+        }
+    }
+
+    /// Window `key` of project `id` that offers the closed projects
+    /// `closed`.
+    fn offering(key: u64, id: &str, closed: &[&str]) -> Win {
+        let mut w = window(key, id, &[], &[]);
+        w.summary = Some(project(id));
+        w.closed = closed
+            .iter()
+            .map(|p| (project(p), PathBuf::from(format!("/work/{p}"))))
+            .collect();
+        w
+    }
+
+    /// Phones are offered the open projects first, then the recent ones
+    /// no window has open, each once.
+    #[test]
+    fn phones_are_offered_open_projects_then_closed_ones_once() {
+        let windows = [
+            offering(1, "p1", &["p2", "p3"]),
+            offering(2, "p2", &["p1", "p3", "p4"]),
+        ];
+        let ids: Vec<String> = offered(&windows).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["p1", "p2", "p3", "p4"]);
+        // A window not yet run is open all the same: never offered closed.
+        let mut w = offering(3, "p4", &[]);
+        w.summary = None;
+        let windows = [offering(1, "p1", &["p4"]), w];
+        let ids: Vec<String> = offered(&windows).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["p1"]);
+    }
+
+    /// A phone's new session in a closed recent project: the first window
+    /// offering it opens it, once, and the act waits for its window; it's
+    /// refused when the project isn't offered, isn't trusted any more, or
+    /// doesn't open in time.
+    #[test]
+    fn a_new_session_in_a_closed_project_opens_it_once() {
+        let mut b = Bridge {
+            windows: vec![offering(1, "p1", &["p3"]), offering(2, "p2", &["p3"])],
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let yes = |_: &Path| true;
+        // Window 2's pass first: window 1 opens it.
+        assert_eq!(closed_start(&mut b, "p3", 2, t0, yes), ClosedStart::Wait);
+        assert!(b.opening.is_empty());
+        assert_eq!(
+            closed_start(&mut b, "p3", 1, t0, yes),
+            ClosedStart::Open(PathBuf::from("/work/p3"))
+        );
+        // Opening: neither window opens it again.
+        for key in [1, 2] {
+            let later = t0 + Duration::from_secs(5);
+            assert_eq!(
+                closed_start(&mut b, "p3", key, later, yes),
+                ClosedStart::Wait
+            );
+        }
+        // Not open in time: refused, and a later one may try again.
+        let late = t0 + OPEN_WAIT;
+        assert!(matches!(
+            closed_start(&mut b, "p3", 1, late, yes),
+            ClosedStart::Refuse(Refusal::Failed { message }) if message.contains("didn't open")
+        ));
+        assert!(b.opening.is_empty());
+        // Not offered: refused, nothing opened.
+        assert!(matches!(
+            closed_start(&mut b, "elsewhere", 1, t0, yes),
+            ClosedStart::Refuse(Refusal::Failed { .. })
+        ));
+        // Trust taken back since the list was read.
+        assert!(matches!(
+            closed_start(&mut b, "p3", 1, t0, |_: &Path| false),
+            ClosedStart::Refuse(Refusal::Failed { message }) if message.contains("trust")
+        ));
+        assert!(b.opening.is_empty());
+    }
+
+    /// The window of a project opened for a phone takes the act: the
+    /// wait for it ends as it registers.
+    #[test]
+    fn a_project_opened_for_a_phone_stops_waiting_as_its_window_registers() {
+        let root = Path::new("/work/opened-for-a-phone");
+        let id = project_id(root);
+        bridge().opening.push((id.clone(), Instant::now()));
+        let reg = register(root, Arc::new(|| {}));
+        assert!(!bridge().opening.iter().any(|(p, _)| *p == id));
+        drop(reg);
     }
 
     /// Phones list every remembered session once, though each window
