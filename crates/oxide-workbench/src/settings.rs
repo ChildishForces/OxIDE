@@ -1554,9 +1554,9 @@ pub fn platform() -> Vec<SettingDef> {
         SettingDef::bool(TABS_NEW_AT_END, "Open new tabs at the end", "Editor/General", true)
             .section("Editor Tabs")
             .help("Off, a file opens in a tab right after the current one."),
-        SettingDef::int(TAB_LIMIT, "Tab limit", "Editor/General", 10, 0, 100)
+        SettingDef::int(TAB_LIMIT, "Tab limit", "Editor/General", 0, 0, 100)
             .section("Editor Tabs")
-            .help("Past this many tabs in a group, the ones you looked at least recently close (not pinned or edited ones). 0: no limit."),
+            .help("Past this many tabs in a group, the ones you looked at least recently close (not pinned or edited ones). 0, the default: no limit."),
         SettingDef::bool(
             INTENTION_BULB,
             "Show intention bulb",
