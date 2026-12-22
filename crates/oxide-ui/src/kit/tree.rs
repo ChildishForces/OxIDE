@@ -1597,9 +1597,12 @@ impl WidgetTree {
 
     fn place_subtree(&mut self, root: WidgetId, x: f32, y: f32) -> bool {
         let mut changed = false;
-        let mut stack = vec![(root, x, y, true)];
-        while let Some((id, ox, oy, is_root)) = stack.pop() {
+        // As in `layout`: nothing hidden is told it was laid out.
+        let gone = self.node(root).is_some_and(Node::gone);
+        let mut stack = vec![(root, x, y, true, gone)];
+        while let Some((id, ox, oy, is_root, gone)) = stack.pop() {
             let Some(node) = self.node(id) else { continue };
+            let gone = gone || node.gone();
             let l = self.taffy.layout(node.layout).unwrap();
             let (lx, ly) = if is_root {
                 (0.0, 0.0)
@@ -1608,7 +1611,9 @@ impl WidgetTree {
             };
             let frame = Rect::new(ox + lx, oy + ly, l.size.width, l.size.height);
             let children = node.children.clone();
-            self.tell_laid_out(id, (frame.w, frame.h), &children);
+            if !gone {
+                self.tell_laid_out(id, (frame.w, frame.h), &children);
+            }
             let node = self.node(id).unwrap();
             let off = node
                 .widget
@@ -1620,7 +1625,7 @@ impl WidgetTree {
                 changed = true;
             }
             for c in children {
-                stack.push((c, frame.x - off.0, frame.y - off.1, false));
+                stack.push((c, frame.x - off.0, frame.y - off.1, false, gone));
             }
         }
         changed
@@ -2068,9 +2073,14 @@ impl WidgetTree {
         // doesn't repaint the window (ADR 0003).
         let mut changed = false;
         let mut moved: Vec<Rect> = Vec::new();
-        let mut stack = vec![(root, 0.0f32, 0.0f32)];
-        while let Some((id, ox, oy)) = stack.pop() {
+        let mut stack = vec![(root, 0.0f32, 0.0f32, false)];
+        while let Some((id, ox, oy, gone)) = stack.pop() {
             let node = self.node(id).unwrap();
+            // Hidden (or inside something hidden): laid out at no size,
+            // which a scroll view mustn't take for its own, or it comes
+            // back scrolled to the top (a tab switched away from and back,
+            // D-1797942566).
+            let gone = gone || node.gone();
             let l = self.taffy.layout(node.layout).unwrap();
             let frame = Rect::new(
                 ox + l.location.x,
@@ -2079,7 +2089,9 @@ impl WidgetTree {
                 l.size.height,
             );
             let children = node.children.clone();
-            self.tell_laid_out(id, (frame.w, frame.h), &children);
+            if !gone {
+                self.tell_laid_out(id, (frame.w, frame.h), &children);
+            }
             let node = self.node(id).unwrap();
             let off = node
                 .widget
@@ -2095,7 +2107,7 @@ impl WidgetTree {
                 changed = true;
             }
             for c in children {
-                stack.push((c, frame.x - off.0, frame.y - off.1));
+                stack.push((c, frame.x - off.0, frame.y - off.1, gone));
             }
         }
         if changed {

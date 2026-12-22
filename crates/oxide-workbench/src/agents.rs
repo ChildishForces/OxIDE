@@ -11691,6 +11691,103 @@ done"#,
         );
     }
 
+    /// A chat's tab switched away from and back (an editor tab shown
+    /// instead): its transcript is where it was, scrolled up or following
+    /// the end, output that came meanwhile included.
+    #[test]
+    fn a_chat_keeps_its_place_across_tab_switches() {
+        use crate::editors::EditorArea;
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            resolve: None,
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            turn_end: None,
+            tasks: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+            phone_modes: &[],
+            phone_modes_ask_less: &[],
+        };
+        let mut agents = Agents::new("/p".into(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        let mut area = EditorArea::new(&mut tree);
+        tree.set_root(area.container);
+        agents.new_session(&mut tree, Some(0));
+        for k in 0..40 {
+            let c = &mut agents.chats[0];
+            c.log.push(Entry::User {
+                text: format!("Question {k}"),
+                at: 1,
+                done: Some(2),
+                resumed: false,
+            });
+            c.log.stream(true, "An answer\n\nover two paragraphs.");
+        }
+        agents.sync_chat(&mut tree, 0);
+        let chat = area.add_widget(&mut tree, Path::new("/p/Chat"), agents.chats[0].container);
+        let other = tree.add(Panel::new(Style::default()));
+        let file = area.add_widget(&mut tree, Path::new("/p/main.rs"), other);
+        area.select(&mut tree, chat);
+        let scroll = agents.chats[0].scroll;
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(2.0);
+        let mut frame = |tree: &mut WidgetTree| {
+            tree.layout((900.0, 700.0), 2.0, &mut text);
+            scene.clear(2.0);
+            tree.paint(&mut scene, &mut text);
+            let v = tree.get_mut_quiet::<ScrollView>(scroll).unwrap();
+            (v.offset().1, v.is_at_end())
+        };
+        let (end, at_end) = frame(&mut tree);
+        assert!(at_end && end > 0.0, "a long chat opens at its end");
+        // Scrolled up, to a place that's no whole logical px.
+        let f = tree.frame(scroll);
+        assert!(tree.scroll((f.x + 50.0, f.y + 50.0), 0.0, -333.5, true));
+        let (place, at_end) = frame(&mut tree);
+        assert!(!at_end && place > 0.0 && place < end);
+        assert_eq!(place * 2.0, (place * 2.0).round(), "whole device px");
+        area.select(&mut tree, file);
+        frame(&mut tree);
+        // Output while it's away.
+        agents.chats[0].log.stream(true, " More.");
+        agents.sync_chat(&mut tree, 0);
+        frame(&mut tree);
+        area.select(&mut tree, chat);
+        assert_eq!(frame(&mut tree), (place, false), "back where it was");
+        // Following the end: what came while away is followed.
+        let f = tree.frame(scroll);
+        assert!(tree.scroll((f.x + 50.0, f.y + 50.0), 0.0, 100_000.0, true));
+        frame(&mut tree);
+        area.select(&mut tree, file);
+        frame(&mut tree);
+        for k in 0..5 {
+            agents.chats[0].log.push(Entry::User {
+                text: format!("Later {k}"),
+                at: 1,
+                done: Some(2),
+                resumed: false,
+            });
+            agents.chats[0].log.stream(true, "Another answer.");
+        }
+        agents.sync_chat(&mut tree, 0);
+        frame(&mut tree);
+        area.select(&mut tree, chat);
+        let (now, at_end) = frame(&mut tree);
+        let doc = tree.children(scroll)[0];
+        let max = tree.frame(doc).h - tree.frame(scroll).h;
+        assert!(
+            at_end && now == (max * 2.0).round() / 2.0,
+            "followed: {now} of {max}"
+        );
+    }
+
     /// Text selected in a reply: one selection in the log at a time, and
     /// it stays (with focus, so ⌘C copies it) while the agent works on and
     /// the reply's row is rebuilt without its actions.
