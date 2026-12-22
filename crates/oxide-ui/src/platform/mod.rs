@@ -367,9 +367,96 @@ mod other {
     pub fn image_frame(_path: &std::path::Path, _max: u32) -> Option<oxide_render::Frame> {
         None
     }
+
+    /// Not here yet (D-1797942146): a video's gallery page shows its
+    /// frame, and opens it in the system's app.
+    pub struct VideoPlayer;
+
+    impl VideoPlayer {
+        pub fn open(_path: &std::path::Path) -> Option<Self> {
+            None
+        }
+        pub fn play(&self) {}
+        pub fn pause(&self) {}
+        pub fn is_playing(&self) -> bool {
+            false
+        }
+        pub fn position(&self) -> f64 {
+            0.0
+        }
+        pub fn duration(&self) -> f64 {
+            0.0
+        }
+        pub fn ended(&self) -> bool {
+            false
+        }
+        pub fn seek(&self, _seconds: f64, _exact: bool) {}
+        pub fn failed(&self) -> Option<String> {
+            None
+        }
+        pub fn frame(&self, _max: u32) -> Option<oxide_render::Frame> {
+            None
+        }
+    }
 }
 #[cfg(not(target_os = "macos"))]
 pub use other::*;
+
+/// Quarter turns clockwise a video track's transform (`a b c d` of its
+/// affine matrix) shows it at: 0 to 3 (D-1797942146).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn quarter_turns(a: f64, b: f64, c: f64, d: f64) -> u8 {
+    let near = |x: f64, y: f64| (x - y).abs() < 0.01;
+    if near(a, 0.0) && near(b, 1.0) && near(c, -1.0) && near(d, 0.0) {
+        1
+    } else if near(a, -1.0) && near(d, -1.0) && near(b, 0.0) && near(c, 0.0) {
+        2
+    } else if near(a, 0.0) && near(b, -1.0) && near(c, 1.0) && near(d, 0.0) {
+        3
+    } else {
+        0
+    }
+}
+
+/// A frame from `h` rows of BGRA pixels `stride` bytes apart (a video's,
+/// opaque), turned `turns` quarter turns clockwise and, when it's at least
+/// twice `max` px on its longer side, every `n`th pixel taken so it's
+/// under that.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn bgra_frame(
+    src: &[u8],
+    w: usize,
+    h: usize,
+    stride: usize,
+    turns: u8,
+    max: u32,
+) -> oxide_render::Frame {
+    let step = (w.max(h) / (max.max(1) as usize)).max(1);
+    let (sw, sh) = (w.div_ceil(step), h.div_ceil(step));
+    let (ow, oh) = if turns % 2 == 1 { (sh, sw) } else { (sw, sh) };
+    let mut out = vec![0u8; ow * oh * 4];
+    for y in 0..sh {
+        let row = &src[y * step * stride..];
+        for x in 0..sw {
+            let p = &row[x * step * 4..x * step * 4 + 4];
+            // Where it goes once turned.
+            let (ox, oy) = match turns % 4 {
+                1 => (sh - 1 - y, x),
+                2 => (sw - 1 - x, sh - 1 - y),
+                3 => (y, sw - 1 - x),
+                _ => (x, y),
+            };
+            let o = (oy * ow + ox) * 4;
+            out[o..o + 4].copy_from_slice(&[p[2], p[1], p[0], 255]);
+        }
+    }
+    oxide_render::Frame {
+        width: ow as u32,
+        height: oh as u32,
+        pixels: out.into(),
+        dirty: None,
+    }
+}
 
 /// The app bundle this program runs from (`…/OxIDE.app`), if it does.
 pub fn app_bundle() -> Option<std::path::PathBuf> {
@@ -411,4 +498,41 @@ pub fn open_instance_with(args: &[&std::ffi::OsStr]) -> std::io::Result<()> {
         .stderr(Stdio::null())
         .spawn()
         .map(|_| ())
+}
+
+/// A video's BGRA frame comes out RGBA, turned as its track says, and
+/// thinned when it's far bigger than it's shown (D-1797942146).
+#[cfg(test)]
+#[test]
+fn video_frames_turn_and_thin() {
+    // 3×2, each pixel's blue its index, a padded stride of 16 bytes.
+    let mut src = vec![0u8; 16 * 2];
+    for y in 0..2 {
+        for x in 0..3 {
+            let o = y * 16 + x * 4;
+            src[o..o + 4].copy_from_slice(&[(y * 3 + x) as u8, 7, 9, 0]);
+        }
+    }
+    let blue = |f: &oxide_render::Frame| -> Vec<u8> {
+        f.pixels.as_chunks::<4>().0.iter().map(|p| p[2]).collect()
+    };
+    let f = bgra_frame(&src, 3, 2, 16, 0, 100);
+    assert_eq!((f.width, f.height), (3, 2));
+    assert_eq!(&f.pixels[..4], &[9, 7, 0, 255], "RGBA, opaque");
+    assert_eq!(blue(&f), vec![0, 1, 2, 3, 4, 5]);
+    // A quarter turn clockwise: the left column becomes the top row.
+    let f = bgra_frame(&src, 3, 2, 16, 1, 100);
+    assert_eq!((f.width, f.height), (2, 3));
+    assert_eq!(blue(&f), vec![3, 0, 4, 1, 5, 2]);
+    let f = bgra_frame(&src, 3, 2, 16, 2, 100);
+    assert_eq!(blue(&f), vec![5, 4, 3, 2, 1, 0]);
+    let f = bgra_frame(&src, 3, 2, 16, 3, 100);
+    assert_eq!(blue(&f), vec![2, 5, 1, 4, 0, 3]);
+    // Twice as big as wanted: every other pixel.
+    let f = bgra_frame(&src, 3, 2, 16, 0, 1);
+    assert_eq!((f.width, f.height), (1, 1));
+    assert_eq!(quarter_turns(0.0, 1.0, -1.0, 0.0), 1);
+    assert_eq!(quarter_turns(1.0, 0.0, 0.0, 1.0), 0);
+    assert_eq!(quarter_turns(-1.0, 0.0, 0.0, -1.0), 2);
+    assert_eq!(quarter_turns(0.0, -1.0, 1.0, 0.0), 3);
 }

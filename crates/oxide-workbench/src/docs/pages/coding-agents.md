@@ -122,7 +122,14 @@ You can also click a link in a message or a plan. A web address opens in your br
 
 Attachments show as chips above your text; click a chip's ✕ to remove it.
 
-Once sent, attachments show above your message: pictures and videos as thumbnails (a video by a frame from it, with a play mark), and the others by name. Click a thumbnail to open it: a picture in OxIDE's image viewer, a video in your system's video player. Sessions you reopen show their pictures the same way, as long as the files are still there.
+Once sent, attachments show above your message: pictures and videos as thumbnails (a video by a frame from it, with a play mark), and the others by name. Click a thumbnail to open the session's gallery at it: the picture or video shown large over the window, fitted to it. Sessions you reopen show their pictures the same way, as long as the files are still there.
+
+In the gallery:
+
+- **{{keys:moveLeft}}** and **{{keys:moveRight}}**, or the buttons at its sides, go to the previous and next picture or video in the session, oldest first; the top bar says which one it is ("3 of 7").
+- A video plays as it opens: click it, or press **Space**, to pause and play it, and drag the bar under it to move through it.
+- The buttons at the top right open the file in an editor tab (a picture), in your system's app for it, or show it in the Finder.
+- **Escape**, the close button or a click outside the picture closes it.
 
 The agent can show you pictures and videos too, such as a screenshot or screen recording of the app it changed: they show as thumbnails on its side of the chat, where it showed them, and open the same way. It shows them with the IDE's `show_media` tool (below), or by sending a picture in its message. They stay in sight when the turn's work folds into one line.
 

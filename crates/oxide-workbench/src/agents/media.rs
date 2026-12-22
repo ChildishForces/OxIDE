@@ -1,9 +1,8 @@
 //! Pictures and videos in your messages, shown (D-1137): a message keeps
 //! each attached picture or video as a link to its file
 //! (`[shot.png](file:///…)`, as agents replay them too), and shows them as
-//! thumbnails above its bubble. Click one to open it: a
-//! picture in the image viewer, a video (or a picture the viewer can't
-//! read) in the system's app for it.
+//! thumbnails above its bubble. Click one to open the session's gallery
+//! at it (`gallery.rs`, D-1797942146).
 //!
 //! Thumbnails are decoded on one worker, in the order asked, at most
 //! [`MAX_PX`] on their longer side: pictures by the `image` crate's pure
@@ -32,6 +31,12 @@ const MIN_W: f32 = 32.0;
 const MAX_PX: u32 = 480;
 /// For a phone, at most this big: it shows it over its whole screen too.
 const PHONE_PX: u32 = 1280;
+/// For the gallery, at most this big (device px): a window's size on a
+/// large Retina screen.
+pub(super) const FULL_PX: u32 = 4096;
+/// Pictures decoded for the gallery kept at once: the one shown and those
+/// either side.
+const FULL_KEPT: usize = 5;
 /// Between thumbnails.
 const GAP: f32 = 6.0;
 /// A file shown by its name (a video with no frame, a picture that
@@ -261,7 +266,7 @@ pub(super) fn keep_inline(mime: &str, data: Vec<u8>) -> PathBuf {
 
 /// A thumbnail: being decoded, decoded (the picture's own size in px and
 /// its surface), or not decodable.
-enum Thumb {
+pub(super) enum Thumb {
     Loading,
     Ready {
         size: (f32, f32),
@@ -271,20 +276,25 @@ enum Thumb {
 }
 
 enum Job {
-    Decode(PathBuf, Kind),
+    /// A thumbnail, or (`true`) a picture for the gallery.
+    Decode(PathBuf, Kind, bool),
     Write(PathBuf, Vec<u8>),
     /// A file's picture as a phone is sent it, to what sends it.
     Phone(PathBuf, Box<dyn FnOnce(Option<Vec<u8>>) + Send>),
 }
 
-/// What the worker decoded: the file, and its frame and the picture's own
-/// size.
-type Done = Arc<Mutex<Vec<(PathBuf, Option<(Frame, (u32, u32))>)>>>;
+/// What the worker decoded: the file, whether it's the gallery's, and its
+/// frame and the picture's own size.
+type Done = Arc<Mutex<Vec<(PathBuf, bool, Option<(Frame, (u32, u32))>)>>>;
 
 /// The session's thumbnails (the UI thread's).
 #[derive(Default)]
 struct Thumbs {
     shown: RefCell<HashMap<PathBuf, Thumb>>,
+    /// Pictures decoded for the gallery, the most recently asked for last.
+    full: RefCell<Vec<(PathBuf, Thumb)>>,
+    /// The gallery shown, drawn again as its pictures come.
+    gallery: RefCell<Option<WidgetId>>,
     /// Strips with a thumbnail still decoding.
     waiting: RefCell<Vec<WidgetId>>,
     done: Done,
@@ -320,9 +330,10 @@ impl Thumbs {
                                 }
                             }
                             Job::Phone(path, reply) => reply(phone_picture(&path)),
-                            Job::Decode(path, kind) => {
-                                let frame = decode(&path, kind, MAX_PX);
-                                done.lock().unwrap().push((path, frame));
+                            Job::Decode(path, kind, full) => {
+                                let max = if full { FULL_PX } else { MAX_PX };
+                                let frame = decode(&path, kind, max);
+                                done.lock().unwrap().push((path, full, frame));
                                 if let Some(w) = wake.lock().unwrap().clone() {
                                     w();
                                 }
@@ -344,8 +355,76 @@ impl Thumbs {
         self.shown
             .borrow_mut()
             .insert(path.to_path_buf(), Thumb::Loading);
-        self.send(Job::Decode(path.to_path_buf(), kind));
+        self.send(Job::Decode(path.to_path_buf(), kind, false));
     }
+
+    /// `path` decoded for the gallery, asked for once while it's kept.
+    fn request_full(&self, path: &Path) {
+        let mut full = self.full.borrow_mut();
+        if let Some(i) = full.iter().position(|(p, _)| p == path) {
+            // Asked for again: kept longest.
+            let e = full.remove(i);
+            full.push(e);
+            return;
+        }
+        if kind(path) != Some(Kind::Picture) {
+            return;
+        }
+        full.push((path.to_path_buf(), Thumb::Loading));
+        let over = full.len().saturating_sub(FULL_KEPT);
+        full.drain(..over);
+        drop(full);
+        self.send(Job::Decode(path.to_path_buf(), Kind::Picture, true));
+    }
+}
+
+/// What the gallery has of `path` to show: its picture decoded large
+/// (`true`), else its thumbnail; its own size in px and its surface. `None`
+/// while neither is ready; `Some(None)` when it can't be shown.
+pub(super) fn picture_of(
+    path: &Path,
+    f: impl FnOnce(Option<(bool, (f32, f32), &oxide_render::Surface)>),
+) -> bool {
+    THUMBS.with(|t| {
+        let full = t.full.borrow();
+        if let Some((_, Thumb::Ready { size, surface })) = full.iter().find(|(p, _)| p == path) {
+            f(Some((true, *size, surface)));
+            return true;
+        }
+        match t.shown.borrow().get(path) {
+            Some(Thumb::Ready { size, surface }) => {
+                f(Some((false, *size, surface)));
+                true
+            }
+            Some(Thumb::Failed) => {
+                f(None);
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+/// The gallery is showing `items` at `at`: their thumbnails asked for, the
+/// picture shown and those either side decoded large, and `gallery` drawn
+/// again as they come (`None`: it closed).
+pub(super) fn gallery_wants(gallery: Option<WidgetId>, items: &[PathBuf], at: usize) {
+    THUMBS.with(|t| {
+        *t.gallery.borrow_mut() = gallery;
+        if gallery.is_none() {
+            t.full.borrow_mut().clear();
+            return;
+        }
+        for p in items {
+            t.request(p);
+        }
+        // The neighbours first, the one shown last: it's kept longest.
+        for k in [at + 1, at.wrapping_sub(1), at] {
+            if let Some(p) = items.get(k) {
+                t.request_full(p);
+            }
+        }
+    })
 }
 
 /// What a phone calls a file in a message: the same each time, and not
@@ -470,9 +549,11 @@ pub(super) fn arrived(tree: &mut WidgetTree, wake: Option<&Arc<dyn Fn() + Send +
         if done.is_empty() {
             return;
         }
+        let mut gallery = false;
         {
             let mut shown = t.shown.borrow_mut();
-            for (path, frame) in done {
+            let mut full = t.full.borrow_mut();
+            for (path, large, frame) in done {
                 let thumb = match frame {
                     Some((f, (w, h))) => {
                         let surface = oxide_render::Surface::new();
@@ -484,7 +565,26 @@ pub(super) fn arrived(tree: &mut WidgetTree, wake: Option<&Arc<dyn Fn() + Send +
                     }
                     None => Thumb::Failed,
                 };
-                shown.insert(path, thumb);
+                gallery = true;
+                if large {
+                    // Kept only while the gallery still wants it.
+                    if let Some(slot) = full.iter_mut().find(|(p, _)| *p == path) {
+                        slot.1 = thumb;
+                    }
+                } else {
+                    shown.insert(path, thumb);
+                }
+            }
+        }
+        let shown = *t.gallery.borrow();
+        if gallery && let Some(g) = shown {
+            // Only where its picture goes.
+            match tree.get_mut_quiet::<super::gallery::Gallery>(g) {
+                Some(g) => {
+                    let r = g.stage();
+                    tree.invalidate(r);
+                }
+                None => *t.gallery.borrow_mut() = None,
             }
         }
         let waiting: Vec<WidgetId> = t.waiting.borrow_mut().drain(..).collect();
