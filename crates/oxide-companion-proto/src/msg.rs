@@ -179,8 +179,10 @@ pub enum ToPhone {
     Paired {
         scopes: Scopes,
     },
-    /// The open projects the device may see, with the agents that can
-    /// start a session in each ([`crate::act::ActKind::NewSession`]).
+    /// The projects the device may see, with the agents that can start a
+    /// session in each ([`crate::act::ActKind::NewSession`]): the open
+    /// ones, then the other recent ones the Mac trusts, which it opens when
+    /// a session starts there.
     Projects {
         projects: Vec<ProjectSummary>,
     },

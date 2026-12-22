@@ -56,7 +56,7 @@ pub use asks::Ask;
 pub use log::MessageAct;
 use log::{Entry, Log, SubRow};
 use oxide_ui::kit::widgets::split;
-pub use sessions::{Touched, store_of};
+pub use sessions::{RecentProject, Touched, store_of};
 
 /// An agent a crate contributes (Claude Code from `oxide-agent-claude`).
 pub struct AgentContribution {
@@ -780,6 +780,8 @@ enum Job {
     Others {
         saves: u64,
         others: Vec<(PathBuf, Vec<Record>)>,
+        /// The other recent projects a phone may start a session in.
+        projects: Vec<sessions::RecentProject>,
     },
     /// Another project's branch (D-1084), for its away chats' headers.
     Branch {
@@ -1632,6 +1634,9 @@ pub struct Agents {
     /// read under way.
     others: Vec<(PathBuf, Vec<Record>)>,
     others_seen: Option<u64>,
+    /// The other recent projects a phone may start a session in, read
+    /// with `others`.
+    recent_projects: Vec<sessions::RecentProject>,
     /// Phones list every project's sessions: the other projects' are read
     /// though this window's list isn't shown.
     for_phones: bool,
@@ -2396,13 +2401,21 @@ impl Agents {
     fn job_done(&mut self, tree: &mut WidgetTree, job: Job) -> Vec<Effect> {
         let id = match &job {
             Job::Worktree { chat, .. } | Job::Changes { chat, .. } => *chat,
-            Job::Others { saves, others } => {
+            Job::Others {
+                saves,
+                others,
+                projects,
+            } => {
                 self.others_busy = false;
                 self.others_seen = Some(*saves);
                 if *others != self.others {
                     self.others = others.clone();
                     self.records_rev = next_rev();
                     self.panel_dirty = true;
+                }
+                if *projects != self.recent_projects {
+                    self.recent_projects = projects.clone();
+                    self.records_rev = next_rev();
                 }
                 // Away chats (D-1084) take a title given in their own
                 // project's window, and their branches are asked again.
@@ -3403,9 +3416,16 @@ impl Agents {
             {
                 self.others_busy = true;
                 let (root, saves) = (self.root.clone(), sessions::saves());
-                self.spawn_job(move || Job::Others {
-                    saves,
-                    others: sessions::read_others(&root, &crate::state::recent()),
+                self.spawn_job(move || {
+                    let recent = crate::state::recent();
+                    let trusted = crate::trust::load();
+                    Job::Others {
+                        saves,
+                        others: sessions::read_others(&root, &recent),
+                        projects: sessions::read_recent_projects(&root, &recent, |p| {
+                            trusted.trusts(p)
+                        }),
+                    }
                 });
             }
         }

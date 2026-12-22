@@ -103,7 +103,8 @@ final class AppModel {
     private(set) var sessions: [SessionSummary] = []
     /// Where `sessions` is from.
     private(set) var listing: Listing = .cached
-    /// The open projects, and the agents a new session there may use.
+    /// The open projects, then the recent ones the Mac would open, and the
+    /// agents a new session there may use.
     var projects: [ProjectSummary] = []
     /// What OxIDE asks before it does something for an agent, oldest first.
     var asks: [Ask] = []

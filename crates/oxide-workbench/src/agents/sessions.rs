@@ -407,6 +407,35 @@ pub(super) fn read_others(root: &Path, recent: &[PathBuf]) -> Vec<(PathBuf, Vec<
         .collect()
 }
 
+/// A recent project a phone may start a session in while it isn't open
+/// here: its folder, and whether it's in a Git repository (so a session
+/// there may have a worktree).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentProject {
+    pub root: PathBuf,
+    pub repository: bool,
+}
+
+/// The recent projects but `root` that a phone may start a session in:
+/// those whose folder is still there and that the Mac trusts (an agent
+/// runs what a project's settings say, D-750, and no one at the Mac is
+/// asked first; `trusted` says which it trusts). On a worker: it reads
+/// the disk.
+pub(super) fn read_recent_projects(
+    root: &Path,
+    recent: &[PathBuf],
+    trusted: impl Fn(&Path) -> bool,
+) -> Vec<RecentProject> {
+    recent
+        .iter()
+        .filter(|p| p.as_path() != root && p.is_dir() && trusted(p))
+        .map(|p| RecentProject {
+            root: p.clone(),
+            repository: oxide_git::Repo::discover(p).is_some(),
+        })
+        .collect()
+}
+
 /// A path as the list shows a project's: under the home folder as `~/…`.
 pub(super) fn shown_path(p: &Path) -> String {
     match std::env::var_os("HOME").map(PathBuf::from) {
@@ -420,6 +449,47 @@ pub(super) fn shown_path(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phones are offered the other recent projects that are still there
+    /// and trusted, with whether each is in a repository.
+    #[test]
+    fn recent_projects_for_phones_are_there_and_trusted() {
+        let dir = std::env::temp_dir().join(format!("oxide-recent-{}", std::process::id()));
+        let (own, plain, repo, untrusted) = (
+            dir.join("own"),
+            dir.join("plain"),
+            dir.join("repo"),
+            dir.join("untrusted"),
+        );
+        for d in [&own, &plain, &repo, &untrusted] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let recent = [
+            own.clone(),
+            plain.clone(),
+            dir.join("gone"),
+            untrusted.clone(),
+            repo.clone(),
+        ];
+        let got = read_recent_projects(&own, &recent, |p| p != untrusted);
+        assert_eq!(
+            got,
+            [
+                RecentProject {
+                    root: plain,
+                    repository: false,
+                },
+                RecentProject {
+                    root: repo,
+                    repository: true,
+                },
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn t(path: &str, added: usize) -> Touched {
         Touched {

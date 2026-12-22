@@ -94,7 +94,7 @@ Each paired device gets **scopes**, chosen when it's approved on the Mac and cha
 |---|---|---|
 | `watch` | the session list, transcripts, diffs, the plan, usage | on |
 | `answer` | answer permission cards (Allow once, Reject) and questions | on |
-| `prompt` | send prompts, stop a turn, change the model, start a session in an open project | on |
+| `prompt` | send prompts, stop a turn, change the model, start a session in an open project (since D-1797940863: or a recent one, which opens) | on |
 | `modes` | switch to modes that ask less (Accept Edits) | off |
 | `always` | "Allow Always" answers | off |
 | `projects` | which projects it sees: all recent (all open, until D-1797446961), or a list | all |

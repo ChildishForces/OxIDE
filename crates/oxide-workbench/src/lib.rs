@@ -38435,6 +38435,10 @@ impl WindowDelegate for Workbench {
         self.run_settings(tree);
         self.run_tasks(tree, Some(cx.waker()));
         self.run_companion(tree);
+        // A project a phone started a session in, opened (ADR 0022).
+        for args in self.windows_asked.drain(..) {
+            cx.open_window(args);
+        }
         self.run_phone_button(tree);
         let gotos: Vec<Goto> = self.handle.goto_queue.borrow_mut().drain(..).collect();
         for (path, at) in gotos {
@@ -38886,7 +38890,7 @@ impl WindowDelegate for Workbench {
         self.debug.stop_all();
     }
 
-    fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
+    fn wake(&mut self, tree: &mut WidgetTree, cx: &mut Cx) {
         let mut step = Step::new();
         // Shader previews' frames (D-558).
         self.editors.wake_previews(tree);
@@ -38896,6 +38900,11 @@ impl WindowDelegate for Workbench {
         self.run_tasks(tree, None);
         step.done("wake: run_tasks");
         self.run_companion(tree);
+        // A project a phone started a session in, opened without waiting
+        // for a frame (a locked Mac draws none).
+        for args in self.windows_asked.drain(..) {
+            cx.open_window(args);
+        }
         self.run_phone_button(tree);
         step.done("wake: run_companion");
         // Something held in Safe Mode asks to trust the project (D-750).
