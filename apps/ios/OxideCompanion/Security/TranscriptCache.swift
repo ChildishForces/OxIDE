@@ -1,7 +1,8 @@
 // The cache (ADR 0026, "On the phone"): the session list as the Mac last
 // gave it, so it's there as soon as the app shows it (D-1797446961), and the
 // transcripts of the sessions the user opened, with their messages' pictures
-// (D-1797451023). Only in files with Data Protection Complete (unreadable
+// (D-1797451023) and the videos played from them (`VideoCache`,
+// D-1797941083). Only in files with Data Protection Complete (unreadable
 // while the phone is locked), kept out of backups, one folder a Mac. It's erased on
 // revocation, on forgetting the Mac, and 30 days after the app last reached
 // that Mac, checked before anything cached is shown (D-1797200935).
@@ -66,13 +67,13 @@ enum TranscriptCache {
 
     /// Writes, in order and off the main thread. An erasure waits for those
     /// asked for before it, so none lands after it.
-    private static let queue = DispatchQueue(label: "transcript-cache", qos: .utility)
+    static let queue = DispatchQueue(label: "transcript-cache", qos: .utility)
 
     private static var root: URL {
         URL.applicationSupportDirectory.appending(path: "Transcripts", directoryHint: .isDirectory)
     }
 
-    private static func folder(_ mac: String) -> URL {
+    static func folder(_ mac: String) -> URL {
         root.appending(path: mac, directoryHint: .isDirectory)
     }
 
@@ -86,7 +87,7 @@ enum TranscriptCache {
         folder(mac).appending(path: "sessions.json")
     }
 
-    private static func prepare(_ mac: String) throws {
+    static func prepare(_ mac: String) throws {
         var dir = folder(mac)
         try FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true,
@@ -142,6 +143,8 @@ enum TranscriptCache {
                 try? FileManager.default.removeItem(at: f)
             }
         }
+        // And videos not played for as long.
+        VideoCache.expire(mac: mac)
     }
 
     private static func thumbnail(_ mac: String, _ id: UInt64) -> URL {
@@ -177,7 +180,10 @@ enum TranscriptCache {
 
     /// Erases everything cached for this Mac. Idempotent.
     static func erase(mac: String) {
-        queue.sync { try? FileManager.default.removeItem(at: folder(mac)) }
+        queue.sync {
+            try? FileManager.default.removeItem(at: folder(mac))
+            VideoCache.forget(mac: mac)
+        }
     }
 
     /// Erases the Mac's cache if the app hasn't reached it for 30 days.
@@ -196,8 +202,11 @@ enum TranscriptCache {
             let dirs = try? FileManager.default.contentsOfDirectory(
                 at: root, includingPropertiesForKeys: nil)
         else { return }
-        for d in dirs where !ids.contains(d.lastPathComponent) {
-            try? FileManager.default.removeItem(at: d)
+        queue.sync {
+            for d in dirs where !ids.contains(d.lastPathComponent) {
+                try? FileManager.default.removeItem(at: d)
+                VideoCache.forget(mac: d.lastPathComponent)
+            }
         }
     }
 }
