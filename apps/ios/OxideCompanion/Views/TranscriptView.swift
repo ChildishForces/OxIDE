@@ -210,7 +210,7 @@ struct ComposerView: View {
     /// while they're copied out of the library.
     @State private var media: [ComposerMedia] = []
     @State private var picks: [PhotosPickerItem] = []
-    @FocusState private var focused: Bool
+    @State private var focused = false
     @Namespace private var glass
     /// The send button's box, and the capsule's height on one line.
     private static let button: CGFloat = 44
@@ -263,10 +263,10 @@ struct ComposerView: View {
                             if !media.isEmpty {
                                 ComposerMediaRow(media: $media)
                             }
-                            TextField("Describe a task", text: $text, axis: .vertical)
-                                .font(Oxide.body)
-                                .lineLimit(1...6)
-                                .focused($focused)
+                            PromptField(
+                                placeholder: "Describe a task", text: $text, focused: $focused,
+                                pasteMedia: paste
+                            )
                                 .padding(.leading, 16)
                                 .padding(.trailing, hasText ? Self.button : 16)
                                 .padding(.vertical, 11)
@@ -373,6 +373,32 @@ struct ComposerView: View {
     /// Pictures and videos a prompt carries at most (the protocol's
     /// limit).
     private static let most = 8
+
+    /// Pasted pictures and videos join those picked from the library.
+    private func paste(_ items: [NSItemProvider]) {
+        let room = max(0, Self.most - media.count)
+        if items.count > room {
+            app.message = Message(
+                title: "Too many pictures",
+                text: "A message carries at most \(Self.most) pictures and videos.")
+        }
+        // Immediate: every item starts loading during the paste itself.
+        let loads = items.prefix(room).map { item in
+            Task.immediate { await ComposerMedia.load(item) }
+        }
+        Task {
+            for load in loads {
+                guard let m = await load.value else {
+                    app.message = Message(
+                        title: "Couldn't paste it",
+                        text: "That picture or video couldn't be read.")
+                    continue
+                }
+                // Others may have been added meanwhile.
+                if media.count < Self.most { media.append(m) } else { m.discard() }
+            }
+        }
+    }
 
     private func send() {
         let prompt = text

@@ -123,7 +123,7 @@ You see the file as it was when the agent opened it, and can't change it. Of a l
 
 ## Send pictures and videos
 
-With the **Prompt** permission, tap the paperclip beside the app's message field to add pictures and videos from your library: up to 8 a message, each at most 100 MB. They show above the field; tap × on one to remove it. When you send, the phone uploads them to your Mac, then asks for Face ID, and the message reaches the session with them attached, as if you'd attached them here. 
+With the **Prompt** permission, tap the paperclip beside the app's message field to add pictures and videos from your library, or copy one in another app, touch and hold the field and choose **Paste**: up to 8 a message, each at most 100 MB. If what you copied has text too, Paste pastes the text. They show above the field; tap × on one to remove it. When you send, the phone uploads them to your Mac, then asks for Face ID, and the message reaches the session with them attached, as if you'd attached them here. 
 
 The app shows the pictures and videos in your messages above their text, whether you sent them from the phone or attached them here, and those the agent showed you (a screenshot of what it changed, say) on its side of the chat. Tap a picture to open it over the whole screen: swipe sideways for the session's other pictures and videos, pinch or double-tap to zoom, tap to hide the controls, and swipe down (or tap the close button) to put it back. Tap a video to play it there: it streams from your Mac as it plays, with play, pause and a scrubber, and it pauses when you swipe to another. The app keeps these pictures with its saved copy of the session, and erases them with it. If a file is no longer on your Mac, the app shows its name.
 

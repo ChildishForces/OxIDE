@@ -38,6 +38,9 @@
 // - `-composerMedia PATHS`: attaches these files (comma-separated paths,
 //   which the simulator reads from the Mac) to the composer, as a pick
 //   from the library would.
+// - `-composerPaste PATHS`: 3 s after the composer appears, pastes these
+//   files into it from a clipboard of its own (never the simulator's, which
+//   the Mac may share), through the edit menu's own Paste.
 // - `-composerSend YES`: taps Send 4 s after the composer appears.
 // - `-openMedia YES`: opens the open session's first picture, 4 s after it
 //   comes; `-openMedia video`, its first video.
@@ -242,6 +245,23 @@ enum DebugLaunch {
     static func composerMedia() -> [String] {
         (UserDefaults.standard.string(forKey: "composerMedia") ?? "")
             .split(separator: ",").map(String.init)
+    }
+
+    /// `-composerPaste PATHS`: pastes the files as the edit menu would, if
+    /// the field offers Paste for them.
+    static func pasteIfAsked(into view: PromptTextView) {
+        let paths = (UserDefaults.standard.string(forKey: "composerPaste") ?? "")
+            .split(separator: ",").map(String.init)
+        guard !paths.isEmpty else { return }
+        let board = UIPasteboard.withUniqueName()
+        board.itemProviders = paths.compactMap { NSItemProvider(contentsOf: URL(fileURLWithPath: $0)) }
+        view.pasteboard = board
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            let offered = view.canPerformAction(#selector(UIResponder.paste(_:)), withSender: nil)
+            print("composerPaste: \(board.types) offered \(offered)")
+            if offered { view.paste(nil) }
+        }
     }
 
     /// `-composerSend YES`: Send is tapped once the composer is ready.

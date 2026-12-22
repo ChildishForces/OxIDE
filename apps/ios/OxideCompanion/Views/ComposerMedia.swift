@@ -33,6 +33,44 @@ struct ComposerMedia: Identifiable, Equatable {
         return media
     }
 
+    /// What a pasted item is read as: its video, else its picture as the
+    /// first format it comes in that agents read, else any picture (`load`
+    /// makes that a PNG); nil if it's neither.
+    static func type(of provider: NSItemProvider) -> UTType? {
+        let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
+        return types.first { $0.conforms(to: .movie) }
+            ?? types.first(where: kept)
+            ?? types.first { $0.conforms(to: .image) }
+    }
+
+    private static func kept(_ type: UTType) -> Bool {
+        [UTType.png, .jpeg, .heic, .gif, .webP].contains { type.conforms(to: $0) }
+    }
+
+    /// A pasted item copied out, with its thumbnail; nil if it can't be
+    /// read.
+    @MainActor
+    static func load(_ provider: NSItemProvider) async -> ComposerMedia? {
+        guard let type = type(of: provider) else { return nil }
+        let video = type.conforms(to: .movie)
+        let png = !video && !kept(type)
+        let picked: PickedFile? = await withCheckedContinuation { done in
+            _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+                // The file is gone once this returns.
+                done.resume(
+                    returning: url.flatMap {
+                        png ? try? PickedFile(pngOf: $0) : try? PickedFile(copying: $0)
+                    })
+            }
+        }
+        guard let picked else { return nil }
+        let mediaType =
+            (png ? UTType.png : type).preferredMIMEType ?? (video ? "video/quicktime" : "image/png")
+        var media = ComposerMedia(url: picked.url, mediaType: mediaType)
+        media.thumbnail = await thumbnail(of: picked.url, video: video)
+        return media
+    }
+
     private static func thumbnail(of url: URL, video: Bool) async -> UIImage? {
         let side = CGSize(width: 160, height: 160)
         if video {
@@ -62,12 +100,27 @@ struct PickedFile: Transferable {
     }
 
     init(copying source: URL) throws {
+        url = try Self.folder().appendingPathComponent(source.lastPathComponent)
+        try FileManager.default.copyItem(at: source, to: url)
+    }
+
+    /// A picture in a format agents don't read (a TIFF), as a PNG.
+    init(pngOf source: URL) throws {
+        guard let png = UIImage(contentsOfFile: source.path)?.pngData() else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let name = source.deletingPathExtension().lastPathComponent
+        url = try Self.folder().appendingPathComponent(name).appendingPathExtension("png")
+        try png.write(to: url)
+    }
+
+    /// A new folder for one file.
+    private static func folder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("outgoing", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        url = folder.appendingPathComponent(source.lastPathComponent)
-        try FileManager.default.copyItem(at: source, to: url)
+        return folder
     }
 }
 
