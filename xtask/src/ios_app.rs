@@ -458,7 +458,7 @@ mod tests {
         // (D-1797943911).
         let plist = std::fs::read_to_string(root().join("apps/ios/Config/Info.plist")).unwrap();
         assert!(
-            plist.contains("<key>ITSAppUsesNonExemptEncryption</key>\n\t<true/>"),
+            plist.contains("<key>ITSAppUsesNonExemptEncryption</key>\n\t<false/>"),
             "apps/ios/Config/Info.plist must answer ITSAppUsesNonExemptEncryption"
         );
     }
