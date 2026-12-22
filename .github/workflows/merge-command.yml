@@ -1,0 +1,59 @@
+# A repository admin's `/merge` comment on a pull request approves it as
+# github-actions[bot], waits for main's required checks and squash-merges it:
+# GitHub Mobile has no admin bypass (D-1797945764, maintainer). The work is
+# `cargo xtask merge-command`; this only hands it the comment.
+#
+# issue_comment runs this file as it is on main, never a pull request's
+# version, and nothing here checks out or runs a pull request's code.
+# Anyone can comment: the comment reaches the task through the environment,
+# never pasted into a script, and the task checks the author is an admin.
+# Needs Settings ▸ Actions ▸ General ▸ "Allow GitHub Actions to create and
+# approve pull requests".
+name: Merge Command
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+# One /merge at a time per pull request; a second waits for the first.
+concurrency:
+  group: merge-command-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    name: Merge
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/merge')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.issue.number }}
+      COMMENT_ID: ${{ github.event.comment.id }}
+      COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+      COMMENT_BODY: ${{ github.event.comment.body }}
+      COMMENT_CREATED_AT: ${{ github.event.comment.created_at }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: xtask
+          save-if: false
+      - name: Merge
+        run: cargo xtask merge-command run
+      # A failed or canceled run takes its approval back, so it never
+      # counts for a later commit (the ruleset keeps stale approvals).
+      - name: Dismiss the approval
+        if: ${{ !success() }}
+        run: cargo xtask merge-command dismiss

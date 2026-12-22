@@ -5,6 +5,7 @@ mod app;
 mod coverage;
 mod ios;
 mod ios_app;
+mod merge_command;
 mod notices;
 mod pr_title;
 mod update;
@@ -77,6 +78,13 @@ cargo xtask coverage check --lcov FILE
 cargo xtask pr-title TITLE
     Check that a pull request's title is a Conventional Commit's header,
     `type(scope)!: description` (D-1153); the PR Title workflow runs it.
+cargo xtask merge-command run|dismiss
+    The Merge Command workflow's work (D-1797945764): for a repository
+    admin's `/merge` comment, approve the pull request's head (pushed before
+    the comment) as github-actions[bot], wait for main's required checks
+    and squash-merge exactly that commit; `dismiss` takes the workflow's
+    approvals back. Reads REPO, PR, COMMENT_ID, COMMENT_AUTHOR,
+    COMMENT_BODY and COMMENT_CREATED_AT, and GH_TOKEN for `gh api`.
 
 cargo xtask version
     Print the workspace's version.
@@ -120,6 +128,7 @@ fn main() -> ExitCode {
         "ios-app" => ios_app::run(rest),
         "coverage" => coverage::run(rest),
         "pr-title" => pr_title::run(rest),
+        "merge-command" => merge_command::run(rest),
         "version" => version::print(),
         "set-version" => version::set(rest),
         "commit-version" => version::commit(rest),
