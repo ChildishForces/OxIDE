@@ -56,6 +56,8 @@ pub const TAB_REVEAL: Duration = ms(180);
 pub const TOOLTIP_DELAY: Duration = ms(600);
 /// After one tooltip, how long the next shows at once.
 pub const TOOLTIP_GRACE: Duration = ms(250);
+/// Holding dragged files over a closed folder before it opens.
+pub const DRAG_OPEN_DELAY: Duration = ms(700);
 /// Resting on code before its quick documentation shows.
 pub const HOVER_DELAY: Duration = ms(500);
 /// How long a hover popup stays while the mouse travels to it.
@@ -87,6 +89,8 @@ pub const PROGRESS_CYCLE: Duration = ms(1_800);
 pub const WAVE_SPEED: f32 = 30.0;
 /// The status bar's indeterminate activity bar's sweep.
 pub const STATUS_SWEEP: Duration = ms(1_400);
+/// A list scrolling while files are held at its edge (logical px a second).
+pub const DRAG_SCROLL_SPEED: f32 = 400.0;
 /// A shimmer's pass over its text, and its band's speed (px a second).
 pub const SHIMMER_PERIOD: Duration = Duration::from_secs(2);
 pub const SHIMMER_SPEED: f32 = 100.0;
@@ -351,6 +355,13 @@ pub const CATALOGUE: &[Token] = &[
         value: TOOLTIP_DELAY,
         group: "Delays and lingers",
         use_: "Resting before a tooltip",
+        easing: None,
+    },
+    Token {
+        name: "DRAG_OPEN_DELAY",
+        value: DRAG_OPEN_DELAY,
+        group: "Delays and lingers",
+        use_: "Files held over a closed folder before it opens",
         easing: None,
     },
     Token {

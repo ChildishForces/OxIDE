@@ -3026,8 +3026,10 @@ fn snapshot_step(
             }
         }
         // `drop:x,y,path`: a file dragged in from another app dropped at
-        // logical px (D-285), as winit reports it.
-        Some(("drop", rest)) => {
+        // logical px (D-285), as winit reports it. `hover:x,y,path`: held
+        // there; `hover:` ends it.
+        Some(("hover", "")) => view.event(cx, &WindowEvent::HoveredFileCancelled),
+        Some((what @ ("drop" | "hover"), rest)) => {
             let mut it = rest.splitn(3, ',');
             if let (Some(Ok(x)), Some(Ok(y)), Some(path)) = (
                 it.next().map(|v| v.trim().parse::<f32>()),
@@ -3035,7 +3037,13 @@ fn snapshot_step(
                 it.next(),
             ) {
                 cx.cursor = Some((x, y));
-                view.event(cx, &WindowEvent::DroppedFile(path.trim().into()));
+                let path = path.trim().into();
+                let event = if what == "drop" {
+                    WindowEvent::DroppedFile(path)
+                } else {
+                    WindowEvent::HoveredFile(path)
+                };
+                view.event(cx, &event);
             }
         }
         // `blur` and `focus`: the window goes to the background and comes

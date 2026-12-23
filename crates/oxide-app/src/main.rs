@@ -305,6 +305,7 @@ fn project_tool_window(
             let menus = wb.clone();
             let drops = wb.clone();
             let outs = wb.clone();
+            let copies = wb.clone();
             // Profiles' file icons first (D-112), then the generic ones;
             // the active profiles' (D-345).
             let icons = shared.clone();
@@ -328,6 +329,8 @@ fn project_tool_window(
                     .on_preview(move |_, path, space| previews.preview(path, space))
                     .on_menu(move |_, path, at| menus.project_menu(path, at))
                     .on_drop(move |_, paths, dir| drops.project_drop(paths, dir))
+                    // From other apps: copied in (D-1797977211).
+                    .on_files(move |_, files, dir| copies.project_files(files, dir))
                     // Dragged to a terminal: their paths there (S12).
                     .on_drop_out(move |_, paths, at| outs.project_drop_out(paths, at))
                     .multi_select(),

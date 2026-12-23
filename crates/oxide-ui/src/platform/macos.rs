@@ -11,6 +11,8 @@
 //!   the resize event is presented in the same Core Animation transaction
 //!   as the window's new size, so they appear together.
 
+use objc2::runtime::NSObjectProtocol;
+use objc2_app_kit::NSDraggingSource;
 use objc2_quartz_core::kCAGravityTopLeft;
 
 /// The window's title bar (D-111, D-190): transparent and over the content
@@ -193,6 +195,177 @@ pub fn mouse_in_window(window: &winit::window::Window) -> Option<(f32, f32)> {
     let p = w.mouseLocationOutsideOfEventStream();
     let h = w.contentView()?.frame().size.height;
     Some((p.x as f32, (h - p.y) as f32))
+}
+
+// MARK: Dragging files out (D-1797977211)
+
+thread_local! {
+    /// Whether a drag of files begun here is under way.
+    static OWN_DRAG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+objc2::define_class!(
+    /// Where a drag of files comes from: other apps may copy or link them,
+    /// never move them out of the project.
+    // SAFETY: NSObject has no subclassing requirements, and there's no Drop.
+    #[unsafe(super(objc2::runtime::NSObject))]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[name = "OxideFileDragSource"]
+    struct FileDragSource;
+
+    unsafe impl NSObjectProtocol for FileDragSource {}
+
+    unsafe impl NSDraggingSource for FileDragSource {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn operations(
+            &self,
+            _session: &objc2_app_kit::NSDraggingSession,
+            _context: objc2_app_kit::NSDraggingContext,
+        ) -> objc2_app_kit::NSDragOperation {
+            use objc2_app_kit::NSDragOperation;
+            // Copy within OxIDE too: it's what winit's windows answer.
+            NSDragOperation::Copy | NSDragOperation::Link
+        }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn ended(
+            &self,
+            _session: &objc2_app_kit::NSDraggingSession,
+            _at: objc2_foundation::NSPoint,
+            _operation: objc2_app_kit::NSDragOperation,
+        ) {
+            OWN_DRAG.set(false);
+        }
+    }
+);
+
+/// Whether a press where the mouse is would reach `window` (or a popup of
+/// its own), not another window in front of it or beside it.
+pub fn pointer_over(window: &winit::window::Window) -> bool {
+    use objc2_app_kit::{NSEvent, NSWindow};
+    let (Some(w), Some(mtm)) = (ns_window(window), objc2_foundation::MainThreadMarker::new())
+    else {
+        return true;
+    };
+    let at =
+        NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(NSEvent::mouseLocation(), 0, mtm);
+    at == w.windowNumber()
+        || w.childWindows()
+            .is_some_and(|c| c.iter().any(|c| c.windowNumber() == at))
+}
+
+/// Whether the files dragged over a window are from a drag begun here.
+pub fn own_file_drag() -> bool {
+    OWN_DRAG.get()
+}
+
+/// Whether the mouse button is still down (a drag from another app sends
+/// no mouse events).
+pub fn file_drag_held() -> bool {
+    objc2_app_kit::NSEvent::pressedMouseButtons() & 1 != 0
+}
+
+/// The system drags `files` on from where the mouse is, their icons under
+/// it, to drop in any app. `false` if it can't (the button's up).
+pub fn drag_files(window: &winit::window::Window, files: &[std::path::PathBuf]) -> bool {
+    use objc2::runtime::ProtocolObject;
+    use objc2::{AnyThread, MainThreadOnly, msg_send};
+    use objc2_app_kit::{NSDraggingItem, NSEvent, NSEventType, NSWorkspace};
+    use objc2_foundation::{
+        MainThreadMarker, NSArray, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSURL,
+    };
+    const ICON: f64 = 32.0;
+    // Past this many the icons under the mouse are one pile anyway.
+    const ICONS: usize = 10;
+    let (Some(w), Some(mtm)) = (ns_window(window), MainThreadMarker::new()) else {
+        return false;
+    };
+    let Some(view) = w.contentView() else {
+        return false;
+    };
+    if files.is_empty() || !file_drag_held() {
+        return false;
+    }
+    let at = w.convertPointFromScreen(NSEvent::mouseLocation());
+    // Made, not `currentEvent`: that may be another kind, or another
+    // window's (Chromium does the same).
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        NSEventType::LeftMouseDragged,
+        at,
+        NSEvent::modifierFlags_class(),
+        NSProcessInfo::processInfo().systemUptime(),
+        w.windowNumber(),
+        None,
+        0,
+        1,
+        1.0,
+    );
+    let Some(event) = event else {
+        return false;
+    };
+    let p = view.convertPoint_fromView(at, None);
+    let items: Vec<_> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let path = NSString::from_str(&f.to_string_lossy());
+            let url = NSURL::fileURLWithPath(&path);
+            let item = NSDraggingItem::initWithPasteboardWriter(
+                NSDraggingItem::alloc(),
+                ProtocolObject::from_ref(&*url),
+            );
+            let off = 4.0 * i.min(ICONS) as f64;
+            let frame = NSRect::new(
+                NSPoint::new(p.x - ICON / 2.0 + off, p.y - ICON / 2.0 + off),
+                NSSize::new(ICON, ICON),
+            );
+            let icon = (i < ICONS).then(|| {
+                let icon = NSWorkspace::sharedWorkspace().iconForFile(&path);
+                icon.setSize(NSSize::new(ICON, ICON));
+                icon
+            });
+            // SAFETY: an `NSImage` is one of the contents it takes.
+            unsafe { item.setDraggingFrame_contents(frame, icon.as_deref().map(|i| i.as_ref())) };
+            item
+        })
+        .collect();
+    let source = FileDragSource::alloc(mtm).set_ivars(());
+    // SAFETY: `NSObject`'s `init`.
+    let source: objc2::rc::Retained<FileDragSource> = unsafe { msg_send![super(source), init] };
+    OWN_DRAG.set(true);
+    // The session keeps its source until it ends.
+    view.beginDraggingSessionWithItems_event_source(
+        &NSArray::from_retained_slice(&items),
+        &event,
+        ProtocolObject::from_ref(&*source),
+    );
+    true
+}
+
+#[cfg(test)]
+#[test]
+fn dragged_file_urls_read_as_file_names() {
+    // What winit's windows read a drop from: a drag's file URLs must come
+    // back as names, or files dragged out and back in aren't taken.
+    use objc2::runtime::ProtocolObject;
+    use objc2_app_kit::{NSPasteboard, NSPasteboardWriting};
+    use objc2_foundation::{NSArray, NSString, NSURL};
+    let urls: Vec<_> = ["/private/tmp", "/private/etc"]
+        .iter()
+        .map(|p| {
+            ProtocolObject::<dyn NSPasteboardWriting>::from_retained(NSURL::fileURLWithPath(
+                &NSString::from_str(p),
+            ))
+        })
+        .collect();
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    assert!(board.writeObjects(&NSArray::from_retained_slice(&urls)));
+    #[allow(deprecated)]
+    // SAFETY: a static string AppKit defines.
+    let kind = unsafe { objc2_app_kit::NSFilenamesPboardType };
+    let names = board.propertyListForType(kind).expect("file names");
+    let names = names.downcast::<NSArray>().expect("an array");
+    assert_eq!(names.count(), 2);
 }
 
 /// Let the user pick files to attach, in a sheet on `window` (D-285).

@@ -6,6 +6,9 @@
 //!   `<img>` tag in HTML, a link in Markdown), else the file opened.
 //! - **An image a file names** (`src="logo.png"`, `url(bg.svg)`,
 //!   `![](shot.png)`): Quick Definition (⌥Space) shows it in a popup.
+//! - **Files dropped on a folder in the Project view** from another app
+//!   (D-1797977211): copied there, off the UI thread. A folder already
+//!   there is merged into; a file already there is asked about.
 //! - **Jump to External Editor** (⌥⌘F4): the image shown or selected,
 //!   opened in the editor Settings ▸ Editor ▸ Images names (else the
 //!   system's).
@@ -102,7 +105,309 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
+/// Something to copy in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CopyItem {
+    from: PathBuf,
+    to: PathBuf,
+}
+
+/// What a drop would copy, worked out on a worker.
+#[derive(Debug, Default)]
+pub struct CopyPlan {
+    /// Folders to make, outermost first.
+    dirs: Vec<PathBuf>,
+    /// Files and links.
+    files: Vec<CopyItem>,
+    /// Those of `files` whose place a file has, still to ask about.
+    clashes: Vec<CopyItem>,
+    /// Those to replace the file that's there.
+    replace: Vec<CopyItem>,
+    /// What's new in the project: a folder whole, or files on their own
+    /// where a folder was merged into.
+    made: Vec<PathBuf>,
+    /// Where the first thing dropped goes (to select it).
+    first: Option<PathBuf>,
+    problems: Vec<String>,
+}
+
+/// A copy's end.
+#[derive(Debug, Default)]
+pub struct CopiedIn {
+    made: Vec<PathBuf>,
+    first: Option<PathBuf>,
+    problems: Vec<String>,
+}
+
+/// Files being copied in.
+pub enum CopyFlow {
+    Planning,
+    /// "File 'X' already exists": Overwrite, Skip, and for all.
+    Asking {
+        overlay: WidgetId,
+        choice: Rc<std::cell::Cell<Option<usize>>>,
+        plan: CopyPlan,
+    },
+    Copying,
+}
+
+impl CopyFlow {
+    /// Its line among the background tasks.
+    pub fn progress(&self) -> Option<crate::profile::TaskProgress> {
+        (!matches!(self, CopyFlow::Asking { .. })).then(|| crate::profile::TaskProgress {
+            title: "Copying files".into(),
+            detail: None,
+            fraction: None,
+        })
+    }
+}
+
+fn shown_name(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Work out copying `sources` into `dir`, reading folders whole.
+fn plan_copy(sources: &[PathBuf], dir: &Path) -> CopyPlan {
+    let mut plan = CopyPlan::default();
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let real_dir = real(dir);
+    // The scratches' folder is shown before there is one.
+    if !dir.exists() {
+        plan.dirs.push(dir.to_path_buf());
+    }
+    for from in sources {
+        let Some(name) = from.file_name() else {
+            plan.problems.push(format!("Can't copy {}", from.display()));
+            continue;
+        };
+        // Dropped where it is already: nothing to do.
+        if from.parent().map(real).as_deref() == Some(real_dir.as_path()) {
+            continue;
+        }
+        let is_link = from.symlink_metadata().is_ok_and(|m| m.is_symlink());
+        if !is_link && from.is_dir() && real_dir.starts_with(real(from)) {
+            plan.problems
+                .push(format!("Can't put {} inside itself", shown_name(from)));
+            continue;
+        }
+        let to = dir.join(name);
+        plan.first.get_or_insert_with(|| to.clone());
+        plan_item(&mut plan, from.clone(), to, false);
+    }
+    plan
+}
+
+/// `inside`: in a folder that's new itself, so not listed as made.
+fn plan_item(plan: &mut CopyPlan, from: PathBuf, to: PathBuf, inside: bool) {
+    let kind = match from.symlink_metadata() {
+        Ok(m) => m.file_type(),
+        Err(e) => {
+            plan.problems
+                .push(format!("Can't read {}: {e}", from.display()));
+            return;
+        }
+    };
+    let there = to.symlink_metadata().ok();
+    if kind.is_dir() {
+        // A link to a folder counts: what's dropped goes where it leads.
+        if there.is_some() && !to.is_dir() {
+            plan.problems.push(format!(
+                "{} already exists and isn't a folder",
+                shown_name(&to)
+            ));
+            return;
+        }
+        let entries: std::io::Result<Vec<_>> = std::fs::read_dir(&from).and_then(|d| d.collect());
+        let entries = match entries {
+            Ok(e) => e,
+            Err(e) => {
+                plan.problems
+                    .push(format!("Can't read {}: {e}", from.display()));
+                return;
+            }
+        };
+        let new = there.is_none();
+        if new {
+            plan.dirs.push(to.clone());
+            if !inside {
+                plan.made.push(to.clone());
+            }
+        }
+        for e in entries {
+            plan_item(plan, e.path(), to.join(e.file_name()), inside || new);
+        }
+        return;
+    }
+    // Not a socket or a pipe: reading one would never end.
+    if !kind.is_file() && !kind.is_symlink() {
+        plan.problems
+            .push(format!("{} isn't a file", shown_name(&from)));
+        return;
+    }
+    let item = CopyItem { from, to };
+    match there {
+        Some(m) if m.is_dir() => plan.problems.push(format!(
+            "{} already exists and is a folder",
+            shown_name(&item.to)
+        )),
+        Some(_) => plan.clashes.push(item),
+        None => {
+            if !inside {
+                plan.made.push(item.to.clone());
+            }
+            plan.files.push(item);
+        }
+    }
+}
+
+/// Do it (on a worker). Nothing already there is written over: what's
+/// replaced has gone to the Trash before.
+fn copy_planned(plan: CopyPlan) -> CopiedIn {
+    let mut problems = plan.problems;
+    for d in &plan.dirs {
+        if let Err(e) = std::fs::create_dir_all(d) {
+            problems.push(format!("Can't make {}: {e}", shown_name(d)));
+        }
+    }
+    for i in &plan.files {
+        if let Err(e) = copy_one(&i.from, &i.to) {
+            problems.push(format!("Can't copy {}: {e}", shown_name(&i.from)));
+        }
+    }
+    CopiedIn {
+        made: plan
+            .made
+            .into_iter()
+            .filter(|p| p.symlink_metadata().is_ok())
+            .collect(),
+        first: plan.first,
+        problems,
+    }
+}
+
+/// A file, or a link as a link (where the system has them).
+fn copy_one(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.symlink_metadata().is_ok() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    #[cfg(unix)]
+    if from.symlink_metadata()?.is_symlink() {
+        return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
+    }
+    std::fs::copy(from, to).map(|_| ())
+}
+
 impl Workbench {
+    /// Files from another app dropped on `dir` in the Project view: copied
+    /// there (never moved: they're the other app's).
+    pub(crate) fn copy_in(&mut self, files: Vec<PathBuf>, dir: PathBuf) {
+        if self.copy_flow.is_some() {
+            self.notice = Some("Other files are still being copied".into());
+            return;
+        }
+        self.copy_flow = Some(CopyFlow::Planning);
+        self.git
+            .spawn_free(move || git::Done::CopyInPlanned(plan_copy(&files, &dir)));
+    }
+
+    /// What's to be copied is known: the next file in the way asked about,
+    /// or the copy.
+    pub(crate) fn copy_in_planned(&mut self, tree: &mut WidgetTree, mut plan: CopyPlan) {
+        if let Some(c) = plan.clashes.first() {
+            let message = format!(
+                "File \u{2018}{}\u{2019} already exists in directory \u{2018}{}\u{2019}",
+                shown_name(&c.to),
+                c.to.parent().unwrap_or(&c.to).display()
+            );
+            let buttons: &[&str] = if plan.clashes.len() > 1 {
+                &["Overwrite", "Skip", "Overwrite for all", "Skip for all"]
+            } else {
+                &["Overwrite", "Skip"]
+            };
+            let (overlay, choice) =
+                oxide_ui::kit::widgets::Dialog::show(tree, "Copy", &[&message], buttons, 0, 1);
+            self.copy_flow = Some(CopyFlow::Asking {
+                overlay,
+                choice,
+                plan,
+            });
+            return;
+        }
+        // The files replaced go to the Trash, their texts to Local History.
+        for i in std::mem::take(&mut plan.replace) {
+            if self.delete_now(tree, &i.to, "Overwriting") {
+                plan.files.push(i);
+            } else {
+                plan.problems
+                    .push(format!("Couldn't move {} to the Trash", shown_name(&i.to)));
+            }
+        }
+        self.copy_flow = Some(CopyFlow::Copying);
+        self.git
+            .spawn_free(move || git::Done::CopiedIn(copy_planned(plan)));
+    }
+
+    /// Each frame: the question about a file in the way, answered.
+    pub(crate) fn run_copy_in(&mut self, tree: &mut WidgetTree) {
+        let Some(CopyFlow::Asking {
+            overlay, choice, ..
+        }) = &self.copy_flow
+        else {
+            return;
+        };
+        let (overlay, answer) = (*overlay, choice.get());
+        if answer.is_none() && tree.is_overlay(overlay) {
+            return;
+        }
+        let Some(CopyFlow::Asking { mut plan, .. }) = self.copy_flow.take() else {
+            return;
+        };
+        // Dismissed without an answer: nothing's copied.
+        let Some(c) = answer else { return };
+        tree.close_overlay(overlay);
+        let n = if c >= 2 { plan.clashes.len() } else { 1 };
+        let settled: Vec<CopyItem> = plan.clashes.drain(..n).collect();
+        if c % 2 == 0 {
+            plan.replace.extend(settled);
+        }
+        self.copy_in_planned(tree, plan);
+    }
+
+    /// Copied: what's new selected and offered to Git; what went wrong
+    /// said.
+    pub(crate) fn copied_in(&mut self, tree: &mut WidgetTree, done: CopiedIn) {
+        self.copy_flow = None;
+        match done.problems.as_slice() {
+            [] => {}
+            [one] => self.notice = Some(one.clone()),
+            [one, rest @ ..] => {
+                self.notice = Some(format!("{one} (and {} more problems)", rest.len()));
+            }
+        }
+        self.copied_in = done.first.filter(|p| p.symlink_metadata().is_ok());
+        self.select_copied_in(tree);
+        self.git_files_created(tree, done.made);
+    }
+
+    /// Select what was copied in, once the tree has read it from disk.
+    pub(crate) fn select_copied_in(&mut self, tree: &mut WidgetTree) {
+        let Some(path) = &self.copied_in else { return };
+        let Some(v) = self.project_tree_view(tree) else {
+            return;
+        };
+        if let Some(t) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(v)
+            && let Some(n) = t.tree.find(path)
+        {
+            t.select_node(n);
+            let f = tree.frame(v);
+            tree.invalidate(f);
+            self.copied_in = None;
+        }
+    }
+
     /// A file dropped at `at` (window px): into the editor under it, as its
     /// language says, else opened (`open`: from another app, anywhere in
     /// the window). Whether it was taken.
@@ -348,6 +653,56 @@ pub fn open_with(program: &str, file: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A drop's plan and copy: a new folder whole (links kept as links), a
+    /// folder there merged into, a file in the way asked about and never
+    /// written over, nothing into itself or onto itself.
+    #[test]
+    fn files_are_planned_and_copied_in() {
+        let base = std::env::temp_dir().join(format!("oxide-copy-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (out, dir) = (base.join("out"), base.join("project"));
+        std::fs::create_dir_all(out.join("new/deep")).unwrap();
+        std::fs::create_dir_all(out.join("both")).unwrap();
+        std::fs::create_dir_all(dir.join("both")).unwrap();
+        for (p, t) in [
+            ("out/new/deep/x.txt", "x"),
+            ("out/both/a.txt", "theirs"),
+            ("out/both/b.txt", "b"),
+            ("project/both/a.txt", "ours"),
+        ] {
+            std::fs::write(base.join(p), t).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("deep/x.txt", out.join("new/link")).unwrap();
+        let mut plan = plan_copy(&[out.join("new"), out.join("both")], &dir);
+        assert_eq!(plan.first, Some(dir.join("new")));
+        assert_eq!(plan.made, [dir.join("new"), dir.join("both/b.txt")]);
+        assert_eq!(plan.clashes.len(), 1);
+        // Even if it weren't asked about, what's there stays.
+        let clash = plan.clashes.remove(0);
+        plan.files.push(clash);
+        let done = copy_planned(plan);
+        assert_eq!(done.problems.len(), 1, "{:?}", done.problems);
+        let read = |p: &str| std::fs::read_to_string(dir.join(p)).unwrap();
+        assert_eq!(read("new/deep/x.txt"), "x");
+        assert_eq!(
+            (read("both/a.txt"), read("both/b.txt")),
+            ("ours".into(), "b".into())
+        );
+        #[cfg(unix)]
+        assert!(dir.join("new/link").is_symlink());
+        // Into a folder shown but not made yet.
+        let later = base.join("later");
+        let done = copy_planned(plan_copy(&[out.join("both/b.txt")], &later));
+        assert!(done.problems.is_empty() && later.join("b.txt").is_file());
+        // Into itself, and where it is.
+        let plan = plan_copy(std::slice::from_ref(&base), &dir);
+        assert!(plan.files.is_empty() && plan.problems[0].contains("inside itself"));
+        let plan = plan_copy(&[dir.join("new")], &dir);
+        assert!(plan.files.is_empty() && plan.problems.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn images_named_and_free_names() {
