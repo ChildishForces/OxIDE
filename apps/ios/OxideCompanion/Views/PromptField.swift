@@ -13,7 +13,8 @@ struct PromptField: UIViewRepresentable {
     var lines: CGFloat = 6
     /// Pictures and videos pasted, one provider each. Reading them has to
     /// start before this returns, while iOS still counts it as the paste.
-    let pasteMedia: ([NSItemProvider]) -> Void
+    /// Nil while the message can't take any.
+    let pasteMedia: (([NSItemProvider]) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -82,7 +83,7 @@ struct PromptField: UIViewRepresentable {
 /// The text view: plain text in the app's type, a placeholder, and Paste
 /// for media too.
 final class PromptTextView: UITextView {
-    var pasteMedia: ([NSItemProvider]) -> Void = { _ in }
+    var pasteMedia: (([NSItemProvider]) -> Void)?
     /// The clipboard (a check's own, in the simulator).
     var pasteboard = UIPasteboard.general
     private let hint = UILabel()
@@ -130,12 +131,12 @@ final class PromptTextView: UITextView {
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(paste(_:)), holdsMedia { return true }
+        if action == #selector(paste(_:)), pasteMedia != nil, holdsMedia { return true }
         return super.canPerformAction(action, withSender: sender)
     }
 
     override func paste(_ sender: Any?) {
-        guard holdsMedia else { return super.paste(sender) }
+        guard let pasteMedia, holdsMedia else { return super.paste(sender) }
         pasteMedia(pasteboard.itemProviders.filter { ComposerMedia.type(of: $0) != nil })
     }
 

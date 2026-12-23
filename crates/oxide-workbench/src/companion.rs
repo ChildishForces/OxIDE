@@ -209,6 +209,8 @@ struct Bridge {
     published_files: Vec<OpenedFile>,
     /// What each session phones have had open offers: its models, modes.
     choices: HashMap<SessionRef, Offered>,
+    /// The ids of the prompts waiting in each, as last given.
+    queues: HashMap<SessionRef, Vec<u64>>,
     interest: Vec<SessionRef>,
     /// Transcripts the companion asked for whole again, until a window
     /// whose session it is takes the ask.
@@ -457,6 +459,15 @@ fn republish(b: &mut Bridge) {
         let windows = &b.windows;
         b.choices
             .retain(|s, _| windows.iter().any(|w| w.has_open(s)));
+        // A closed session's queue went with it.
+        let companion = &b.companion;
+        b.queues.retain(|s, _| {
+            let open = windows.iter().any(|w| w.has_open(s));
+            if !open && let Some(c) = companion {
+                c.set_queue(s.clone(), Vec::new(), 0);
+            }
+            open
+        });
         b.published = all;
     }
     let asks: Vec<Ask> = b.windows.iter().flat_map(|w| w.asks.clone()).collect();
@@ -711,6 +722,8 @@ pub fn ensure(want: Option<Want>, mac_name: Option<String>) {
                         for (s, (model, mode)) in &b.choices {
                             c.set_choices(s.clone(), model.clone(), mode.clone());
                         }
+                        // Given again as each window next looks.
+                        b.queues.clear();
                         b.devices = c.devices();
                         b.companion = Some(c);
                         RUNNING.store(true, Ordering::SeqCst);
@@ -1263,6 +1276,7 @@ impl Workbench {
         self.release_left(tree, &interest);
         self.send_transcripts(&companion, &remote, &interest);
         self.send_choices(&companion, &interest);
+        self.send_queues(&companion, &interest);
         if answered {
             self.tell_phones_asks(tree);
         }
@@ -1651,6 +1665,23 @@ impl Workbench {
             if b.choices.get(s) != Some(&now) {
                 companion.set_choices(s.clone(), now.0.clone(), now.1.clone());
                 b.choices.insert(s.clone(), now);
+            }
+        }
+    }
+
+    /// The prompts waiting in this window's open sessions, where they
+    /// changed.
+    fn send_queues(&self, companion: &Companion, interest: &[SessionRef]) {
+        for s in interest {
+            if !self.companion.sent.iter().any(|x| x.id == *s) {
+                continue;
+            }
+            let ids = self.agents.remote_queue_ids(&s.session);
+            let mut b = bridge();
+            if b.queues.get(s).map_or(&[][..], Vec::as_slice) != ids {
+                let (prompts, more) = self.agents.remote_queue(&s.session);
+                companion.set_queue(s.clone(), prompts, more);
+                b.queues.insert(s.clone(), ids);
             }
         }
     }

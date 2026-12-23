@@ -967,6 +967,53 @@ fn a_sessions_choices_reach_the_phones_with_it_open() {
     assert_eq!(heard(&mut p), ("s1".into(), "m2".into()));
 }
 
+/// A session's queue reaches the phones that have it open: as it changes,
+/// emptied too, and first thing when it's opened later, if there is any.
+#[test]
+fn a_sessions_queue_reaches_the_phones_with_it_open() {
+    let mac = Mac::start(quick());
+    let (one, two) = (session("p", "s1"), session("p", "s2"));
+    mac.c
+        .set_sessions(vec![summary("p", "s1", "One"), summary("p", "s2", "Two")]);
+    let queue = |ids: &[u64]| -> Vec<oxide_companion::proto::msg::QueuedPrompt> {
+        ids.iter()
+            .map(|&id| oxide_companion::proto::msg::QueuedPrompt {
+                id,
+                text: format!("prompt {id}"),
+                truncated: false,
+                attached: 0,
+            })
+            .collect()
+    };
+    let heard = |p: &mut Phone| {
+        p.recv_until(|m| match m {
+            ToPhone::Queue {
+                session, prompts, ..
+            } => Some((
+                session.session.clone(),
+                prompts.iter().map(|q| q.id).collect::<Vec<_>>(),
+            )),
+            _ => None,
+        })
+    };
+    mac.c.set_queue(one.clone(), queue(&[1, 2]), 0);
+    mac.c.set_queue(two.clone(), queue(&[9]), 0);
+    let mut p = pair(&mac, Scopes::DEFAULT, ProjectScope::All);
+    p.send(&ToMac::ListSessions {}).unwrap();
+    p.send(&ToMac::Open {
+        session: one.clone(),
+    })
+    .unwrap();
+    assert_eq!(heard(&mut p), ("s1".into(), vec![1, 2]));
+    // Another session's, and the same again, aren't sent.
+    mac.c.set_queue(two, Vec::new(), 0);
+    mac.c.set_queue(one.clone(), queue(&[1, 2]), 0);
+    mac.c.set_queue(one.clone(), queue(&[2]), 0);
+    assert_eq!(heard(&mut p), ("s1".into(), vec![2]));
+    mac.c.set_queue(one, Vec::new(), 0);
+    assert_eq!(heard(&mut p), ("s1".into(), vec![]));
+}
+
 /// The files agents opened reach the devices of their project and their
 /// session's, and so does their text; nobody else's, nor with no Watch.
 #[test]

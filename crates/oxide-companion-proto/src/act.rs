@@ -74,6 +74,21 @@ pub enum ActKind {
     },
     /// Stop the running turn.
     Stop {},
+    /// Replace the text of a prompt waiting in the session
+    /// ([`crate::msg::QueuedPrompt`]). It keeps its place and what's
+    /// attached to it.
+    EditQueued {
+        prompt: u64,
+        text: String,
+    },
+    /// Stop the running turn and send this waiting prompt next.
+    SendQueued {
+        prompt: u64,
+    },
+    /// Take a waiting prompt out of the queue, unsent.
+    RemoveQueued {
+        prompt: u64,
+    },
     SetModel {
         value: String,
     },
@@ -154,6 +169,9 @@ impl ActKind {
             ActKind::ChangePreview { .. }
             | ActKind::Prompt { .. }
             | ActKind::Stop {}
+            | ActKind::EditQueued { .. }
+            | ActKind::SendQueued { .. }
+            | ActKind::RemoveQueued { .. }
             | ActKind::SetModel { .. }
             | ActKind::NewSession { .. } => Scope::Prompt,
             ActKind::SetMode { .. } => Scope::Modes,
@@ -221,7 +239,13 @@ impl Validate for Act {
                 }
                 check_text(text, MAX_TEXT, "prompt")
             }
-            ActKind::Stop {} => Ok(()),
+            ActKind::Stop {} | ActKind::SendQueued { .. } | ActKind::RemoveQueued { .. } => Ok(()),
+            ActKind::EditQueued { text, .. } => {
+                if text.trim().is_empty() {
+                    return Err(Error::Invalid("an empty prompt".into()));
+                }
+                check_text(text, MAX_TEXT, "prompt")
+            }
             ActKind::SetModel { value } => check_id(value, "model"),
             ActKind::SetMode { mode } => check_id(mode, "mode"),
             ActKind::NewSession { project, agent, .. } => {
@@ -352,6 +376,19 @@ pub fn signed_bytes(act: &Act, mac: &[u8; 32], device: &[u8; 32]) -> Vec<u8> {
                 }
                 PreviewChange::Refresh {} => w.tag(4),
             }
+        }
+        ActKind::EditQueued { prompt, text } => {
+            w.tag(11);
+            w.u64(*prompt);
+            w.str(text);
+        }
+        ActKind::SendQueued { prompt } => {
+            w.tag(12);
+            w.u64(*prompt);
+        }
+        ActKind::RemoveQueued { prompt } => {
+            w.tag(13);
+            w.u64(*prompt);
         }
     }
     w.0
