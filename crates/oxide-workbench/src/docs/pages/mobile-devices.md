@@ -92,6 +92,8 @@ When an agent asks you to approve its plan, the whole plan shows above the butto
 
 Above the app's message field, as beside the prompt here, are the session's model and its permission mode. Tap one to choose another. The model needs the **Prompt** permission, the mode **Modes**. Modes that skip permission requests aren't offered.
 
+**Stop**, beside the field while the agent works or waits for your answer, ends its turn, as Stop does here. A question it was asking closes unanswered, and a prompt you sent meanwhile goes next.
+
 ## Answer questions
 
 With the **Answer** permission, an agent's questions show in the transcript as they do on your Mac: each with its choices, what each one means and which is recommended. Tap your answers, or **Other** to type one of your own where the question takes it, then **Submit**; it turns on once every question has an answer. Several questions come one at a time: **Next** and **Previous** go between them, as does tapping the bars at the top, which are colored for the questions you've answered. **Skip** declines the questions. Whichever of your Mac and your phone answers first counts.

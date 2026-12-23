@@ -200,7 +200,7 @@ struct ChoicesRow: View {
 /// The prompt field and its buttons, floating over the transcript in Liquid
 /// Glass with no bar behind them: a capsule holding the field and, once
 /// there's text, the send button; beside it a round Stop button while the
-/// agent is working. The text, the icons and the send button's blue are the
+/// agent is working or waits for an answer. The text, the icons and the send button's blue are the
 /// desktop composer's (D-1797297111).
 struct ComposerView: View {
     let ref: SessionRef
@@ -216,7 +216,9 @@ struct ComposerView: View {
     private static let button: CGFloat = 44
 
     var body: some View {
-        let working = app.summary(ref)?.state == .working
+        // Its turn is still under way while it waits for an answer.
+        let state = app.summary(ref)?.state
+        let working = state == .working || state == .waiting
         let hasText =
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !media.isEmpty
         GlassEffectContainer(spacing: 8) {
