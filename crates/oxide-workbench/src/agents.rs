@@ -311,6 +311,32 @@ pub enum Attachment {
     },
 }
 
+/// A prompt waiting for the agent to be done.
+struct Queued {
+    /// What a phone names it by ([`Queued::next_id`]).
+    id: u64,
+    text: String,
+    attachments: Vec<Attachment>,
+}
+
+impl Queued {
+    fn new(text: String, attachments: Vec<Attachment>) -> Self {
+        Self {
+            id: Self::next_id(),
+            text,
+            attachments,
+        }
+    }
+
+    /// An id no prompt had before, in earlier runs either (they count from
+    /// the time): a phone still showing one from then mustn't name another.
+    fn next_id() -> u64 {
+        static NEXT: std::sync::LazyLock<std::sync::atomic::AtomicU64> =
+            std::sync::LazyLock::new(|| log::now_ms().max(1).into());
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 impl Attachment {
     /// Its chip's text: `main.rs`, `main.rs:3-9`.
     pub fn label(&self) -> String {
@@ -1321,7 +1347,7 @@ struct Chat {
     resumed: bool,
     /// Prompts waiting: typed before the session was ready, or while the
     /// agent works (D-261: Air's queue), with their attachments.
-    queued: Vec<(String, Vec<Attachment>)>,
+    queued: Vec<Queued>,
     /// What the next prompt carries.
     attachments: Vec<Attachment>,
     /// The agent's slash commands.
@@ -1964,7 +1990,7 @@ impl Agents {
         if self.chats.len() > n
             && let Some(c) = self.chats.last_mut()
         {
-            c.queued.push((prompt.to_string(), Vec::new()));
+            c.queued.push(Queued::new(prompt.to_string(), Vec::new()));
         }
         out
     }
@@ -3670,8 +3696,8 @@ impl Agents {
                 && c.opening.is_none()
                 && !c.queued.is_empty()
             {
-                let (text, att) = self.chats[i].queued.remove(0);
-                self.send_now(i, text, att);
+                let q = self.chats[i].queued.remove(0);
+                self.send_now(i, q.text, q.attachments);
             }
         }
         // Chats' clicks and typing; their tabs' titles.
@@ -4093,7 +4119,7 @@ impl Agents {
             plan::Outcome::Changes { option, feedback } => {
                 // Sent first once the agent has stopped planning.
                 if !feedback.is_empty() {
-                    c.queued.insert(0, (feedback, Vec::new()));
+                    c.queued.insert(0, Queued::new(feedback, Vec::new()));
                 }
                 (option, "Changes requested".to_string())
             }
@@ -5004,7 +5030,24 @@ impl Agents {
         if c.session.is_some() && c.turn.is_none() && c.queued.is_empty() {
             self.send_now(i, text, att);
         } else {
-            c.queued.push((text, att));
+            c.queued.push(Queued::new(text, att));
+        }
+    }
+
+    /// Queued prompt `k` to the front of chat `i`'s queue, the turn
+    /// cancelled: once it ends, the queue sends it (D-279).
+    fn send_queued_next(&mut self, i: usize, k: usize) {
+        let c = &mut self.chats[i];
+        if k >= c.queued.len() {
+            return;
+        }
+        let q = c.queued.remove(k);
+        c.queued.insert(0, q);
+        let c = &self.chats[i];
+        if c.working()
+            && let (Some(s), Some(cl)) = (&c.session, self.client(c.slot))
+        {
+            cl.cancel(s);
         }
     }
 
@@ -5230,7 +5273,11 @@ impl Agents {
                 // attachments; anything typed there stays, after it (D-284).
                 ChatClick::EditQueued(k) => {
                     if k < self.chats[i].queued.len() {
-                        let (text, att) = self.chats[i].queued.remove(k);
+                        let Queued {
+                            text,
+                            attachments: att,
+                            ..
+                        } = self.chats[i].queued.remove(k);
                         let composer = self.chats[i].composer;
                         let typed = tree
                             .get_mut_quiet::<EditorView>(composer)
@@ -5248,20 +5295,7 @@ impl Agents {
                         tree.set_focus(Some(composer));
                     }
                 }
-                // To the front of the queue, the turn cancelled: once it
-                // ends, the queue sends it (D-279).
-                ChatClick::Interrupt(k) => {
-                    let c = &mut self.chats[i];
-                    if k < c.queued.len() {
-                        let q = c.queued.remove(k);
-                        c.queued.insert(0, q);
-                        if c.working()
-                            && let (Some(s), Some(cl)) = (&session, self.client(a))
-                        {
-                            cl.cancel(s);
-                        }
-                    }
-                }
+                ChatClick::Interrupt(k) => self.send_queued_next(i, k),
                 ChatClick::Mention(path) => {
                     let composer = self.chats[i].composer;
                     if let Some(e) = tree.get_mut::<EditorView>(composer)
@@ -5911,13 +5945,14 @@ impl Agents {
         let mut queue: Vec<String> = c
             .queued
             .iter()
-            .map(|(t, a)| {
-                let line = t
+            .map(|q| {
+                let line = q
+                    .text
                     .lines()
                     .find(|l| !l.trim().is_empty())
                     .unwrap_or("")
                     .trim();
-                match a.len() {
+                match q.attachments.len() {
                     0 => line.to_string(),
                     n => format!("{line} (+{n})"),
                 }
@@ -10665,7 +10700,7 @@ done"#,
         let order: Vec<&str> = agents.chats[0]
             .queued
             .iter()
-            .map(|q| q.0.as_str())
+            .map(|q| q.text.as_str())
             .collect();
         assert_eq!(order, ["third", "second"]);
         until(&mut agents, &mut tree, &|a| {
@@ -11011,8 +11046,8 @@ done"#,
         agents.new_session(&mut tree, Some(0));
         let file = Attachment::File("/p/a.rs".into());
         agents.chats[0].queued = vec![
-            ("first".into(), Vec::new()),
-            ("second".into(), vec![file.clone()]),
+            Queued::new("first".into(), Vec::new()),
+            Queued::new("second".into(), vec![file.clone()]),
         ];
         set_composer(&mut tree, agents.chats[0].composer, "typed");
         agents.chats[0]
@@ -11022,7 +11057,7 @@ done"#,
         agents.poll(&mut tree, None);
         let c = &agents.chats[0];
         assert_eq!(c.queued.len(), 1);
-        assert_eq!(c.queued[0].0, "first");
+        assert_eq!(c.queued[0].text, "first");
         assert_eq!(c.attachments, [file]);
         let text = tree
             .get_mut_quiet::<EditorView>(c.composer)

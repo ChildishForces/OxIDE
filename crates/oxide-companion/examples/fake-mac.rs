@@ -28,7 +28,9 @@
 //! the phone's screen), `m` has the agent show the first of `--pictures`
 //! and a video in it, then say so (as `show_media` does; `m 2` in the
 //! second; the video plays on the phone from `--video`'s file), `r` revokes
-//! every device, `f` forgets them, `l` lists them, `q` quits.
+//! every device, `u` queues three prompts in the first session (one with
+//! files attached, one long; `u 12` twelve), `n` sends the next of them as
+//! a turn's end does, `f` forgets them, `l` lists them, `q` quits.
 //!
 //! Its first project shows a preview, whose pictures are the two PNGs given
 //! (without them it only says it has none); the second's failed to build. A
@@ -54,8 +56,8 @@ use oxide_companion::proto::act::{ActKind, PreviewChange};
 use oxide_companion::proto::msg::{
     AgentChoice, Ask, AskDetail, Choice, ChoiceKind, ChoiceOption, Choices, Entry, EntryBody,
     EntryMedia, Field, FieldKind, OpenedFile, PermissionChoice, PlanStep, Preview, PreviewDevice,
-    PreviewPicture, PreviewState, ProjectSummary, Refusal, Scopes, SessionRef, SessionState,
-    SessionSummary, StepStatus, ToolKind, ToolStatus,
+    PreviewPicture, PreviewState, ProjectSummary, QueuedPrompt, Refusal, Scopes, SessionRef,
+    SessionState, SessionSummary, StepStatus, ToolKind, ToolStatus,
 };
 use oxide_companion::{Companion, Config, Event, FileText, Limits, MacKeyStore, ProjectScope};
 
@@ -759,7 +761,7 @@ fn main() {
         o.data.display()
     );
     println!(
-        "Commands: p pair, o open a file, e add a message, s [N] [long] stream a reply, b add 30 long rows, d add a long command, g [N] add tables, m [N] show a picture, w [N] toggle working, i [N] end a turn, x close or open the windows, r revoke all, f forget all, l list, q quit"
+        "Commands: p pair, o open a file, e add a message, s [N] [long] stream a reply, b add 30 long rows, d add a long command, g [N] add tables, m [N] show a picture, w [N] toggle working, i [N] end a turn, u [N] queue prompts, n send the next, x close or open the windows, r revoke all, f forget all, l list, q quit"
     );
     let stdin_tx = tx.clone();
     std::thread::spawn(move || {
@@ -792,6 +794,8 @@ fn main() {
         );
     };
     show_files(&c, &files);
+    let mut queue: Vec<QueuedPrompt> = Vec::new();
+    let mut next_queued = 1;
     if c.devices().is_empty() {
         show_invite(&c);
     }
@@ -1021,6 +1025,43 @@ fn main() {
                     c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
                     println!("running step {next_id}");
                 }
+                cmd if cmd.split(' ').next() == Some("u") => {
+                    let n = cmd.split(' ').nth(1).and_then(|n| n.parse().ok());
+                    let texts = [
+                        ("Then run the whole test suite again.", 0),
+                        ("Compare it with these two screenshots.", 2),
+                        (
+                            "Once that passes, update the documentation: the page on signing in, and the one on sessions.\n\nKeep both short, and say what changed at the top.",
+                            0,
+                        ),
+                    ];
+                    for (text, attached) in texts.iter().cycle().take(n.unwrap_or(3)) {
+                        queue.push(QueuedPrompt {
+                            id: next_queued,
+                            text: text.to_string(),
+                            truncated: false,
+                            attached: *attached,
+                        });
+                        next_queued += 1;
+                    }
+                    c.set_queue(first.clone(), queue.clone(), 0);
+                    println!("{} queued", queue.len());
+                }
+                "n" => {
+                    if queue.is_empty() {
+                        println!("nothing queued");
+                        continue;
+                    }
+                    let send = ActKind::Prompt {
+                        text: queue.remove(0).text,
+                        media: Vec::new(),
+                    };
+                    c.set_queue(first.clone(), queue.clone(), 0);
+                    let s = &mut sessions[0];
+                    apply(&c, s, &send, &[], &mut sent, &mut next_id);
+                    s.summary.state = SessionState::Working;
+                    c.set_sessions(sessions.iter().map(|s| s.summary.clone()).collect());
+                }
                 cmd if matches!(cmd.split(' ').next(), Some("w" | "i")) => {
                     let mut words = cmd.split_whitespace();
                     let ends = words.next() == Some("i");
@@ -1179,6 +1220,28 @@ fn main() {
                                 c.set_asks(asks.clone());
                             }
                             if act.session.as_ref() == Some(&first) {
+                                let working = sessions[0].summary.state != SessionState::Idle;
+                                let done = act_on_queue(
+                                    &mut queue,
+                                    &mut next_queued,
+                                    &act.kind,
+                                    working,
+                                    media.len() as u32,
+                                );
+                                if let Some(result) = done {
+                                    c.set_queue(first.clone(), queue.clone(), 0);
+                                    if let Ok(Some(text)) = &result {
+                                        let send = ActKind::Prompt {
+                                            text: text.clone(),
+                                            media: Vec::new(),
+                                        };
+                                        let s = &mut sessions[0];
+                                        apply(&c, s, &send, &[], &mut sent, &mut next_id);
+                                        s.summary.state = SessionState::Working;
+                                    }
+                                    c.act_done(ticket, result.map(|_| ()));
+                                    continue;
+                                }
                                 match &act.kind {
                                     ActKind::SetModel { value } => choose(&mut model, value),
                                     ActKind::SetMode { mode: to } => choose(&mut mode, to),
@@ -1283,6 +1346,52 @@ fn main() {
         }
     }
     c.stop();
+}
+
+/// What the act does to the first session's queue, if anything: refused
+/// when the prompt it names is gone, else the text to send now, if any.
+fn act_on_queue(
+    queue: &mut Vec<QueuedPrompt>,
+    next: &mut u64,
+    kind: &ActKind,
+    working: bool,
+    attached: u32,
+) -> Option<Result<Option<String>, Refusal>> {
+    if let ActKind::Prompt { text, .. } = kind {
+        if !working {
+            return None;
+        }
+        queue.push(QueuedPrompt {
+            id: *next,
+            text: text.clone(),
+            truncated: false,
+            attached,
+        });
+        *next += 1;
+        return Some(Ok(None));
+    }
+    let (ActKind::EditQueued { prompt, .. }
+    | ActKind::SendQueued { prompt }
+    | ActKind::RemoveQueued { prompt }) = kind
+    else {
+        return None;
+    };
+    let Some(k) = queue.iter().position(|q| q.id == *prompt) else {
+        return Some(Err(Refusal::UnknownRequest {}));
+    };
+    Some(Ok(match kind {
+        ActKind::EditQueued { text, .. } => {
+            queue[k].text = text.clone();
+            queue[k].id = *next;
+            *next += 1;
+            None
+        }
+        ActKind::SendQueued { .. } => Some(queue.remove(k).text),
+        _ => {
+            queue.remove(k);
+            None
+        }
+    }))
 }
 
 /// What the chat tab would do with the act, roughly.

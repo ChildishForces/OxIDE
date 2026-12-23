@@ -39,12 +39,21 @@ struct PendingAct: Equatable {
     var start: NewSession?
     /// What it does shows by itself: no note when it's done.
     var quiet = false
+    /// It's about a prompt waiting in the session's queue.
+    var queued = false
 }
 
 /// A session's model and mode, and what this iPhone may choose instead.
 struct SessionChoices: Equatable {
     var model: Choices?
     var mode: Choices?
+}
+
+/// The prompts waiting in a session, the next first, and how many more
+/// there are than those listed.
+struct SessionQueue: Equatable {
+    var prompts: [QueuedPrompt]
+    var more: UInt32
 }
 
 /// A picture of a preview, as the Mac last sent it.
@@ -138,6 +147,8 @@ final class AppModel {
     var viewedMedia: EntryMedia?
     /// What opened sessions may be switched to.
     var choices: [SessionRef: SessionChoices] = [:]
+    /// The prompts waiting in opened sessions, while connected.
+    private(set) var queues: [SessionRef: SessionQueue] = [:]
     /// Sessions showing cached transcripts, not live ones.
     var cachedOnly: Set<SessionRef> = []
     var pending: [UInt64: PendingAct] = [:]
@@ -365,6 +376,7 @@ final class AppModel {
         // Only what the Mac is asking now can be answered.
         asks = []
         choices = [:]
+        queues = [:]
         files = []
         fileTexts = [:]
         previews = []
@@ -415,6 +427,9 @@ final class AppModel {
             Task { await show(thumbnail: id, data) }
         case .choices(let ref, let offered):
             choices[ref] = offered
+        case .queue(let ref, let queue):
+            // Not of one closed meanwhile: it's told again when opened.
+            if opened.contains(ref) { queues[ref] = queue }
         case .previews(let list):
             previews = list
             pictures = pictures.filter { p in
@@ -481,6 +496,10 @@ final class AppModel {
             case .done:
                 if act?.quiet == true { return }
                 toastSent(act)
+            case .refused(.unknownRequest) where act?.queued == true:
+                message = Message(
+                    title: "Not done",
+                    text: "That message is no longer in the queue as it was: it was sent, changed or removed.")
             case .refused(let reason):
                 message = Message(title: "Not done", text: reason.plainWords)
             case .notSent(let why):
@@ -567,6 +586,7 @@ final class AppModel {
         previews = []
         pictures = [:]
         transcripts = [:]
+        queues = [:]
         forgetThumbnails()
         drafts = [:]
         opened = []
@@ -737,6 +757,7 @@ final class AppModel {
     func close(_ ref: SessionRef) {
         opened.remove(ref)
         live.remove(ref)
+        queues[ref] = nil
         thumbnailQueue.removeAll { $0.session == ref }
         askedThumbnails = askedThumbnails.filter { $0.value != ref }
         // Kept in the cache, not in memory.
@@ -773,11 +794,48 @@ final class AppModel {
         }
         let id = connection.act(session: session, kind: kind)
         var prompt: String?
-        if case .prompt(let text, _) = kind { prompt = text }
+        var queued = false
+        switch kind {
+        case .prompt(let text, _): prompt = text
+        case .editQueued(_, let text): (prompt, queued) = (text, true)
+        case .sendQueued, .removeQueued: queued = true
+        default: break
+        }
         pending[id] = PendingAct(
             session: session, request: request, label: label, prompt: prompt, media: media,
-            quiet: quiet)
+            quiet: quiet, queued: queued)
     }
+
+    // MARK: Queued prompts
+
+    /// Whether `ref`'s agent has a turn under way, its waiting for an answer
+    /// included.
+    func isWorking(_ ref: SessionRef) -> Bool {
+        let state = summary(ref)?.state
+        return state == .working || state == .waiting
+    }
+
+    func editQueued(_ id: UInt64, text: String, session: SessionRef) {
+        act(
+            .editQueued(prompt: id, text: text), session: session,
+            request: Self.queuedRequest(id), label: "Edit", quiet: true)
+    }
+
+    func sendQueued(_ q: QueuedPrompt, session: SessionRef) {
+        act(
+            .sendQueued(prompt: q.id), session: session, request: Self.queuedRequest(q.id),
+            label: "Send Now", quiet: true)
+    }
+
+    func removeQueued(_ q: QueuedPrompt, session: SessionRef) {
+        act(
+            .removeQueued(prompt: q.id), session: session, request: Self.queuedRequest(q.id),
+            label: "Remove", quiet: true)
+    }
+
+    func isChanging(queued id: UInt64) -> Bool { isPending(request: Self.queuedRequest(id)) }
+
+    private static func queuedRequest(_ id: UInt64) -> String { "queued:\(id)" }
 
     /// What's asked for session `ref`'s agent.
     func asks(of ref: SessionRef) -> [Ask] { asks.filter { $0.session == ref } }
@@ -993,6 +1051,7 @@ fileprivate enum News {
     case thumbnail(UInt64, Data)
     case mediaRange(UInt64, UInt64, UInt64, Data)
     case choices(SessionRef, SessionChoices)
+    case queue(SessionRef, SessionQueue)
     case previews([Preview])
     case picture(UInt64, Data)
     case sessions([SessionSummary])
@@ -1032,6 +1091,9 @@ private final class Listener: ConnectionListener, @unchecked Sendable {
     }
     func choices(session: SessionRef, model: Choices?, mode: Choices?) {
         tell(.choices(session, SessionChoices(model: model, mode: mode)))
+    }
+    func queue(session: SessionRef, prompts: [QueuedPrompt], more: UInt32) {
+        tell(.queue(session, SessionQueue(prompts: prompts, more: more)))
     }
     func previews(previews: [Preview]) { tell(.previews(previews)) }
     func picture(id: UInt64, data: Data) { tell(.picture(id, data)) }

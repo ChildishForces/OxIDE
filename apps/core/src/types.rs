@@ -220,6 +220,29 @@ impl From<pm::Choices> for Choices {
     }
 }
 
+/// A prompt waiting in a session for its agent to be done. Edited, it has
+/// another id.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct QueuedPrompt {
+    pub id: u64,
+    pub text: String,
+    /// There's more of it than this: it can't be edited here.
+    pub truncated: bool,
+    /// How many files, pictures and other things are attached to it.
+    pub attached: u32,
+}
+
+impl From<pm::QueuedPrompt> for QueuedPrompt {
+    fn from(p: pm::QueuedPrompt) -> Self {
+        Self {
+            id: p.id,
+            text: p.text,
+            truncated: p.truncated,
+            attached: p.attached,
+        }
+    }
+}
+
 /// What a project's Preview window on the Mac shows.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Preview {
@@ -809,6 +832,20 @@ pub enum ActKind {
     },
     /// Stop the turn.
     Stop,
+    /// Replace the text of a waiting prompt ([`QueuedPrompt`]), which keeps
+    /// its place and what's attached to it.
+    EditQueued {
+        prompt: u64,
+        text: String,
+    },
+    /// Stop the turn and send a waiting prompt next.
+    SendQueued {
+        prompt: u64,
+    },
+    /// Take a waiting prompt out of the queue, unsent.
+    RemoveQueued {
+        prompt: u64,
+    },
     SetModel {
         value: String,
     },
@@ -873,6 +910,9 @@ impl From<ActKind> for pa::ActKind {
                 media: Vec::new(),
             },
             ActKind::Stop => pa::ActKind::Stop {},
+            ActKind::EditQueued { prompt, text } => pa::ActKind::EditQueued { prompt, text },
+            ActKind::SendQueued { prompt } => pa::ActKind::SendQueued { prompt },
+            ActKind::RemoveQueued { prompt } => pa::ActKind::RemoveQueued { prompt },
             ActKind::SetModel { value } => pa::ActKind::SetModel { value },
             ActKind::SetMode { mode } => pa::ActKind::SetMode { mode },
             ActKind::NewSession {

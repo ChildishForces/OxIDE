@@ -119,6 +119,7 @@ private final class AcknowledgingListener: ConnectionListener, @unchecked Sendab
     func thumbnail(session: SessionRef, media: UInt64, data: Data) {}
     func mediaRange(session: SessionRef, media: UInt64, offset: UInt64, size: UInt64, data: Data) {}
     func choices(session: SessionRef, model: Choices?, mode: Choices?) {}
+    func queue(session: SessionRef, prompts: [QueuedPrompt], more: UInt32) {}
     func previews(previews: [Preview]) {}
     func picture(id: UInt64, data: Data) {}
     func sessions(sessions: [SessionSummary]) {}

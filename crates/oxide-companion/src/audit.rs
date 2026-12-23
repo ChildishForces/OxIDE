@@ -165,6 +165,19 @@ impl ActSummary {
                 }
             }
             ActKind::Stop {} => s.kind = "stop",
+            ActKind::EditQueued { prompt, text } => {
+                s.kind = "edit_queued";
+                s.request = Some(prompt.to_string());
+                s.bytes = Some(text.len());
+            }
+            ActKind::SendQueued { prompt } => {
+                s.kind = "send_queued";
+                s.request = Some(prompt.to_string());
+            }
+            ActKind::RemoveQueued { prompt } => {
+                s.kind = "remove_queued";
+                s.request = Some(prompt.to_string());
+            }
             ActKind::SetModel { value } => {
                 s.kind = "set_model";
                 s.value = Some(value.clone());

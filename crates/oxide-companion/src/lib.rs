@@ -335,6 +335,18 @@ impl Companion {
         self.hub.set_choices(session, model, mode);
     }
 
+    /// The prompts waiting in a session for its agent to be done, the next
+    /// first, and how many more there are than those listed. Phones with it
+    /// open are told when they change.
+    pub fn set_queue(
+        &self,
+        session: SessionRef,
+        prompts: Vec<proto::msg::QueuedPrompt>,
+        more: u32,
+    ) {
+        self.hub.set_queue(session, prompts, more);
+    }
+
     /// The open projects (the workbench's windows), each with the agents
     /// that can start a session there: each device sees those of its
     /// projects, for a new session ([`ActKind::NewSession`]).

@@ -61,6 +61,10 @@ pub trait ConnectionListener: Send + Sync {
     /// The models and modes an open session may be switched to, both
     /// whenever either changes; `None`: nothing to choose.
     fn choices(&self, session: SessionRef, model: Option<Choices>, mode: Option<Choices>);
+    /// The prompts waiting in an open session for its agent to be done, the
+    /// next first, and how many more there are than those: the whole list
+    /// whenever it changes (none until then).
+    fn queue(&self, session: SessionRef, prompts: Vec<QueuedPrompt>, more: u32);
     /// The sessions this device may see (after `list_sessions`).
     fn sessions(&self, sessions: Vec<SessionSummary>);
     /// A session added or changed.
@@ -727,6 +731,15 @@ impl Owner {
             } => self
                 .listener
                 .choices(session.into(), model.map(Into::into), mode.map(Into::into)),
+            ToPhone::Queue {
+                session,
+                prompts,
+                more,
+            } => self.listener.queue(
+                session.into(),
+                prompts.into_iter().map(Into::into).collect(),
+                more,
+            ),
             ToPhone::Entry { session, entry } => self.listener.entry(session.into(), entry.into()),
             ToPhone::Nonce { nonce, .. } => {
                 let Some((id, session, kind)) = self.waiting_nonce.pop_front() else {

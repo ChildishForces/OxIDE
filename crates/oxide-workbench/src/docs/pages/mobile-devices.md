@@ -46,7 +46,7 @@ Each phone has its own permissions, which you choose when you pair it and change
 |---|---|---|
 | **Watch** | List the sessions of every recent project, show their transcripts, and show what the Preview window shows and the files agents open | Yes |
 | **Answer** | Answer permission requests and questions, and allow or refuse what agents ask OxIDE to do (run, build, debug, push) | Yes |
-| **Prompt** | Send prompts (with pictures and videos), stop a session, choose its model, start a session in an open or recent project, change the preview | Yes |
+| **Prompt** | Send prompts (with pictures and videos), change the queued ones, stop a session, choose its model, start a session in an open or recent project, change the preview | Yes |
 | **Modes** | Switch a session's mode, and prompt or answer a session in a mode that asks less, such as Auto or Accept Edits | No |
 | **Allow Always** | Answer a permission request with Allow Always | No |
 
@@ -93,6 +93,18 @@ When an agent asks you to approve its plan, the whole plan shows above the butto
 ## Choose the model and mode
 
 Above the app's message field, as beside the prompt here, are the session's model and its permission mode. Tap one to choose another. The model needs the **Prompt** permission, the mode **Modes**. Modes that skip permission requests aren't offered.
+
+## See and change queued messages
+
+What you send while the agent works waits until it's done, whether you sent it from the phone or here. The waiting messages show above the app's message field, the next one first, with **+2** and the like for what's attached. Tap one to read all of it.
+
+With the **Prompt** permission, tap **…** beside a message to:
+
+- **Edit** it in the message field. It keeps its place in the queue and its attachments. Tap × to leave it as it was. If the agent gets to it before you send your change, your text stays in the field.
+- **Send Now**: the agent stops what it's doing and gets this message next. It's offered while the agent works.
+- **Remove** it, unsent.
+
+A very long message shows only its start on the phone; edit it on your Mac. In a session whose mode a phone can't drive, you can still remove messages.
 
 ## Answer questions
 

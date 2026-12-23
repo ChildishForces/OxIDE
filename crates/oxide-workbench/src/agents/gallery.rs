@@ -118,6 +118,9 @@ const FRAME_WAIT: Duration = Duration::from_secs(1);
 /// Where everything goes, worked out as it's drawn.
 #[derive(Clone, Debug, Default)]
 struct Parts {
+    /// The window's title bar, kept clear: its buttons are over the
+    /// gallery, and it still drags the window (D-1797976759).
+    title_bar: Rect,
     /// The picture's area and the picture in it.
     stage: Rect,
     media: Rect,
@@ -414,8 +417,11 @@ impl Gallery {
     fn lay_out(&self, b: Rect, title_w: f32, scale: f32) -> Parts {
         let snap = |v: f32| (v * scale).round() / scale;
         let mut controls = Vec::new();
-        // The top bar: the name at the left, the buttons at the right.
-        let top = b.y + MARGIN;
+        // The top bar, under the window's title bar, whose buttons are
+        // drawn over everything (at the left on macOS, the right
+        // elsewhere): the name at the left, the buttons at the right.
+        let title_bar = Rect::new(b.x, b.y, b.w, theme::metrics().header);
+        let top = title_bar.y + title_bar.h;
         let title = Rect::new(
             b.x + MARGIN,
             top,
@@ -494,6 +500,7 @@ impl Gallery {
             }
         };
         Parts {
+            title_bar,
             stage,
             media,
             title,
@@ -897,6 +904,9 @@ impl Widget for Gallery {
                 }
                 true
             }
+            // The window's title bar: left to the host, which drags the
+            // window by it (a double-click zooms it).
+            Event::MouseDown { pos, .. } if contains(&self.parts.title_bar, *pos) => false,
             Event::MouseDown { pos, .. } => {
                 match self.control_at(*pos) {
                     Some(Control::Scrubber) if self.player.is_some() => {
@@ -1182,5 +1192,26 @@ mod tests {
         );
         assert!(!tree.is_overlay(g));
         assert!(acts.borrow().is_empty());
+    }
+
+    /// Nothing of it is in the window's title bar, where the system draws
+    /// the window's buttons, and a press there is left to the window (to
+    /// drag it) rather than closing the gallery.
+    #[test]
+    fn the_title_bar_is_kept_clear() {
+        let (mut tree, _, g, _) = open(vec!["/x/a.png".into(), "/x/b.mov".into()], 0);
+        let parts = tree.get_mut_quiet::<Gallery>(g).unwrap().parts.clone();
+        let header = theme::metrics().header;
+        assert_eq!(parts.title_bar.h, header);
+        let drawn = parts.controls.iter().map(|(_, r)| *r);
+        for r in drawn.chain([parts.title, parts.actions, parts.stage]) {
+            assert!(r.y >= header, "{r:?} is in the title bar");
+        }
+        for x in [20.0, 500.0, 980.0] {
+            let pos = (x, header / 2.0);
+            assert!(!tree.mouse_down(pos, winit::event::MouseButton::Left, 1));
+            tree.mouse_up(pos, winit::event::MouseButton::Left);
+            assert!(tree.is_overlay(g), "still open");
+        }
     }
 }
