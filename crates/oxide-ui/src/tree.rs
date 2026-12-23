@@ -3794,6 +3794,13 @@ impl Widget for TreeView {
                 if self.is_selected_node(node) && !self.extra.is_empty() {
                     // Kept for a drag; cleared on release otherwise.
                     self.clear_on_up = true;
+                    // This row becomes the main one; the one that was
+                    // stays selected.
+                    let main = self.rows[self.selected];
+                    if main != node {
+                        self.extra.retain(|&n| n != node);
+                        self.extra.push(main);
+                    }
                 } else {
                     self.clear_extra();
                 }
@@ -5292,6 +5299,20 @@ mod tests {
         tree.mouse_moved((40.0, by));
         tree.mouse_up((40.0, by), winit::event::MouseButton::Left);
         let root = PathBuf::from("root");
+        assert_eq!(
+            *dropped.borrow(),
+            [(
+                vec![root.join("a/x.rs"), root.join("a/y.rs")],
+                root.join("b")
+            )]
+        );
+        // Dragged by the row that isn't the last one selected: both still.
+        dropped.borrow_mut().clear();
+        let xy = tree_row_y(&mut tree, id, x);
+        tree.mouse_down((40.0, xy), winit::event::MouseButton::Left, 1);
+        assert_eq!(paths(&mut tree), ["root/a/x.rs", "root/a/y.rs"]);
+        tree.mouse_moved((40.0, by));
+        tree.mouse_up((40.0, by), winit::event::MouseButton::Left);
         assert_eq!(
             *dropped.borrow(),
             [(
