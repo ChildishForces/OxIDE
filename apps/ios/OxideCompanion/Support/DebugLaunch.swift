@@ -15,6 +15,9 @@
 //   2 s after it does.
 // - `-choose model|mode`: switches the open session to its last one, 4 s
 //   after its pickers show.
+// - `-queueAct edit|save|send|remove`: does that to the open session's
+//   second queued message (or its only one), 4 s after the queue shows:
+//   `edit` puts it in the field, `save` also saves it changed 2 s later.
 // - `-openPreview YES`: opens the first preview once the previews arrive.
 // - `-previewNumber N`: the Nth one (from 1) instead.
 // - `-changePreview device|light|refresh`: makes that change 4 s later.
@@ -135,6 +138,29 @@ enum DebugLaunch {
             }
         }
     }
+
+    private static var queueActed = false
+
+    /// `-queueAct edit|save|send|remove`.
+    static func queueActIfAsked(
+        _ app: AppModel, ref: SessionRef, edit: @escaping (QueuedPrompt) -> Void
+    ) {
+        guard let what = UserDefaults.standard.string(forKey: "queueAct"), !queueActed else { return }
+        queueActed = true
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            let prompts = app.queues[ref]?.prompts ?? []
+            guard let q = prompts.dropFirst().first ?? prompts.first else { return }
+            switch what {
+            case "send": app.sendQueued(q, session: ref)
+            case "remove": app.removeQueued(q, session: ref)
+            default: edit(q)
+            }
+        }
+    }
+
+    /// `-queueAct save`: Send is tapped once the edited text has changed.
+    static func queueSave() -> Bool { UserDefaults.standard.string(forKey: "queueAct") == "save" }
 
     private static var previewOpened = false
 

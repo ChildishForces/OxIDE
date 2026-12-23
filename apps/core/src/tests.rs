@@ -130,6 +130,7 @@ enum Heard {
     Thumbnail(SessionRef, u64, Vec<u8>),
     MediaRange(SessionRef, u64, u64, u64, Vec<u8>),
     Choices(SessionRef, Option<Choices>, Option<Choices>),
+    Queue(SessionRef, Vec<QueuedPrompt>, u32),
     Sessions(Vec<SessionSummary>),
     Changed(SessionSummary),
     Transcript(SessionRef, Vec<Entry>, bool, bool),
@@ -172,6 +173,9 @@ impl ConnectionListener for Ears {
     }
     fn choices(&self, session: SessionRef, model: Option<Choices>, mode: Option<Choices>) {
         self.hear(Heard::Choices(session, model, mode));
+    }
+    fn queue(&self, session: SessionRef, prompts: Vec<QueuedPrompt>, more: u32) {
+        self.hear(Heard::Queue(session, prompts, more));
     }
     fn sessions(&self, sessions: Vec<SessionSummary>) {
         self.hear(Heard::Sessions(sessions));
@@ -651,6 +655,52 @@ fn a_sessions_models_and_modes_arrive() {
         _ => None,
     });
     assert_eq!((of, got, mode), (s, Some(model.into()), None));
+}
+
+/// An open session's queue is heard, and an act on a prompt in it reaches
+/// the Mac naming that prompt.
+#[test]
+fn a_sessions_queue_arrives_and_is_acted_on() {
+    let mac = Mac::start(quick());
+    let (c, rx, s) = watching(&mac, pm::Scopes::DEFAULT);
+    let prompt = pm::QueuedPrompt {
+        id: 1 << 41,
+        text: "Then the docs".into(),
+        truncated: false,
+        attached: 2,
+    };
+    mac.c.set_queue(s.clone().into(), vec![prompt.clone()], 3);
+    let got = hear(&rx, |h| match h {
+        Heard::Queue(s, q, more) => Some((s.clone(), q.clone(), *more)),
+        _ => None,
+    });
+    assert_eq!(got, (s.clone(), vec![prompt.into()], 3));
+    let id = c.act(
+        Some(s),
+        ActKind::EditQueued {
+            prompt: 1 << 41,
+            text: "Then the tests".into(),
+        },
+    );
+    let ticket = mac.expect("the act", |e| match e {
+        Event::Act { ticket, act, .. } => {
+            assert_eq!(
+                act.kind,
+                oxide_companion::proto::ActKind::EditQueued {
+                    prompt: 1 << 41,
+                    text: "Then the tests".into()
+                }
+            );
+            Some(*ticket)
+        }
+        _ => None,
+    });
+    mac.c.act_done(ticket, Ok(()));
+    let outcome = hear(&rx, |h| match h {
+        Heard::Act(i, o) if *i == id => Some(o.clone()),
+        _ => None,
+    });
+    assert_eq!(outcome, ActOutcome::Done { session: None });
 }
 
 /// Messages many times a TLS record's size, arriving several records to a

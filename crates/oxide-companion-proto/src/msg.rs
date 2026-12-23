@@ -47,6 +47,10 @@ pub const MAX_FILES: usize = 32;
 pub const MAX_FILE_TEXT: usize = 128 << 10;
 /// Models, or modes, a session offers a phone at most.
 pub const MAX_CHOICES: usize = 200;
+/// Prompts waiting in a session, listed at most, and their texts together
+/// in bytes: however they're escaped, the list fits a frame.
+pub const MAX_QUEUED: usize = 32;
+pub const MAX_QUEUE_TEXT: usize = 128 << 10;
 /// A picture or video sent from the phone at most: 100 MiB.
 pub const MAX_MEDIA: u64 = 100 << 20;
 /// An upload's chunk at most: 512 KiB, under 700 KiB of a frame in
@@ -265,6 +269,15 @@ pub enum ToPhone {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<Choices>,
     },
+    /// The prompts waiting in an open session for its agent to be done, the
+    /// next first: the whole list whenever it changes. None are waiting
+    /// until one is sent.
+    Queue {
+        session: SessionRef,
+        prompts: Vec<QueuedPrompt>,
+        /// How many more wait after these ([`MAX_QUEUED`]).
+        more: u32,
+    },
     /// An entry added to an open session, or one that changed (same `id`).
     Entry {
         session: SessionRef,
@@ -346,6 +359,20 @@ pub struct Choice {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+/// A prompt waiting for the agent to be done. What an id says never
+/// changes (edited, it has another), so an act signed for it is for what
+/// was shown.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueuedPrompt {
+    pub id: u64,
+    pub text: String,
+    /// There's more of it than this: it can't be edited on the phone.
+    pub truncated: bool,
+    /// How many files, pictures and other things are attached to it.
+    pub attached: u32,
 }
 
 /// An open project (a window on the Mac), by the Mac's opaque id for it.
@@ -1129,6 +1156,19 @@ impl Validate for ToPhone {
                     .into_iter()
                     .flatten()
                     .try_for_each(Validate::validate)
+            }
+            ToPhone::Queue {
+                session, prompts, ..
+            } => {
+                session.validate()?;
+                if prompts.len() > MAX_QUEUED
+                    || prompts.iter().map(|p| p.text.len()).sum::<usize>() > MAX_QUEUE_TEXT
+                {
+                    return invalid("queue");
+                }
+                prompts
+                    .iter()
+                    .try_for_each(|p| check_text(&p.text, MAX_QUEUE_TEXT, "queued prompt"))
             }
             ToPhone::Previews { previews } => {
                 if previews.len() > MAX_PREVIEWS {

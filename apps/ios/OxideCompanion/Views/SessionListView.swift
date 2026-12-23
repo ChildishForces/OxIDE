@@ -1,7 +1,7 @@
 // The session list: every agent session the Mac remembers and lets this
 // iPhone see, open there or not, its project, agent and state, and how many
 // cards wait for an answer. Shown from the cache until the Mac answers.
-// The toolbar's search field filters them.
+// The search field at the bottom filters them.
 
 import SwiftUI
 
@@ -14,9 +14,12 @@ struct SessionListView: View {
     /// The file an agent opened that's being read.
     @State private var reading: OpenedFile?
     @State private var path: [SessionRef] = []
-    /// What's in the search field, and whether it's being used.
+    /// What's in the search field.
     @State private var search = ""
-    @State private var searching = false
+    /// Whether a keyboard is on screen, and whether it came up over the list
+    /// (for a session's composer or a sheet's field), not for the search.
+    @State private var keyboardUp = false
+    @State private var othersKeyboard = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -91,12 +94,11 @@ struct SessionListView: View {
                 // second.
                 TranscriptView(ref: ref).id(ref)
             }
-            // In the bottom toolbar on an iPhone, where a thumb reaches it.
-            .searchable(
-                text: $search, isPresented: $searching, placement: .toolbar, prompt: "Search sessions"
-            )
-            .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
+            .scrollDismissesKeyboard(.immediately)
+            // At the bottom, where a thumb reaches it.
+            .safeAreaBar(edge: .bottom) {
+                SessionSearchField(text: $search, covered: covered) { othersKeyboard = false }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { ConnectionButton() }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -145,12 +147,17 @@ struct SessionListView: View {
             // left up by a session's composer, as a swipe back reveals the
             // list under it, mustn't shrink the list and show the window's
             // black below it.
-            .ignoresSafeArea(searching && path.isEmpty ? [] : .keyboard)
+            .ignoresSafeArea(covered || othersKeyboard ? .keyboard : [])
+            .onChange(of: covered) { _, now in othersKeyboard = now || keyboardUp }
+            .onReceive(keyboard(UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+            .onReceive(keyboard(UIResponder.keyboardDidHideNotification)) { _ in
+                keyboardUp = false
+                othersKeyboard = covered
+            }
             .refreshable { app.retryNow() }
         }
         #if DEBUG && targetEnvironment(simulator)
         .task { await DebugLaunch.showToastsIfAsked(app) }
-        .task { await DebugLaunch.searchIfAsked(text: $search, searching: $searching) }
         .onChange(of: app.listing) {
             guard app.listing == .live else { return }
             let delay = DebugLaunch.openFirstDelay()
@@ -165,6 +172,15 @@ struct SessionListView: View {
         .onChange(of: app.previews) { DebugLaunch.openPreviewIfAsked(app, show: &previewed) }
         .onChange(of: app.projects) { DebugLaunch.newSessionIfAsked(app, show: &newSession) }
         #endif
+    }
+
+    /// Whether a session or a sheet is open over the list.
+    private var covered: Bool {
+        !path.isEmpty || showSettings || newSession || previewed != nil || reading != nil
+    }
+
+    private func keyboard(_ name: Notification.Name) -> NotificationCenter.Publisher {
+        NotificationCenter.default.publisher(for: name)
     }
 
     /// What's asked by no session listed, a section each: the card is the
@@ -195,6 +211,71 @@ struct SessionListView: View {
         var seen: [String] = []
         for s in sessions where !seen.contains(s.projectName) { seen.append(s.projectName) }
         return seen
+    }
+}
+
+/// The list's search field: iOS's in looks, but ours, as the system's
+/// (`searchable`) can't keep up with the keyboard. Being tapped, it holds
+/// the main thread for over 100 ms while the keyboard is already on its way,
+/// which then covers it (D-1797978877). Its focus is its own, so that taking
+/// it doesn't update the list either.
+struct SessionSearchField: View {
+    @Binding var text: String
+    /// Whether something is open over the list: the field lets go of the
+    /// keyboard, or it would come back with the list, for no tap.
+    let covered: Bool
+    /// Called as it's about to bring up the keyboard.
+    let focuses: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    OxideIcon("generalSearch", size: 18).accessibilityHidden(true)
+                    TextField(
+                        "Search sessions", text: $text,
+                        prompt: Text("Search sessions").foregroundStyle(Oxide.textGrey)
+                    )
+                    .font(Oxide.body)
+                    .foregroundStyle(Oxide.text)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                    .focused($focused)
+                    .accessibilityAddTraits(.isSearchField)
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                // All of it takes the tap, not only the text's line.
+                .contentShape(.capsule)
+                .onTapGesture { focused = true }
+                .glassEffect(.regular.interactive(), in: .capsule)
+                if focused || !text.isEmpty {
+                    Button {
+                        text = ""
+                        focused = false
+                    } label: {
+                        OxideIcon("closeSmall", size: 20)
+                            .frame(width: 44, height: 44)
+                            .contentShape(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityLabel("Close Search")
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .onChange(of: focused) { _, now in if now { focuses() } }
+        .onChange(of: covered) { _, now in if now { focused = false } }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {
+            await DebugLaunch.searchIfAsked(
+                text: $text, searching: Binding { focused } set: { focused = $0 })
+        }
+        #endif
     }
 }
 

@@ -15,8 +15,9 @@ use std::time::{Duration, Instant};
 use oxide_companion_proto::act::{ActKind, FieldAnswer};
 use oxide_companion_proto::msg::{
     self as remote, Choice, ChoiceKind, Choices, EntryBody, EntryMedia, MAX_CHOICES, MAX_ID,
-    MAX_MESSAGE_MEDIA, MAX_PATCH, MAX_TEXT, MAX_TITLE, PermissionChoice, PlanStep, Refusal, Scopes,
-    SessionState, StepStatus, ToolKind, ToolStatus,
+    MAX_MESSAGE_MEDIA, MAX_PATCH, MAX_QUEUE_TEXT, MAX_QUEUED, MAX_TEXT, MAX_TITLE,
+    PermissionChoice, PlanStep, QueuedPrompt, Refusal, Scopes, SessionState, StepStatus, ToolKind,
+    ToolStatus,
 };
 
 use super::*;
@@ -68,6 +69,35 @@ fn typed_on_phone(text: &str) -> String {
         return text.to_string();
     }
     text.replace("](file://", "]\\(file://")
+}
+
+/// The least of a queued prompt's text a phone is given, in bytes, when
+/// the queue is too long to give whole.
+const QUEUED_CUT: usize = 1 << 10;
+
+/// The queue as a phone shows it: each prompt whole while there's room for
+/// the start of all those after it, else its own start; and how many more
+/// wait than are listed.
+fn phone_queue(queued: &[Queued]) -> (Vec<QueuedPrompt>, u32) {
+    let listed = queued.len().min(MAX_QUEUED);
+    let mut room = MAX_QUEUE_TEXT;
+    let prompts = queued[..listed]
+        .iter()
+        .enumerate()
+        .map(|(k, q)| {
+            let whole = q.text.len() + (listed - k - 1) * QUEUED_CUT <= room;
+            let text = cut(&q.text, if whole { usize::MAX } else { QUEUED_CUT });
+            room -= text.len();
+            QueuedPrompt {
+                id: q.id,
+                truncated: text.len() < q.text.len(),
+                // The protocol's texts have none.
+                text: text.replace('\0', ""),
+                attached: q.attachments.len() as u32,
+            }
+        })
+        .collect();
+    (prompts, (queued.len() - listed) as u32)
 }
 
 /// A session as a phone lists it.
@@ -714,6 +744,22 @@ impl Agents {
         (model, mode)
     }
 
+    /// The ids of the prompts waiting in session `id`, the next first. A
+    /// prompt changed has another, so the queue changed only when these do.
+    pub fn remote_queue_ids(&self, id: &str) -> Vec<u64> {
+        self.remote_chat(id)
+            .map(|i| self.chats[i].queued.iter().map(|q| q.id).collect())
+            .unwrap_or_default()
+    }
+
+    /// The prompts waiting in session `id`, for a phone, and how many more
+    /// there are than those.
+    pub fn remote_queue(&self, id: &str) -> (Vec<QueuedPrompt>, u32) {
+        self.remote_chat(id)
+            .map(|i| phone_queue(&self.chats[i].queued))
+            .unwrap_or_default()
+    }
+
     /// The agents a phone may start a session with (id, name): those on
     /// that can start and list modes a phone may drive (an agent that
     /// lists none, a phone only watches).
@@ -964,7 +1010,11 @@ impl Agents {
                 message: "The session is still opening on the Mac. Try again in a moment.".into(),
             });
         }
-        let drives = !matches!(act, ActKind::Stop {} | ActKind::SetMode { .. });
+        // Taking a prompt out has the agent do less, as stopping it does.
+        let drives = !matches!(
+            act,
+            ActKind::Stop {} | ActKind::SetMode { .. } | ActKind::RemoveQueued { .. }
+        );
         if drives {
             self.phone_may_drive(i, scopes)?;
         }
@@ -992,6 +1042,25 @@ impl Agents {
                         .push(ChatClick::SendWith(text, att));
                 }
                 format!("Sent from {device}")
+            }
+            // Applied here rather than as the row's clicks, which name a
+            // prompt by its place: the queue may move before they run.
+            ActKind::EditQueued { prompt, text } => {
+                let k = self.queued_at(i, *prompt)?;
+                let q = &mut self.chats[i].queued[k];
+                q.text = typed_on_phone(text.trim_end());
+                q.id = Queued::next_id();
+                format!("Queued message edited from {device}")
+            }
+            ActKind::SendQueued { prompt } => {
+                let k = self.queued_at(i, *prompt)?;
+                self.send_queued_next(i, k);
+                format!("Queued message sent now from {device}")
+            }
+            ActKind::RemoveQueued { prompt } => {
+                let k = self.queued_at(i, *prompt)?;
+                self.chats[i].queued.remove(k);
+                format!("Queued message removed from {device}")
             }
             ActKind::SetModel { value } => {
                 let c = &self.chats[i];
@@ -1042,6 +1111,16 @@ impl Agents {
             error: false,
         });
         Ok(())
+    }
+
+    /// Where queued prompt `id` is in chat `i`'s queue now; refused once
+    /// it's been sent, edited or removed.
+    fn queued_at(&self, i: usize, id: u64) -> Result<usize, Refusal> {
+        self.chats[i]
+            .queued
+            .iter()
+            .position(|q| q.id == id)
+            .ok_or(Refusal::UnknownRequest {})
     }
 
     /// A permission card answered with `option`: a plan's through its
@@ -1736,6 +1815,136 @@ mod tests {
             c.log.entries.last(),
             Some(Entry::Note { text, .. }) if text == "Model set to Small from Phone"
         ));
+    }
+
+    /// A phone is given a session's queue, and edits, sends and removes
+    /// the prompt it was shown, never the one now in its place.
+    #[test]
+    fn a_phone_sees_the_queue_and_acts_on_the_prompt_it_was_shown() {
+        let (mut tree, mut agents) = agents_with_chat(&["default"]);
+        let file = Attachment::File("/p/a.rs".into());
+        agents.chats[0].queued = ["one", "two", "three"]
+            .map(|t| Queued::new(t.into(), vec![file.clone()]))
+            .into();
+        let texts = |a: &Agents| {
+            let (q, more) = a.remote_queue("s1");
+            assert_eq!(more, 0);
+            q.into_iter().map(|q| q.text).collect::<Vec<_>>()
+        };
+        assert_eq!(texts(&agents), ["one", "two", "three"]);
+        let ids = agents.remote_queue_ids("s1");
+        let act = |agents: &mut Agents, k: ActKind| {
+            agents.remote_act("s1", &k, &Scopes::DEFAULT, "Phone")
+        };
+        let edit = |prompt, text: &str| ActKind::EditQueued {
+            prompt,
+            text: text.into(),
+        };
+        // Edited in place, with what's attached; under another id, so what
+        // was signed for the old text is refused.
+        assert_eq!(
+            act(&mut agents, edit(ids[1], "2 [a](file:///b.png)")),
+            Ok(())
+        );
+        let now = agents.remote_queue("s1").0;
+        assert_eq!(
+            now[1].text, "2 [a]\\(file:///b.png)",
+            "no link of a phone's"
+        );
+        assert_eq!((now[1].attached, now[1].truncated), (1, false));
+        assert_ne!(now[1].id, ids[1]);
+        for k in [
+            edit(ids[1], "again"),
+            ActKind::SendQueued { prompt: ids[1] },
+            ActKind::RemoveQueued { prompt: ids[1] },
+        ] {
+            assert_eq!(act(&mut agents, k), Err(Refusal::UnknownRequest {}));
+        }
+        // Sent next; a removal by place would now take another.
+        assert_eq!(
+            act(&mut agents, ActKind::SendQueued { prompt: ids[2] }),
+            Ok(())
+        );
+        assert_eq!(
+            act(&mut agents, ActKind::RemoveQueued { prompt: ids[0] }),
+            Ok(())
+        );
+        assert_eq!(texts(&agents), ["three", "2 [a]\\(file:///b.png)"]);
+        let notes: Vec<&str> = agents.chats[0]
+            .log
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Note { text, error: false } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                "Queued message edited from Phone",
+                "Queued message sent now from Phone",
+                "Queued message removed from Phone",
+            ]
+        );
+        // In a mode that skips approvals a phone only takes prompts out.
+        agents.chats[0].modes.as_mut().unwrap().current = "bypassPermissions".into();
+        let id = agents.remote_queue_ids("s1")[0];
+        for k in [edit(id, "x"), ActKind::SendQueued { prompt: id }] {
+            assert_eq!(act(&mut agents, k), Err(Refusal::NotAllowed {}));
+        }
+        assert_eq!(
+            act(&mut agents, ActKind::RemoveQueued { prompt: id }),
+            Ok(())
+        );
+        // Without Prompt, not even that.
+        let id = agents.remote_queue_ids("s1")[0];
+        let watch = Scopes {
+            prompt: false,
+            ..Scopes::DEFAULT
+        };
+        assert!(matches!(
+            agents.remote_act("s1", &ActKind::RemoveQueued { prompt: id }, &watch, "Phone"),
+            Err(Refusal::Scope { .. })
+        ));
+        agents.poll(&mut tree, None);
+    }
+
+    /// A queue too long to give whole still lists the start of each prompt,
+    /// within what the protocol takes.
+    #[test]
+    fn a_long_queue_is_cut_for_a_phone() {
+        use oxide_companion_proto::Validate;
+        let sizes = [MAX_QUEUE_TEXT, 10, 60 << 10, 60 << 10, 60 << 10];
+        let mut queued: Vec<Queued> = sizes
+            .iter()
+            .map(|&n| Queued::new("x".repeat(n), Vec::new()))
+            .collect();
+        let (q, more) = phone_queue(&queued);
+        assert_eq!(more, 0);
+        let given: Vec<(usize, bool)> = q.iter().map(|q| (q.text.len(), q.truncated)).collect();
+        assert_eq!(
+            given,
+            [
+                (QUEUED_CUT, true),
+                (10, false),
+                (60 << 10, false),
+                (60 << 10, false),
+                (QUEUED_CUT, true),
+            ]
+        );
+        queued.extend((0..MAX_QUEUED).map(|_| Queued::new("y".repeat(9000), Vec::new())));
+        let (prompts, more) = phone_queue(&queued);
+        assert_eq!((prompts.len(), more), (MAX_QUEUED, 5));
+        let m = remote::ToPhone::Queue {
+            session: remote::SessionRef {
+                project: "p".into(),
+                session: "s".into(),
+            },
+            prompts,
+            more,
+        };
+        assert!(m.validate().is_ok());
     }
 
     /// A tool call says what it does, so the phone folds and counts steps
