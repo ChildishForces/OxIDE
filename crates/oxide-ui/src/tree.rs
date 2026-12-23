@@ -79,6 +79,11 @@ const DETAIL_RIGHT: f32 = 14.0;
 const DETAIL_FADE: f32 = 24.0;
 /// How far the mouse moves with the button down before a row drags.
 const DRAG_START: f32 = 4.0;
+/// A drag's picture (`DragPicture`): the most rows it lists, its sides'
+/// padding, and the widest a name gets before it fades out.
+const DRAG_ROWS: usize = 10;
+const DRAG_PAD: f32 = 8.0;
+const DRAG_NAME_MAX: f32 = 320.0;
 
 /// Where node `id`'s details start, the columns (`widths`) starting at
 /// `dl`: at its first column with text (D-1092), `None` without any.
@@ -1132,6 +1137,8 @@ pub struct TreeView {
     files_over: Option<FilesOver>,
     /// A row pressed, maybe being dragged.
     drag: Option<Drag>,
+    /// The dragged rows' picture beside the pointer (an overlay).
+    drag_picture: Option<crate::kit::WidgetId>,
     /// Rows can be selected together (D-251, opt-in): the other selected
     /// nodes besides `selected`'s, the node ⇧ extends from, and whether a
     /// plain press on a selected row clears the others on release (unless
@@ -1316,6 +1323,85 @@ struct Drag {
     target: Option<u32>,
 }
 
+/// The rows a drag carries, drawn beside the pointer (D-1798062471): each
+/// one's icon and name, past [`DRAG_ROWS`] how many more. The mouse goes
+/// through it.
+struct DragPicture {
+    rows: Vec<(oxide_render::Icon, String)>,
+    more: usize,
+    style: TextStyle,
+}
+
+impl DragPicture {
+    fn lines(&self, text: &mut oxide_render::TextSystem, s: f32) -> Vec<ShapedLine> {
+        let mut lines: Vec<_> = self
+            .rows
+            .iter()
+            .map(|(_, name)| text.shape_line(name, &[], theme::UI_TEXT.get(), &self.style, s))
+            .collect();
+        if self.more > 0 {
+            let more = format!("{} more", self.more);
+            let color = theme::UI_TEXT_SECONDARY.get();
+            lines.push(text.shape_line(&more, &[], color, &self.style, s));
+        }
+        lines
+    }
+}
+
+impl Widget for DragPicture {
+    fn hit_testable(&self) -> bool {
+        false
+    }
+
+    fn measure(&mut self, cx: &mut crate::kit::MeasureCx, _: Option<f32>) -> (f32, f32) {
+        let lines = self.lines(cx.text, cx.scale);
+        let w = lines.iter().map(|l| l.width).fold(0.0, f32::max) / cx.scale;
+        (
+            (DRAG_PAD + ICON + 6.0 + w.min(DRAG_NAME_MAX) + DRAG_PAD).ceil(),
+            lines.len() as f32 * row_height(),
+        )
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let (b, s) = (cx.bounds(), cx.scale);
+        cx.scene.quad(
+            Quad::fill(b, theme::POPUP.get())
+                .rounded(4.0)
+                .border(1.0, theme::POPUP_BORDER.get()),
+        );
+        let x = b.x + DRAG_PAD;
+        let lx = x + ICON + 6.0;
+        let end = b.x + b.w - DRAG_PAD;
+        for (i, line) in self.lines(cx.text, s).iter().enumerate() {
+            let y = b.y + i as f32 * row_height();
+            if let Some((icon, _)) = self.rows.get(i) {
+                let iy = y + (row_height() - ICON) / 2.0;
+                cx.text.paint_icon(cx.scene, icon, (x, iy), ICON, 1.0);
+            }
+            let at = (lx, y + (row_height() - line.height / s) / 2.0);
+            if line.width / s > DRAG_NAME_MAX {
+                cx.text
+                    .paint_line_fading_out(cx.scene, line, at, end - DETAIL_FADE, end);
+            } else {
+                cx.text.paint_line(cx.scene, line, at);
+            }
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut crate::kit::AccessCx) {
+        let names: Vec<_> = self.rows.iter().map(|(_, n)| n.as_str()).collect();
+        cx.node.set_label(names.join(", "));
+    }
+
+    crate::impl_as_any!();
+}
+
+/// Where a drag's picture goes with the pointer at `pos`: clear of the
+/// arrow, below the row it points at.
+fn drag_picture_at(pos: (f32, f32)) -> Rect {
+    Rect::new((pos.0 + 14.0).round(), (pos.1 + 12.0).round(), 1.0, 1.0)
+}
+
 /// Files dragged from another app over the view: the folder they'd go
 /// into, the row under them and since when, and the last time they were
 /// followed (for scrolling at a steady speed).
@@ -1394,6 +1480,7 @@ impl TreeView {
             on_files: None,
             files_over: None,
             drag: None,
+            drag_picture: None,
             multi: false,
             extra: Vec::new(),
             anchor: None,
@@ -1895,6 +1982,25 @@ impl TreeView {
             vec![from]
         } else {
             self.selected_nodes()
+        }
+    }
+
+    /// The picture of a drag from `from`: the rows it carries, in the
+    /// tree's order.
+    fn picture_of(&self, from: u32) -> DragPicture {
+        let mut nodes = self.dragged(from);
+        nodes.sort_by_key(|n| self.rows.iter().position(|r| r == n));
+        DragPicture {
+            more: nodes.len().saturating_sub(DRAG_ROWS),
+            rows: nodes
+                .iter()
+                .take(DRAG_ROWS)
+                .map(|&n| {
+                    let node = &self.tree.nodes[n as usize];
+                    (self.icon(n, node), node.name.to_string())
+                })
+                .collect(),
+            style: self.style.clone(),
         }
     }
 
@@ -3593,6 +3699,14 @@ impl Widget for TreeView {
         let before = self.state(None);
         let before_node = self.selected_node();
         let mut changed_from = None;
+        // The drag ended, or its release never came.
+        if matches!(
+            event,
+            Event::MouseUp { .. } | Event::MouseDown { .. } | Event::DragTaken
+        ) && let Some(id) = self.drag_picture.take()
+        {
+            cx.close_overlay(id);
+        }
         let handled = match event {
             Event::Scroll { dx, dy, precise } => {
                 if *dx != 0.0 {
@@ -3816,6 +3930,21 @@ impl Widget for TreeView {
                             .map(|n| self.tree.root.join(self.tree.path(n)))
                             .collect();
                         cx.set_dragged_files(files);
+                        let picture = self.picture_of(node);
+                        // In the window: past its edge the system's drag
+                        // has its own.
+                        self.drag_picture = Some(cx.show_overlay(
+                            picture,
+                            drag_picture_at(*pos),
+                            crate::kit::OverlayOptions {
+                                placement: crate::kit::Placement::At,
+                                dismiss_on_outside_click: false,
+                                window: crate::kit::OverlayWindow::InWindow,
+                                ..Default::default()
+                            },
+                        ));
+                    } else if let Some(id) = self.drag_picture {
+                        cx.move_overlay(id, drag_picture_at(*pos));
                     }
                     let target = self.drop_target_at(*pos, node);
                     if let Some(d) = &mut self.drag {
@@ -5210,12 +5339,51 @@ mod tests {
         let left = winit::event::MouseButton::Left;
         tree.mouse_down((40.0, fy), left, 1);
         assert_eq!(tree.dragged_files, None, "only pressed");
+        assert!(tree.overlays().is_empty());
         tree.mouse_moved((40.0, by));
+        assert_eq!(tree.overlays().len(), 1, "its picture shows");
         assert_eq!(tree.dragged_files, Some(vec![PathBuf::from("root/f.rs")]));
         tree.drag_taken();
+        assert!(tree.overlays().is_empty(), "the system's drag has its own");
         tree.mouse_moved((40.0, by));
         tree.mouse_up((40.0, by), left);
         assert_eq!((drops.get(), &tree.dragged_files), (0, &None));
+    }
+
+    /// A drag's picture (D-1798062471) names what it carries, follows the
+    /// pointer without being under it, and goes when it's let go.
+    #[test]
+    fn a_drags_picture_follows_the_pointer() {
+        let mut view = sample().on_drop(|_, _, _| {}).multi_select();
+        let row = |v: &TreeView, n: u32| v.rows.iter().position(|&r| r == n).unwrap();
+        let (b, f) = (row(&view, 2), row(&view, 3));
+        view.select_node(3);
+        view.extra = vec![2];
+        let one = view.picture_of(1);
+        assert_eq!((one.rows.len(), one.rows[0].1.as_str()), (1, "a"));
+        let names: Vec<_> = view.picture_of(3).rows.into_iter().map(|r| r.1).collect();
+        assert_eq!(names, ["b", "f.rs"], "the selected rows, as listed");
+        let mut tree = crate::kit::WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((300.0, 600.0), 1.0, &mut text);
+        let (by, fy) = (tree_row_y(&mut tree, id, b), tree_row_y(&mut tree, id, f));
+        let left = winit::event::MouseButton::Left;
+        tree.mouse_down((40.0, fy), left, 1);
+        tree.mouse_moved((40.0, fy + 2.0));
+        assert!(tree.overlays().is_empty(), "too small a move");
+        for at in [(40.0, by), (60.0, 300.0)] {
+            tree.mouse_moved(at);
+            tree.layout((300.0, 600.0), 1.0, &mut text);
+            let picture = tree.overlays()[0];
+            let frame = tree.frame(picture);
+            let want = drag_picture_at(at);
+            assert_eq!((frame.x, frame.y), (want.x, want.y));
+            assert_eq!(frame.h, 2.0 * row_height());
+        }
+        tree.mouse_up((60.0, 300.0), left);
+        assert!(tree.overlays().is_empty());
     }
 
     /// Several rows (D-251): ⌘-click adds and removes, ⇧-click and ⇧↓

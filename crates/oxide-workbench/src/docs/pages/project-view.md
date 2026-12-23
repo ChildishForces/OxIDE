@@ -122,7 +122,7 @@ A new file can include folders on the way: typing `src/handlers/new_file.txt` cr
 
 - **Rename:** select a file or folder and press {{keys:refactoring.rename}}, or choose **Rename…** from its menu. The prompt has the name selected without its extension.
 - **Move:** select files or folders and press {{keys:refactoring.move}}, or choose **Move…** from the menu: the **Move** dialog asks for the folder (see [Moving files and folders](doc:code-actions#moving-files-and-folders)).
-- **Move by dragging:** drag files or folders onto a folder in the tree (dropping on a file puts them in that file's folder).
+- **Move by dragging:** drag files or folders onto a folder in the tree (dropping on a file puts them in that file's folder). What you're dragging shows beside the pointer.
 - **Drag to and from other apps:** see [Dragging files between apps](#dragging-files-between-apps).
 - **Cut and paste:** select, press {{keys:cut}}, select the destination folder and press {{keys:paste}}.
 

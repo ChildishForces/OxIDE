@@ -2530,6 +2530,7 @@ impl WidgetTree {
         self.dragged_files = None;
         if let Some(w) = self.capture.take() {
             self.send(w, &Event::DragTaken);
+            self.apply_focus();
         }
         // The mouse cursor is the system's until the mouse moves here again.
         self.pressed = None;
