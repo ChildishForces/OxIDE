@@ -700,6 +700,20 @@ pub trait Widget: Any {
         None
     }
 
+    /// The mouse cursor over it at `pos` (window px; `frame` is its own),
+    /// asked of the widget under the mouse and then its ancestors until one
+    /// answers; `None` all the way up is the arrow (D-1798054933). The
+    /// I-beam (`Text`) over text that can be selected or typed in, the
+    /// pointing hand (`Pointer`) over links and what looks like one, never
+    /// over a button that looks like a button. The tree asks as the mouse
+    /// moves and as things change under it, so a widget never sets the
+    /// window's cursor itself. While a button's held, it's asked with where
+    /// it was pressed.
+    fn mouse_cursor(&self, frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        let _ = (frame, pos);
+        None
+    }
+
     /// Whether the mouse can hit it: an overlay that's only a picture of
     /// what's under it (an expansion, D-230) lets the mouse through; in
     /// the tree, the mouse goes through it but can hit its children

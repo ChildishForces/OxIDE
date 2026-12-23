@@ -110,8 +110,6 @@ struct Stepper {
     /// A press on it: where, the number then, which half, and whether
     /// it's become a drag.
     press: Option<(f32, f32, bool, bool)>,
-    /// The pointer is over it, so the up-and-down cursor shows.
-    hover: bool,
 }
 
 /// The stepper's column, at the box's right.
@@ -270,7 +268,6 @@ impl TextField {
             integer: false,
             decimals: 3,
             press: None,
-            hover: false,
         });
         f.set_text(format_number(value, false, 3));
         f
@@ -578,29 +575,6 @@ impl TextField {
         let Some(r) = self.stepper_rect(b) else {
             return false;
         };
-        let inside = |pos: &(f32, f32)| {
-            pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
-        };
-        // Over the stepper the cursor is the up-and-down one (it scrubs);
-        // it stays so through a drag that leaves it.
-        let hover = match event {
-            Event::MouseMoved { pos } => Some(inside(pos)),
-            Event::MouseExited if st.press.is_none() => Some(false),
-            Event::MouseUp { pos, .. } => Some(inside(pos)),
-            _ => None,
-        };
-        if let Some(h) = hover
-            && h != st.hover
-        {
-            st.hover = h;
-            if let Some(w) = cx.window() {
-                w.set_cursor(if h {
-                    CursorIcon::NsResize
-                } else {
-                    CursorIcon::Default
-                });
-            }
-        }
         let handled = match event {
             Event::MouseDown { pos, .. }
                 if pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h =>
@@ -657,6 +631,19 @@ fn format_number(v: f32, integer: bool, decimals: u8) -> String {
 }
 
 impl Widget for TextField {
+    /// The I-beam over its text.
+    fn mouse_cursor(&self, frame: Rect, pos: (f32, f32)) -> Option<CursorIcon> {
+        // Up and down over a number's stepper, which scrubs (D-561).
+        let stepper = self.stepper_rect(frame).is_some_and(|r| {
+            pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
+        });
+        Some(if stepper {
+            CursorIcon::NsResize
+        } else {
+            CursorIcon::Text
+        })
+    }
+
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.shaped = None;

@@ -232,6 +232,8 @@ pub fn local_utc_offset() -> i32 {
 /// No-ops elsewhere.
 #[cfg(not(target_os = "macos"))]
 mod other {
+    /// The window's own cursor is enough here.
+    pub fn show_cursor(_icon: winit::window::CursorIcon) {}
     /// Folders and files the system hands the running app (macOS's open
     /// event): none elsewhere yet.
     pub fn on_open_paths(_f: Box<dyn Fn(Vec<String>) + Send + Sync>) {}

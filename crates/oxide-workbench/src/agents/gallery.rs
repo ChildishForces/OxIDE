@@ -881,6 +881,13 @@ fn pill(cx: &mut DrawCx, r: Rect) {
 }
 
 impl Widget for Gallery {
+    /// The pointing hand over a control.
+    fn mouse_cursor(&self, _frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        self.control_at(pos)
+            .filter(|c| self.enabled(*c))
+            .map(|_| winit::window::CursorIcon::Pointer)
+    }
+
     fn accepts_focus(&self) -> bool {
         true
     }
@@ -1176,13 +1183,6 @@ impl Widget for Gallery {
                         }
                     }
                     self.hovered = at;
-                }
-                if let Some(w) = cx.window() {
-                    w.set_cursor(if at.is_some() {
-                        winit::window::CursorIcon::Pointer
-                    } else {
-                        winit::window::CursorIcon::Default
-                    });
                 }
                 true
             }

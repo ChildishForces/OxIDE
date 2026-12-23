@@ -1579,7 +1579,14 @@ impl Details {
 }
 
 impl Widget for Details {
-    /// A click on a link opens it (S24); over one, the pointing hand.
+    /// The pointing hand over a link (S24).
+    fn mouse_cursor(&self, _frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        let (scale, ..) = self.message.as_ref()?;
+        (self.part == Part::Message && self.link_at(pos, *scale).is_some())
+            .then_some(winit::window::CursorIcon::Pointer)
+    }
+
+    /// A click on a link opens it (S24).
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         if self.part != Part::Message || self.links.is_empty() {
             return false;
@@ -1592,17 +1599,6 @@ impl Widget for Details {
                 }
                 None => false,
             },
-            Event::MouseMoved { pos, .. } => {
-                let over = self.link_at(*pos, cx.scale()).is_some();
-                if let Some(w) = cx.window() {
-                    w.set_cursor(if over {
-                        winit::window::CursorIcon::Pointer
-                    } else {
-                        winit::window::CursorIcon::Default
-                    });
-                }
-                false
-            }
             _ => false,
         }
     }

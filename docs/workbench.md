@@ -523,7 +523,7 @@ Dragging the scrollbar's thumb scrolls (it follows the mouse from where it was g
 
 When the widest line is wider than the editor, a horizontal scrollbar shows over the bottom of the text (the shared `Scrollbars`, D-187) while the view scrolls sideways or the mouse is near the bottom, and hides 2 s later (D-192): drag its thumb, or press the track to page sideways. The project tree and the terminal (over its scrollback) have vertical bars of the same kind. **Settings ▸ Appearance & Behavior ▸ Appearance ▸ Show scrollbars** (on by default) hides every scrollbar's thumb; the editor's error stripe stays.
 
-As IntelliJ: an I-beam over the text, the arrow over the gutter, the scrollbar and sticky headers, and a pointing hand over a gutter icon (▶) or a ⌘-hovered link (`EditorView::update_cursor`, on every mouse move, after the link under the mouse is known).
+As IntelliJ: an I-beam over the text, the arrow over the gutter, the scrollbar and sticky headers, and a pointing hand over a gutter icon (▶) or a ⌘-hovered link (`EditorView`'s `Widget::mouse_cursor`, asked by the tree; D-1798054933).
 
 ## Sticky headers (D-141)
 

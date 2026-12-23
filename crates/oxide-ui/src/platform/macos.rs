@@ -513,6 +513,34 @@ pub fn configure_popup(window: &winit::window::Window) {
     }
 }
 
+/// Show `icon` now, whichever of the app's windows the mouse is over
+/// (D-1798054933). A window's own cursor (winit's, a cursor rect) shows
+/// only while it's key, which an overlay's window never is. Not while
+/// another app is active: the cursor is its then. Icons AppKit has no
+/// public cursor for are left to the window's.
+pub fn show_cursor(icon: winit::window::CursorIcon) {
+    use objc2_app_kit::{NSApplication, NSCursor};
+    use winit::window::CursorIcon as C;
+    let Some(mtm) = objc2_foundation::MainThreadMarker::new() else {
+        return;
+    };
+    if !NSApplication::sharedApplication(mtm).isActive() {
+        return;
+    }
+    #[allow(deprecated)]
+    let cursor = match icon {
+        C::Default => NSCursor::arrowCursor(),
+        C::Pointer => NSCursor::pointingHandCursor(),
+        C::Text => NSCursor::IBeamCursor(),
+        C::Grab => NSCursor::openHandCursor(),
+        C::Grabbing => NSCursor::closedHandCursor(),
+        C::EwResize | C::ColResize => NSCursor::resizeLeftRightCursor(),
+        C::NsResize | C::RowResize => NSCursor::resizeUpDownCursor(),
+        _ => return,
+    };
+    cursor.set();
+}
+
 /// Overlay windows (their `NSWindow`s' addresses): never key or main.
 static OVERLAY_WINDOWS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 

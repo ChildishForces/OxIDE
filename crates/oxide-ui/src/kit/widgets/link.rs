@@ -96,6 +96,11 @@ impl Link {
 }
 
 impl Widget for Link {
+    /// A link: the pointing hand.
+    fn mouse_cursor(&self, _frame: Rect, _pos: (f32, f32)) -> Option<CursorIcon> {
+        Some(CursorIcon::Pointer)
+    }
+
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.shaped = None;
@@ -160,18 +165,8 @@ impl Widget for Link {
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
-            Event::MouseEntered | Event::MouseMoved { .. } => {
-                if let Some(w) = cx.window() {
-                    w.set_cursor(CursorIcon::Pointer);
-                }
-                true
-            }
-            Event::MouseExited => {
-                if let Some(w) = cx.window() {
-                    w.set_cursor(CursorIcon::Default);
-                }
-                true
-            }
+            Event::MouseEntered | Event::MouseMoved { .. } => true,
+            Event::MouseExited => true,
             Event::MouseDown { .. } => {
                 self.click(cx);
                 true

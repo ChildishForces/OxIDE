@@ -417,19 +417,6 @@ impl Picture {
         let y = place(b.y, b.h, sh, max.1, self.offset.1);
         Rect::new(x.round(), y.round(), sw.round(), sh.round())
     }
-
-    /// The cursor for where it is: a hand when it can be panned.
-    fn set_cursor(&self, cx: &mut EventCx) {
-        use winit::window::CursorIcon;
-        let icon = match (self.drag.is_some(), self.pannable) {
-            (true, _) => CursorIcon::Grabbing,
-            (false, true) => CursorIcon::Grab,
-            _ => CursorIcon::Default,
-        };
-        if let Some(w) = cx.window() {
-            w.set_cursor(icon);
-        }
-    }
 }
 
 /// How long the size a picture is drawn at must hold before it's shrunk
@@ -597,6 +584,16 @@ fn checkered(
 }
 
 impl Widget for Picture {
+    /// A hand when it can be panned (D-540).
+    fn mouse_cursor(&self, _frame: Rect, _pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        use winit::window::CursorIcon;
+        match (self.drag.is_some(), self.pannable) {
+            (true, _) => Some(CursorIcon::Grabbing),
+            (false, true) => Some(CursorIcon::Grab),
+            _ => None,
+        }
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_grow: 1.0,
@@ -659,19 +656,6 @@ impl Widget for Picture {
             }
             Event::MouseMoved { pos } => {
                 self.pointer = Some(*pos);
-                self.set_cursor(cx);
-                false
-            }
-            Event::MouseEntered => {
-                self.set_cursor(cx);
-                false
-            }
-            Event::MouseExited => {
-                if self.drag.is_none()
-                    && let Some(w) = cx.window()
-                {
-                    w.set_cursor(winit::window::CursorIcon::Default);
-                }
                 false
             }
             Event::MouseDown { pos, .. } => {
@@ -680,7 +664,6 @@ impl Widget for Picture {
                 // Dragged to pan (D-540), when larger than the view.
                 if self.pannable {
                     self.drag = Some((*pos, self.offset));
-                    self.set_cursor(cx);
                     return true;
                 }
                 false
@@ -703,7 +686,6 @@ impl Widget for Picture {
             }
             Event::MouseUp { .. } if self.drag.is_some() => {
                 self.drag = None;
-                self.set_cursor(cx);
                 true
             }
             _ => false,

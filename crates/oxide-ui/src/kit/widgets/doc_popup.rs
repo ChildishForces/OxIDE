@@ -1925,8 +1925,6 @@ pub struct DocPopup {
     /// Where the mouse last was (window px): sideways scrolling goes to
     /// the code block under it.
     mouse: (f32, f32),
-    /// The mouse is over a link that opens (the pointing hand shows).
-    over_link: bool,
     laid: Vec<Laid>,
     laid_scale: f32,
     /// Each block shaped once at `prepared_scale` (D-268): prose to wrap
@@ -2104,7 +2102,6 @@ impl DocPopup {
             on_word: None,
             cmd_word: None,
             mouse: (0.0, 0.0),
-            over_link: false,
             laid: Vec::new(),
             laid_scale: 0.0,
             prepared: Vec::new(),
@@ -3305,6 +3302,23 @@ impl DocPopup {
         )
     }
 
+    /// Whether `pos` is on a table, a diagram or an image: none of them has
+    /// text to select.
+    fn on_picture(&self, pos: (f32, f32)) -> bool {
+        let (ox, oy) = self.origin();
+        let y = pos.1 - oy;
+        self.laid.iter().any(|l| match l {
+            Laid::Table { y: top, rows, .. } => {
+                y >= *top && y < top + rows.last().copied().unwrap_or(0.0)
+            }
+            Laid::Diagram { y: top, h, .. } => y >= *top && y < top + h,
+            Laid::Images { rects, .. } => rects
+                .iter()
+                .any(|(r, _)| inside(Rect::new(ox + r.x, oy + r.y, r.w, r.h), pos)),
+            _ => false,
+        })
+    }
+
     /// The code block (its laid index) under `pos`, if any.
     fn code_at(&self, pos: (f32, f32)) -> Option<usize> {
         let (_, oy) = self.origin();
@@ -3492,6 +3506,28 @@ impl DocPopup {
 }
 
 impl Widget for DocPopup {
+    /// The I-beam over its text, which can be selected (D-359); the
+    /// pointing hand over a link that opens.
+    fn mouse_cursor(&self, _frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        use winit::window::CursorIcon;
+        if self.selecting {
+            return Some(CursorIcon::Text);
+        }
+        if (self.on_link.is_some() && self.link_at(pos).is_some())
+            || (self.on_word.is_some() && self.cmd_word.is_some())
+        {
+            return Some(CursorIcon::Pointer);
+        }
+        // A code block's buttons are buttons.
+        if let Some(i) = self.code_at(pos)
+            && (self.copy_rect(i).is_some_and(|r| inside(r, pos))
+                || self.bar_rect(i).is_some_and(|(r, _)| inside(r, pos)))
+        {
+            return None;
+        }
+        (self.spot_at(pos).is_some() && !self.on_picture(pos)).then_some(CursorIcon::Text)
+    }
+
     fn theme_changed(&mut self) {
         // Its text read again in the new theme's colours (D-688).
         if let Some((md, styler)) = self.source.take() {
@@ -4160,18 +4196,6 @@ impl Widget for DocPopup {
                     }
                     self.hover_bar = bar;
                 }
-                // A link that opens shows the pointing hand.
-                let over_link = self.on_link.is_some() && self.link_at(*pos).is_some();
-                if over_link != self.over_link {
-                    self.over_link = over_link;
-                    if let Some(w) = cx.window() {
-                        w.set_cursor(if over_link {
-                            winit::window::CursorIcon::Pointer
-                        } else {
-                            winit::window::CursorIcon::Default
-                        });
-                    }
-                }
                 let w = if cx.modifiers().super_key() {
                     self.word_at(*pos)
                 } else {
@@ -4186,11 +4210,6 @@ impl Widget for DocPopup {
                 true
             }
             Event::MouseExited => {
-                if std::mem::take(&mut self.over_link)
-                    && let Some(w) = cx.window()
-                {
-                    w.set_cursor(winit::window::CursorIcon::Default);
-                }
                 if let Some(old) = self.cmd_word.take() {
                     cx.set_needs_display_in(self.word_row(&old));
                 }

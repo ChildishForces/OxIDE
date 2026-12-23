@@ -126,7 +126,7 @@ impl FloatFrame {
         )
     }
 
-    fn cursor(e: Edges) -> CursorIcon {
+    fn resize_cursor(e: Edges) -> CursorIcon {
         match e {
             (true, true, ..) | (_, _, true, true) => CursorIcon::NwseResize,
             (true, _, _, true) | (_, true, true, _) => CursorIcon::NeswResize,
@@ -158,6 +158,16 @@ pub fn resized(start: Rect, e: Edges, d: (f32, f32)) -> Rect {
 }
 
 impl Widget for FloatFrame {
+    /// An edge's or corner's resize cursor.
+    fn mouse_cursor(&self, frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        // Resizing moves the edges from under the press: its own then.
+        let e = match self.resizing {
+            Some((e, ..)) => e,
+            None => self.edges(frame, pos),
+        };
+        (e.0 || e.1 || e.2 || e.3).then(|| Self::resize_cursor(e))
+    }
+
     fn style(&self) -> Style {
         let r = self.rect.get();
         Style {
@@ -201,27 +211,7 @@ impl Widget for FloatFrame {
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         let b = cx.bounds();
         match event {
-            Event::MouseEntered | Event::MouseMoved { .. } => {
-                if let Event::MouseMoved { pos } = event {
-                    let e = self.edges(b, *pos);
-                    if let Some(w) = cx.window() {
-                        w.set_cursor(if e.0 || e.1 || e.2 || e.3 {
-                            Self::cursor(e)
-                        } else {
-                            CursorIcon::Default
-                        });
-                    }
-                }
-                true
-            }
-            Event::MouseExited => {
-                if self.resizing.is_none()
-                    && let Some(w) = cx.window()
-                {
-                    w.set_cursor(CursorIcon::Default);
-                }
-                true
-            }
+            Event::MouseEntered | Event::MouseMoved { .. } | Event::MouseExited => true,
             Event::MouseDown { pos, .. } => {
                 let e = self.edges(b, *pos);
                 if e.0 || e.1 || e.2 || e.3 {
@@ -243,9 +233,6 @@ impl Widget for FloatFrame {
             }
             Event::MouseUp { .. } => {
                 self.resizing = None;
-                if let Some(w) = cx.window() {
-                    w.set_cursor(CursorIcon::Default);
-                }
                 true
             }
             _ => false,

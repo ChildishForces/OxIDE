@@ -189,7 +189,6 @@ pub struct Banner {
     /// Each link's place (window px), for clicks.
     link_rects: Vec<Rect>,
     clicked: Rc<Cell<Option<usize>>>,
-    hover_link: bool,
 }
 
 impl Banner {
@@ -199,7 +198,6 @@ impl Banner {
             shaped: None,
             link_rects: Vec::new(),
             clicked,
-            hover_link: false,
         }
     }
 
@@ -221,6 +219,14 @@ impl Banner {
 }
 
 impl Widget for Banner {
+    /// The pointing hand over a link.
+    fn mouse_cursor(&self, _frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        let over =
+            |r: &Rect| pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h;
+        (self.notice.is_some() && self.link_rects.iter().any(over))
+            .then_some(winit::window::CursorIcon::Pointer)
+    }
+
     fn theme_changed(&mut self) {
         self.shaped = None;
     }
@@ -305,7 +311,7 @@ impl Widget for Banner {
         }
     }
 
-    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+    fn event(&mut self, _cx: &mut EventCx, event: &Event) -> bool {
         if self.notice.is_none() {
             return false;
         }
@@ -315,28 +321,7 @@ impl Widget for Banner {
                 .position(|r| p.0 >= r.x && p.0 < r.x + r.w && p.1 >= r.y && p.1 < r.y + r.h)
         };
         match event {
-            Event::MouseMoved { pos, .. } => {
-                let over = at(&self.link_rects, *pos).is_some();
-                if over != self.hover_link {
-                    self.hover_link = over;
-                    if let Some(w) = cx.window() {
-                        w.set_cursor(if over {
-                            winit::window::CursorIcon::Pointer
-                        } else {
-                            winit::window::CursorIcon::Default
-                        });
-                    }
-                }
-                true
-            }
-            Event::MouseExited => {
-                if std::mem::take(&mut self.hover_link)
-                    && let Some(w) = cx.window()
-                {
-                    w.set_cursor(winit::window::CursorIcon::Default);
-                }
-                true
-            }
+            Event::MouseMoved { .. } | Event::MouseExited => true,
             Event::MouseDown { pos, .. } => {
                 if let Some(i) = at(&self.link_rects, *pos) {
                     self.clicked.set(Some(i));

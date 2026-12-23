@@ -221,13 +221,6 @@ struct Divider {
 }
 
 impl Divider {
-    fn cursor(&self) -> CursorIcon {
-        match self.axis {
-            Axis::Horizontal => CursorIcon::ColResize,
-            Axis::Vertical => CursorIcon::RowResize,
-        }
-    }
-
     fn coord(&self, pos: (f32, f32)) -> f32 {
         match self.axis {
             Axis::Horizontal => pos.0,
@@ -237,6 +230,14 @@ impl Divider {
 }
 
 impl Widget for Divider {
+    /// Along the axis it moves on.
+    fn mouse_cursor(&self, _frame: oxide_render::Rect, _pos: (f32, f32)) -> Option<CursorIcon> {
+        Some(match self.axis {
+            Axis::Horizontal => CursorIcon::ColResize,
+            Axis::Vertical => CursorIcon::RowResize,
+        })
+    }
+
     fn style(&self) -> Style {
         // Hidden along with a fully collapsed pane.
         let thick = self.thick.get();
@@ -260,20 +261,7 @@ impl Widget for Divider {
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
-            Event::MouseEntered | Event::MouseMoved { .. } => {
-                if let Some(w) = cx.window() {
-                    w.set_cursor(self.cursor());
-                }
-                true
-            }
-            Event::MouseExited => {
-                if self.drag_from.is_none()
-                    && let Some(w) = cx.window()
-                {
-                    w.set_cursor(CursorIcon::Default);
-                }
-                true
-            }
+            Event::MouseEntered | Event::MouseMoved { .. } | Event::MouseExited => true,
             Event::MouseDown { pos, .. } => {
                 self.drag_from = Some((self.coord(*pos), self.size.get()));
                 true
@@ -308,9 +296,6 @@ impl Widget for Divider {
             }
             Event::MouseUp { .. } => {
                 self.drag_from = None;
-                if let Some(w) = cx.window() {
-                    w.set_cursor(CursorIcon::Default);
-                }
                 true
             }
             _ => false,

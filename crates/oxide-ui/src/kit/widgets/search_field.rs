@@ -335,6 +335,14 @@ impl SearchField {
 }
 
 impl Widget for SearchField {
+    /// The I-beam, but over its buttons.
+    fn mouse_cursor(&self, frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        self.parts(frame)
+            .iter()
+            .all(|(_, r)| pos.0 < r.x || pos.0 >= r.x + r.w || pos.1 < r.y || pos.1 >= r.y + r.h)
+            .then_some(winit::window::CursorIcon::Text)
+    }
+
     /// Its history hangs from its leading button: a click there only
     /// closes it (D-1132).
     fn is_dropdown_button(&self, frame: Rect, anchor: Rect) -> bool {

@@ -344,6 +344,12 @@ pub(crate) fn band(cx: &mut DrawCx, b: Rect, left: (f32, f32), right: (f32, f32)
 }
 
 impl Widget for Divider {
+    /// The pointing hand over an arrow or a checkbox.
+    fn mouse_cursor(&self, _frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        (self.arrow_at(pos).is_some() || self.check_at(pos).is_some())
+            .then_some(winit::window::CursorIcon::Pointer)
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,
@@ -515,11 +521,6 @@ impl Widget for Divider {
                     }
                 }
                 let on_check = self.check_at(*pos).is_some();
-                if (hover.is_some() || on_check)
-                    && let Some(w) = cx.window()
-                {
-                    w.set_cursor(winit::window::CursorIcon::Pointer);
-                }
                 hover.is_some() || on_check
             }
             Event::MouseExited => {
