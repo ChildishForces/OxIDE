@@ -10282,6 +10282,101 @@ done"#,
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Stop from a phone while the agent waits on a question (D-1797984414) closes
+    /// the question, and the prompt queued behind it goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_phone_stops_a_turn_that_waits_on_a_question() {
+        use oxide_companion_proto::act::ActKind;
+        use oxide_companion_proto::msg::{EntryBody, Scopes, SessionState};
+        let dir = std::env::temp_dir().join(format!("oxide-phone-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = r#"say() { printf '%s\n' "$1"; }
+up() { say '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":'"$1"'}}'; }
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) say '{"jsonrpc":"2.0","id":'$id',"result":{"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"fake"}}}' ;;
+    *'"session/new"'*) say '{"jsonrpc":"2.0","id":'$id',"result":{"sessionId":"s1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}}' ;;
+    *'"session/prompt"'*'see the question'*) up '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Got it."}}' ;;
+    *'"session/cancel"'*) say '{"jsonrpc":"2.0","id":'$turn',"result":{"stopReason":"cancelled"}}' ;;
+    *'"session/prompt"'*)
+      turn=$id
+      up '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Your call."}}'
+      up '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Which layout?","kind":"other","status":"pending"}'
+      say '{"jsonrpc":"2.0","id":7,"method":"elicitation/create","params":{"mode":"form","sessionId":"s1","toolCallId":"t1","message":"Which layout?","requestedSchema":{"type":"object","properties":{"question_0":{"type":"string","title":"Layout","oneOf":[{"const":"List","title":"List"},{"const":"Grid","title":"Grid"}]},"question_0_custom":{"type":"string","title":"Other"}}}}}' ;;
+  esac
+done"#;
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Ok(AgentCommand {
+                program: "sh".into(),
+                args: vec!["-c".into(), script.into()],
+                env: Vec::new(),
+            }),
+            resolve: None,
+            default_enabled: true,
+            limits: None,
+            subagents: None,
+            turn_end: None,
+            tasks: None,
+            mcp_client: None,
+            skills: None,
+            api_key_env: None,
+            terminal: None,
+            phone_modes: &["default"],
+            phone_modes_ask_less: &[],
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(dir.clone(), vec![agent], None);
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        agents.new_session(&mut tree, Some(0));
+        agents.send_text(0, "Build it");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while agents.chats[0].asks.is_empty() && std::time::Instant::now() < end {
+            agents.poll(&mut tree, Some(wake.clone()));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let prompt = ActKind::Prompt {
+            text: "I don't see the question".into(),
+            media: Vec::new(),
+        };
+        agents
+            .remote_act("s1", &prompt, &Scopes::DEFAULT, "Phone")
+            .unwrap();
+        agents.poll(&mut tree, Some(wake.clone()));
+        // It waits behind the question.
+        assert_eq!(agents.remote_sessions()[0].state, SessionState::Waiting);
+        assert_eq!(agents.chats[0].queued.len(), 1);
+        agents
+            .remote_act("s1", &ActKind::Stop {}, &Scopes::DEFAULT, "Phone")
+            .unwrap();
+        let replied = |a: &Agents| {
+            a.remote_transcript("s1").unwrap().iter().any(
+                |e| matches!(&e.body, EntryBody::Agent { markdown, .. } if markdown == "Got it."),
+            )
+        };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !replied(&agents) && std::time::Instant::now() < end {
+            agents.poll(&mut tree, Some(wake.clone()));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let t = agents.remote_transcript("s1").unwrap();
+        assert!(replied(&agents), "{t:#?}");
+        assert!(agents.chats[0].queued.is_empty() && agents.chats[0].asks.is_empty());
+        assert!(
+            t.iter().any(|e| matches!(
+                &e.body,
+                EntryBody::Question { answered: Some(a), .. } if a == "Canceled"
+            )),
+            "{t:#?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A plan for review (D-323): an agent leaving plan mode asks on a
     /// `switch_mode` call that carries the plan; the card shows it, the
     /// log waits; Request changes answers the reject option and sends what

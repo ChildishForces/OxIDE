@@ -94,6 +94,8 @@ When an agent asks you to approve its plan, the whole plan shows above the butto
 
 Above the app's message field, as beside the prompt here, are the session's model and its permission mode. Tap one to choose another. The model needs the **Prompt** permission, the mode **Modes**. Modes that skip permission requests aren't offered.
 
+**Stop**, beside the field while the agent works or waits for your answer, ends its turn, as Stop does here. A question it was asking closes unanswered, and a prompt you sent meanwhile goes next.
+
 ## See and change queued messages
 
 What you send while the agent works waits until it's done, whether you sent it from the phone or here. The waiting messages show above the app's message field, the next one first, with **+2** and the like for what's attached. Tap one to read all of it.
