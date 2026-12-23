@@ -1481,6 +1481,16 @@ pub(super) struct Log {
     origins: RefCell<std::collections::HashMap<WidgetId, String>>,
 }
 
+/// What a session said and did so far, set aside while it's loaded again.
+#[derive(Default)]
+pub(super) struct History {
+    entries: Vec<Entry>,
+    subagents: HashSet<String>,
+    children: std::collections::HashMap<String, Vec<Entry>>,
+    background: std::collections::HashMap<String, Option<u64>>,
+    reports: std::collections::HashMap<String, String>,
+}
+
 /// A subagent as Agent Sessions lists it: under its session, or under
 /// the subagent that launched it.
 #[derive(Clone, Debug, PartialEq)]
@@ -1522,6 +1532,28 @@ impl Log {
         }
         self.entries.push(e);
         self.dirty = true;
+    }
+
+    /// Its history taken out (the log is empty), for a replay to fill.
+    pub fn take_history(&mut self) -> History {
+        self.dirty = true;
+        History {
+            entries: std::mem::take(&mut self.entries),
+            subagents: std::mem::take(&mut self.subagents),
+            children: std::mem::take(&mut self.children),
+            background: std::mem::take(&mut self.background),
+            reports: std::mem::take(&mut self.reports),
+        }
+    }
+
+    /// `h` in place of what's there (a replay that didn't finish).
+    pub fn set_history(&mut self, h: History) {
+        self.dirty = true;
+        self.entries = h.entries;
+        self.subagents = h.subagents;
+        self.children = h.children;
+        self.background = h.background;
+        self.reports = h.reports;
     }
 
     pub fn is_empty(&self) -> bool {

@@ -526,7 +526,10 @@ impl Agents {
                     updated: c.record.updated,
                     version: c.log.version,
                     // Until it's there or won't be, saying why.
-                    loading: c.loading && !c.needs_sign_in && !c.log.entries.iter().any(is_error),
+                    loading: c.loading
+                        && !c.stopped
+                        && !c.needs_sign_in
+                        && !c.log.entries.iter().any(is_error),
                 })
             })
             .collect()

@@ -204,6 +204,8 @@ For a worktree session, the Changes sidebar comes from git: **Uncommitted** and 
 
 Deleting the session removes its worktree and branch.
 
+If a session's folder is deleted, moved or can't be read, the chat says so and stops there: other sessions carry on. Your next message is kept in the queue. Put the folder back and send a message to go on, or start a new session. It's the same when an agent stops or can't open a session: OxIDE tries again when you send a message, not by itself.
+
 ## Alert sounds
 
 OxIDE can play a sound when an agent finishes its queue or needs you: choose sounds for **AI agent finished its queue**, **AI agent asks for permission**, **AI agent's plan is ready for review** and **AI agent asks a question** in **Settings ▸ Appearance & Behavior ▸ Sounds** (the plan and question ones play the permission sound until you choose their own), and turn on **Only while OxIDE is in the background** if you only want them when you're elsewhere.

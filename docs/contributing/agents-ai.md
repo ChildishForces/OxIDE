@@ -33,6 +33,7 @@ This guide covers OxIDE's AI features: coding agents driven over the Agent Clien
 - **A custom agent** has its name and command as settings (split into words, quotes grouping); changing it restarts the agent on its next prompt (D-260).
 - **Enabling:** Settings ▸ Tools ▸ AI Agents has an "Enable …" switch per agent (`agents.<id>.enabled`): Claude Code on by default, the others off. Only enabled agents appear; the tool window hides when none is. Configure Agents… opens that page (`SettingsDialog::select_page`) (D-261, maintainer).
 - **One agent process per agent** per project, started when a chat first needs it (D-260). Profiles contribute the agents' environment (`Contributions::agent_env`); the Rust profile sets `CARGO_TARGET_DIR` to the project's `target` so a worktree doesn't build from scratch (Cargo's lock makes concurrent builds take turns) (D-267).
+- **What fails isn't tried again by itself** (D-1798065822): `Agents::poll` runs every frame, so anything it starts must stop asking once it fails. A chat whose agent can't start, stops, or can't open its session, or whose folder can't be opened (`folder_opens`, checked only just before asking the agent for something there), goes through `stop_chat`: one line in the log and `Chat::stopped`, which the next prompt clears (`try_again`). Its messages stay queued. A reload's replay takes the place of the transcript (`Log::take_history`), which comes back if the load fails.
 
 ### The agent registry
 
