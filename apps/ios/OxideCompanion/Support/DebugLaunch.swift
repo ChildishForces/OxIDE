@@ -61,6 +61,8 @@
 //   after the list appears.
 // - `-searchSessions TEXT`: 3 s after the list appears, taps its search
 //   field, then types TEXT a character at a time.
+// - `-tapProjects NAME,NAME…`: 3 s after the list appears, taps those
+//   projects' headings, one a second.
 // - `-newSession YES`: opens the New Session sheet once the projects arrive.
 // - `-startSession PROMPT`: the same, then starts a session in the first
 //   project with its first agent, sending PROMPT (`-` for none), as a tap
@@ -363,6 +365,19 @@ enum DebugLaunch {
         for c in typed {
             text.wrappedValue.append(c)
             try? await Task.sleep(for: .milliseconds(150))
+        }
+    }
+
+    private static var projectsTapped = false
+
+    /// `-tapProjects NAME,NAME…`.
+    static func tapProjectsIfAsked(tap: (String) -> Void) async {
+        guard let names = UserDefaults.standard.string(forKey: "tapProjects"), !projectsTapped else { return }
+        projectsTapped = true
+        try? await Task.sleep(for: .seconds(3))
+        for name in names.split(separator: ",") {
+            tap(String(name))
+            try? await Task.sleep(for: .seconds(1))
         }
     }
 

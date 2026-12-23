@@ -178,6 +178,26 @@ enum TranscriptCache {
         return list.map(\.summary)
     }
 
+    private static func collapsed(_ mac: String) -> URL {
+        folder(mac).appending(path: "collapsed.json")
+    }
+
+    /// Keeps which projects the list shows collapsed. Here, not in the
+    /// app's preferences: their names are the Mac's, so they're erased with
+    /// the rest and never in a backup.
+    static func store(mac: String, collapsed projects: Set<String>) {
+        queue.async {
+            guard (try? prepare(mac)) != nil, let data = try? JSONEncoder().encode(projects.sorted())
+            else { return }
+            try? data.write(to: collapsed(mac), options: [.atomic, .completeFileProtection])
+        }
+    }
+
+    static func collapsed(mac: String) -> Set<String> {
+        guard let data = try? Data(contentsOf: collapsed(mac)) else { return [] }
+        return (try? JSONDecoder().decode(Set<String>.self, from: data)) ?? []
+    }
+
     /// Erases everything cached for this Mac. Idempotent.
     static func erase(mac: String) {
         queue.sync {
