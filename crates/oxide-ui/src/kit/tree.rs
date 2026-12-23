@@ -693,6 +693,29 @@ impl WidgetTree {
         self.node(id).map_or(Rect::default(), |n| n.frame)
     }
 
+    /// The part of `id`'s frame in sight: within every ancestor that clips
+    /// it (a scroll view). `None` when it's hidden, scrolled out of sight,
+    /// or not in the window (a tab not shown).
+    pub fn visible_frame(&self, id: WidgetId) -> Option<Rect> {
+        let mut seen = self.node(id)?.frame;
+        let mut cur = id;
+        loop {
+            let n = self.node(cur)?;
+            if n.gone() {
+                return None;
+            }
+            if n.widget.as_ref().is_some_and(|w| w.clips_to_bounds()) {
+                seen = seen.intersect(&n.frame);
+            }
+            match n.parent {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        let shown = self.root == Some(cur) || self.is_overlay(cur);
+        (shown && seen.w > 0.0 && seen.h > 0.0).then_some(seen)
+    }
+
     pub fn focused(&self) -> Option<WidgetId> {
         self.focus
     }
@@ -3420,6 +3443,39 @@ mod tests {
         let g = tree.frame(menu);
         assert!(g.x + g.w <= 400.0, "kept inside: {g:?}");
         assert!(tree.windowed_overlays().is_empty());
+    }
+
+    /// What's in sight of a widget: its frame within what clips it; nothing
+    /// when it's past that, hidden, or not in the window.
+    #[test]
+    fn a_widgets_visible_frame() {
+        use crate::kit::widgets::Panel;
+        let sized = |h: f32| taffy::Style {
+            size: taffy::Size {
+                width: taffy::Dimension::length(100.0),
+                height: taffy::Dimension::length(h),
+            },
+            flex_direction: taffy::FlexDirection::Column,
+            flex_shrink: 0.0,
+            ..Default::default()
+        };
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(taffy::Style::default()));
+        tree.set_root(root);
+        let clip = tree.add_child(root, Panel::new(sized(50.0)).clipping());
+        let rows: Vec<_> = (0..3)
+            .map(|_| tree.add_child(clip, Panel::new(sized(30.0))))
+            .collect();
+        tree.layout((400.0, 300.0), 1.0, &mut TextSystem::new());
+        let seen = |tree: &WidgetTree, k: usize| tree.visible_frame(rows[k]).map(|r| (r.y, r.h));
+        assert_eq!(seen(&tree, 0), Some((0.0, 30.0)));
+        assert_eq!(seen(&tree, 1), Some((30.0, 20.0)), "cut at the clip");
+        assert_eq!(seen(&tree, 2), None, "past it");
+        tree.set_hidden(clip, true);
+        assert_eq!(seen(&tree, 0), None, "in something hidden");
+        tree.set_hidden(clip, false);
+        tree.detach(clip);
+        assert_eq!(seen(&tree, 0), None, "not in the window");
     }
 
     #[test]

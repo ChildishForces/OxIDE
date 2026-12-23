@@ -12,6 +12,10 @@
 //! image viewer reads), in the system's app for it, or shows it in the
 //! file manager: what a click on a thumbnail did before.
 //!
+//! It opens out of the thumbnail clicked, which grows into the picture's
+//! place as the scrim comes up, and closes back into the thumbnail of the
+//! one then shown (D-1797979686); with none in sight it fades.
+//!
 //! It's one widget, its controls drawn and hit-tested by it (as the
 //! thumbnails' strip is), each a virtual child for accessibility.
 
@@ -117,6 +121,10 @@ const TILE: (f32, f32) = (320.0, 120.0);
 /// it's paused (the one to show comes a moment later).
 const FRAME_WAIT: Duration = Duration::from_secs(1);
 
+/// Its spring's value when it's open: about the px a picture travels, so
+/// it stops moving when that can't be seen.
+const OPEN: f32 = 1000.0;
+
 /// Where everything goes, worked out as it's drawn.
 #[derive(Clone, Debug, Default)]
 struct Parts {
@@ -161,8 +169,17 @@ pub(super) struct Gallery {
     scrubbing: bool,
     hovered: Option<Control>,
     parts: Parts,
-    /// When it opened: it fades in.
-    opened: Instant,
+    /// How far it's open, 0 to [`OPEN`]: the picture on its way between
+    /// its thumbnail and its place, and the scrim and the bars fading.
+    open: Spring,
+    /// The thumbnail it comes from or goes back to while it's on its way
+    /// (`None`: the whole gallery fades), looked for once it has `begun`.
+    tile: Option<media::Tile>,
+    begun: bool,
+    /// The strip clicked: gone back to when it has the picture.
+    origin: Option<WidgetId>,
+    /// Closed, and on its way out: nothing reaches it any more.
+    closing: bool,
     /// Shaped text, by what it says.
     text: Vec<(String, ShapedLine)>,
 }
@@ -178,6 +195,11 @@ impl Gallery {
         on_act: impl FnMut(Act) + 'static,
     ) -> WidgetId {
         let at = at.min(items.len().saturating_sub(1));
+        // One still on its way out goes at once.
+        if let Some(old) = media::gallery_up() {
+            tree.close_overlay(old);
+            media::none_lifted(tree);
+        }
         let id = tree.show_overlay(
             Gallery {
                 items,
@@ -195,7 +217,11 @@ impl Gallery {
                 scrubbing: false,
                 hovered: None,
                 parts: Parts::default(),
-                opened: Instant::now(),
+                open: motion::SPRING_LIFT.spring(0.0),
+                tile: None,
+                begun: false,
+                origin: media::take_pressed(),
+                closing: false,
                 text: Vec::new(),
             },
             Rect::default(),
@@ -211,13 +237,12 @@ impl Gallery {
         tree.set_focus(Some(id));
         if let Some(g) = tree.get_mut_quiet::<Gallery>(id) {
             g.shown(id);
+            g.open.target = OPEN;
+            if motion::instant() {
+                g.open.value = OPEN;
+            }
         }
-        if tree
-            .get_mut_quiet::<Gallery>(id)
-            .is_some_and(|g| g.player.is_some())
-        {
-            tree.start_animation(id);
-        }
+        tree.start_animation(id);
         id
     }
 
@@ -300,25 +325,108 @@ impl Gallery {
         self.at = to;
         self.shown(cx.id());
         cx.request_animation();
+        // Turned while still opening: it's open now.
+        self.put_back(cx);
+        self.open.value = OPEN;
+        self.open.velocity = 0.0;
         // Everything but the scrim changes.
         cx.set_needs_display();
         cx.accessibility_changed();
     }
 
+    /// Close it: the focus goes back at once, and the picture to its
+    /// thumbnail in the chat if that's in sight.
     fn close(&mut self, cx: &mut EventCx) {
-        if let Some(p) = self.player.take() {
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        self.hovered = None;
+        self.scrubbing = false;
+        if let Some(p) = &self.player {
             p.pause();
         }
-        media::gallery_wants(None, &[], 0);
-        cx.close_overlay(cx.id());
         if let Some(b) = self.back {
             cx.focus(b);
         }
+        if motion::instant() {
+            self.gone(cx);
+            return;
+        }
+        self.open.target = 0.0;
+        self.aim(cx);
+        cx.request_animation();
+        cx.set_needs_display();
+        cx.accessibility_changed();
+    }
+
+    /// Off the screen.
+    fn gone(&mut self, cx: &mut EventCx) {
+        self.put_back(cx);
+        self.player = None;
+        media::gallery_gone(cx.id());
+        cx.close_overlay(cx.id());
+    }
+
+    /// Find the thumbnail of the picture shown, where it is now (the chat
+    /// may scroll under the gallery), and leave its place empty.
+    fn aim(&mut self, cx: &mut EventCx) {
+        let first = self.tile.map(|t| t.strip).or(self.origin);
+        let found = media::tile_of(cx, self.path(), first);
+        if let Some(t) = found {
+            if self.tile.is_some_and(|old| old.strip != t.strip) {
+                self.put_back(cx);
+            }
+            media::lift(cx, t, true);
+            self.tile = Some(t);
+        }
+        self.open.stiffness = if self.tile.is_some() {
+            motion::SPRING_LIFT.stiffness
+        } else {
+            // A fade: as menus come and go.
+            motion::SPRING_POPUP.stiffness
+        };
+    }
+
+    fn put_back(&mut self, cx: &mut EventCx) {
+        if let Some(t) = self.tile.take() {
+            media::lift(cx, t, false);
+        }
+    }
+
+    /// Move it on its way in or out. `false` once it's gone.
+    fn step_open(&mut self, cx: &mut EventCx, dt: f32) -> bool {
+        if self.open.value == self.open.target && !self.closing {
+            return true;
+        }
+        if !self.begun || self.tile.is_some() {
+            self.begun = true;
+            self.aim(cx);
+        }
+        self.open.step(dt);
+        if self.open.is_settled() {
+            self.open.value = self.open.target;
+            if self.closing {
+                self.gone(cx);
+                return false;
+            }
+            self.put_back(cx);
+        }
+        cx.set_needs_display();
+        true
     }
 
     fn act(&mut self, cx: &mut EventCx, act: Act) {
-        // Shown behind it: it goes first.
-        self.close(cx);
+        // Shown behind it, or in front of the window: it goes first, at
+        // once.
+        self.closing = true;
+        if let Some(b) = self.back {
+            cx.focus(b);
+        }
+        if let Some(p) = &self.player {
+            p.pause();
+        }
+        self.gone(cx);
         (self.on_act)(act);
     }
 
@@ -565,6 +673,55 @@ impl Gallery {
             .map(|(_, frames, size)| (frames.id(), *size))
     }
 
+    /// The picture shown, `f` of the way from `tile` to `to` in the window
+    /// `b`: the thumbnail turning into the large one, with the edge and the
+    /// play mark it has in the chat fading.
+    fn draw_lifted(&mut self, cx: &mut DrawCx, tile: media::Tile, to: Rect, b: Rect, f: f32) {
+        let m = between(tile.rect, to, f);
+        let away = 1.0 - f;
+        let radius = media::RADIUS * away;
+        let faded = |c: oxide_render::Color, by: f32| c.with_alpha(c.a * by);
+        // Under the chat's edges until it's clear of them.
+        cx.scene.push_clip(between(tile.clip, b, f));
+        cx.scene
+            .quad(Quad::fill(m, faded(theme::FILL_SUBTLE.get(), away)).rounded(radius));
+        let large = self.frame_of(self.at).map(|(id, _)| id).or_else(|| {
+            let mut id = None;
+            media::picture_of(self.path(), |p| id = p.map(|(_, _, s)| s.id()));
+            id
+        });
+        if let Some(id) = large {
+            cx.scene.surface(id, m, 1.0, radius);
+        }
+        // The thumbnail over it near its place: small, it's the sharper of
+        // the two, and a video's isn't the frame it's at.
+        let thumb = (1.0 - 2.0 * f).max(0.0);
+        if let Some(id) = media::thumbnail_of(self.path()).filter(|_| thumb > 0.0) {
+            cx.scene.surface(id, m, thumb, radius);
+        }
+        cx.scene.push_layer();
+        if self.video() {
+            let d = 32.0f32.min(m.w - 8.0).min(m.h - 8.0).max(0.0);
+            let c = Rect::new(m.x + (m.w - d) / 2.0, m.y + (m.h - d) / 2.0, d, d);
+            cx.scene
+                .quad(Quad::fill(c, faded(theme::MEDIA_BADGE.get(), away)).rounded(d / 2.0));
+            let i = (d * 0.5).round();
+            cx.text.paint_icon(
+                cx.scene,
+                oxide_ui::icons::run_run(),
+                (c.x + (d - i) / 2.0 + 1.0, c.y + (d - i) / 2.0),
+                i,
+                away,
+            );
+        }
+        cx.scene.quad(
+            Quad::fill(m, oxide_render::Color::TRANSPARENT)
+                .rounded(radius)
+                .border(1.0, faded(theme::BORDER.get(), away)),
+        );
+        cx.scene.pop_clip();
+    }
+
     /// Item `k` in `m`: the video's frame, else the picture decoded large,
     /// else its thumbnail (scaled up until the large one comes), else a
     /// tile saying why there's none. Out of sight (`!visible`), only its
@@ -624,13 +781,9 @@ impl Gallery {
         );
     }
 
-    /// How far it has faded in, 0 to 1.
-    fn shown_fraction(&self) -> f32 {
-        if motion::instant() {
-            return 1.0;
-        }
-        let t = self.opened.elapsed().as_secs_f32() / motion::FADE.as_secs_f32();
-        motion::EASE_FADE.at(t)
+    /// How far it's open, 0 to 1.
+    fn opened(&self) -> f32 {
+        (self.open.value / OPEN).clamp(0.0, 1.0)
     }
 }
 
@@ -680,6 +833,12 @@ fn fit(size: (f32, f32), stage: Rect, scale: f32, video: bool) -> Rect {
     )
 }
 
+/// `f` of the way from `a` to `b`.
+fn between(a: Rect, b: Rect, f: f32) -> Rect {
+    let at = |a: f32, b: f32| a + (b - a) * f;
+    Rect::new(at(a.x, b.x), at(a.y, b.y), at(a.w, b.w), at(a.h, b.h))
+}
+
 fn contains(r: &Rect, (x, y): (f32, f32)) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
@@ -719,9 +878,16 @@ impl Widget for Gallery {
         true
     }
 
+    /// Closed, it lets the mouse through while it's on its way out.
+    fn hit_testable(&self) -> bool {
+        !self.closing
+    }
+
     fn composite(&self) -> Option<Composite> {
-        let f = self.shown_fraction();
-        (f < 1.0).then_some(Composite {
+        // With a thumbnail to come from, the picture doesn't fade: `draw`
+        // fades what's around it.
+        let f = self.opened();
+        (f < 1.0 && self.tile.is_none()).then_some(Composite {
             opacity: f,
             offset: (0.0, 0.0),
         })
@@ -730,9 +896,6 @@ impl Widget for Gallery {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
-        if self.shown_fraction() < 1.0 {
-            cx.set_needs_display_at(Instant::now() + motion::FRAME);
-        }
         let name = self.name();
         let position = self.position();
         let title = self.shaped(cx, "name", &name, theme::UI_TEXT.get());
@@ -741,7 +904,13 @@ impl Widget for Gallery {
         self.parts = self.lay_out(b, title_w, s);
         let parts = self.parts.clone();
 
-        cx.scene.quad(Quad::fill(b, theme::GALLERY_SCRIM.get()));
+        // On its way between its thumbnail (0) and its place (1).
+        let tile = self.tile.filter(|_| self.opened() < 1.0);
+        let f = if tile.is_some() { self.opened() } else { 1.0 };
+        let faded = |c: oxide_render::Color, by: f32| c.with_alpha(c.a * by);
+
+        cx.scene
+            .quad(Quad::fill(b, faded(theme::GALLERY_SCRIM.get(), f)));
         // The strip of pictures: the one shown and, while it moves, those
         // it passes. The ones either side are drawn at rest too, past the
         // window's edges: their pixels are on the GPU before they move.
@@ -752,7 +921,13 @@ impl Widget for Gallery {
             if passing || k.abs_diff(self.at) == 1 {
                 let r = self.media_in(self.stage_in(b, parts.strip.y, k), k, s);
                 let x = ((r.x + x) * s).round() / s;
-                self.draw_item(cx, k, Rect::new(x, r.y, r.w, r.h), passing);
+                let r = Rect::new(x, r.y, r.w, r.h);
+                match tile {
+                    None => self.draw_item(cx, k, r, passing),
+                    // Its neighbours aren't in the chat's picture.
+                    Some(t) if k == self.at => self.draw_lifted(cx, t, r, b, f),
+                    Some(_) => {}
+                }
             }
         }
         cx.scene.push_layer();
@@ -762,8 +937,11 @@ impl Widget for Gallery {
             parts.media.w,
             parts.media.h,
         );
+        if f < 1.0 {
+            cx.scene.push_group(b, f, (0.0, 0.0));
+        }
         // A video's play mark over it while it's paused.
-        if self.player.is_some() && !self.playing && !self.scrubbing {
+        if self.player.is_some() && !self.playing && !self.scrubbing && tile.is_none() {
             let d = 56.0f32.min(m.w - 8.0).min(m.h - 8.0).max(0.0);
             let c = Rect::new(
                 ((m.x + (m.w - d) / 2.0) * s).round() / s,
@@ -887,18 +1065,27 @@ impl Widget for Gallery {
             let x = parts.track.x;
             cx.text.paint_line(cx.scene, &why, (x, ty));
         }
+        if f < 1.0 {
+            cx.scene.pop_group();
+        }
     }
 
     /// The pictures sliding, and the video's frames and clock while it
     /// plays (or a frame is due).
     fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
-        let sliding = !self.slide.is_settled();
+        if !self.step_open(cx, dt) {
+            return false;
+        }
+        let sliding = !self.slide.is_settled() || self.open.value != self.open.target;
         if sliding || self.slide.value != 0.0 {
             self.slide.step(dt);
             cx.set_needs_display_in(self.parts.strip);
         }
         if !sliding {
             self.left = None;
+        }
+        if self.closing {
+            return true;
         }
         let Some(p) = &self.player else {
             return sliding;
@@ -1058,6 +1245,10 @@ impl Widget for Gallery {
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
         use accesskit::{Action as A, Node, Role};
+        if self.closing {
+            cx.node.set_hidden();
+            return;
+        }
         cx.node.set_role(Role::Dialog);
         cx.node.set_modal();
         cx.node
@@ -1180,6 +1371,89 @@ mod tests {
         (tree, root, g, acts)
     }
 
+    /// Frames until nothing moves.
+    fn run(tree: &mut WidgetTree) {
+        for _ in 0..240 {
+            if !tree.update(1.0 / 120.0) {
+                return;
+            }
+        }
+        panic!("still moving after two seconds");
+    }
+
+    /// A gallery opens out of the thumbnail clicked, whose place is empty
+    /// meanwhile, and closes back into that of the picture then shown,
+    /// where it is by then.
+    #[test]
+    fn it_opens_out_of_its_thumbnail_and_back() {
+        let dir = std::env::temp_dir().join(format!("oxide-gallery-lift-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let items: Vec<PathBuf> = ["a.png", "b.png"].iter().map(|n| dir.join(n)).collect();
+        for p in &items {
+            image::RgbaImage::from_pixel(400, 200, image::Rgba([200, 40, 40, 255]))
+                .save(p)
+                .unwrap();
+        }
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        tree.set_root(root);
+        let strip = media::MediaStrip::add(&mut tree, root, items.clone(), |_| {});
+        let start = Instant::now();
+        while items.iter().any(|p| media::thumbnail_of(p).is_none()) {
+            media::arrived(&mut tree, None);
+            assert!(start.elapsed().as_secs() < 10, "no thumbnails");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut text = oxide_render::TextSystem::new();
+        let mut frame = |tree: &mut WidgetTree| {
+            tree.layout((1000.0, 700.0), 1.0, &mut text);
+            tree.paint(&mut oxide_render::Scene::new(1.0), &mut text);
+        };
+        frame(&mut tree);
+        let tiles = tree
+            .get_mut_quiet::<media::MediaStrip>(strip)
+            .unwrap()
+            .tiles_for_test(1000.0);
+        let lifted = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<media::MediaStrip>(strip)
+                .unwrap()
+                .lifted_for_test()
+        };
+        let g = Gallery::show(&mut tree, items.clone(), 0, None, |_| {});
+        frame(&mut tree);
+        assert!(tree.update(1.0 / 120.0));
+        assert_eq!(lifted(&mut tree), Some(0));
+        let from = tree.get_mut_quiet::<Gallery>(g).unwrap().tile.unwrap().rect;
+        assert_eq!((from.w, from.h), (tiles[0].w, tiles[0].h));
+        frame(&mut tree);
+        run(&mut tree);
+        assert_eq!(lifted(&mut tree), None, "back in the chat, under the scrim");
+        assert_eq!(tree.get_mut_quiet::<Gallery>(g).unwrap().opened(), 1.0);
+        // On to the other, and closed: into that one's tile.
+        tree.perform_action(&actions::MOVE_RIGHT);
+        run(&mut tree);
+        tree.perform_action(&actions::CANCEL);
+        assert_eq!(lifted(&mut tree), Some(1));
+        let to = tree.get_mut_quiet::<Gallery>(g).unwrap().tile.unwrap().rect;
+        assert_ne!((to.x, to.y), (from.x, from.y));
+        frame(&mut tree);
+        // Another opened on the way: the first goes at once, nothing left
+        // out of the chat.
+        let g2 = Gallery::show(&mut tree, items.clone(), 0, None, |_| {});
+        assert!(!tree.is_overlay(g));
+        assert_eq!(lifted(&mut tree), None);
+        frame(&mut tree);
+        run(&mut tree);
+        // Its thumbnail out of sight: it fades, taking nothing out.
+        tree.set_hidden(strip, true);
+        tree.perform_action(&actions::CANCEL);
+        assert!(tree.get_mut_quiet::<Gallery>(g2).unwrap().tile.is_none());
+        assert_eq!(lifted(&mut tree), None);
+        run(&mut tree);
+        assert!(!tree.is_overlay(g2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn at(tree: &mut WidgetTree, g: WidgetId) -> usize {
         tree.get_mut_quiet::<Gallery>(g).unwrap().at
     }
@@ -1210,8 +1484,12 @@ mod tests {
         // Anything else is kept from what's behind.
         assert!(tree.perform_action(&actions::SELECT_ALL).is_some());
         tree.perform_action(&actions::CANCEL);
-        assert!(!tree.is_overlay(g));
+        // The focus goes back at once, and the mouse through it, while it
+        // fades.
         assert_eq!(tree.focused(), Some(root));
+        assert_ne!(tree.hit_test((500.0, 350.0)), Some(g));
+        run(&mut tree);
+        assert!(!tree.is_overlay(g));
     }
 
     /// Turning slides the pictures: the next one comes from the right to
@@ -1313,6 +1591,7 @@ mod tests {
             &mut tree,
             Rect::new(parts.stage.x + 1.0, parts.stage.y + 1.0, 1.0, 1.0),
         );
+        run(&mut tree);
         assert!(!tree.is_overlay(g));
         assert!(acts.borrow().is_empty());
     }

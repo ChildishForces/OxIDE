@@ -365,6 +365,7 @@ pub fn page(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
     let swipe = motion::SPRING_SWIPE;
     let widen = motion::SPRING_WIDEN;
     let page = motion::SPRING_PAGE;
+    let lift = motion::SPRING_LIFT;
     let popup = motion::SPRING_POPUP;
     let wheel = motion::MOMENTUM_WHEEL;
     let flick = motion::MOMENTUM_FLICK;
@@ -405,6 +406,15 @@ pub fn page(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
                 format!("settles in ≈ {}", shown(page.settle())),
             ],
             "A gallery's pictures sliding as one turns to the next",
+        ),
+        (
+            Demo::Spring(lift),
+            "SPRING_LIFT",
+            vec![
+                format!("stiffness {}", lift.stiffness),
+                format!("settles in ≈ {}", shown(lift.settle())),
+            ],
+            "A thumbnail growing into a gallery's picture and back",
         ),
         (
             Demo::Spring(swipe),

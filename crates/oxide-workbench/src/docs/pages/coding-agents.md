@@ -129,7 +129,7 @@ In the gallery:
 - **{{keys:moveLeft}}** and **{{keys:moveRight}}**, or the buttons at its sides, go to the previous and next picture or video in the session, oldest first; the top bar says which one it is ("3 of 7").
 - A video plays as it opens: click it, or press **Space**, to pause and play it, and drag the bar under it to move through it.
 - The buttons at the top right open the file in an editor tab (a picture), in your system's app for it, or show it in the Finder.
-- **Escape**, the close button or a click outside the picture closes it.
+- **Escape**, the close button or a click outside the picture closes it, and the picture goes back to its thumbnail in the chat.
 
 The agent can show you pictures and videos too, such as a screenshot or screen recording of the app it changed: they show as thumbnails on its side of the chat, where it showed them, and open the same way. It shows them with the IDE's `show_media` tool (below), or by sending a picture in its message. They stay in sight when the turn's work folds into one line.
 
