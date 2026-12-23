@@ -989,6 +989,13 @@ impl FoldLine {
 }
 
 impl Widget for FoldLine {
+    /// The pointing hand on a line that folds, as a `Disclosure`.
+    fn mouse_cursor(&self, _frame: Rect, _pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        self.open
+            .is_some()
+            .then_some(winit::window::CursorIcon::Pointer)
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,

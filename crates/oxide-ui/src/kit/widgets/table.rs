@@ -829,6 +829,17 @@ fn compare(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 impl Widget for TableView {
+    /// The I-beam over the cell being edited.
+    fn mouse_cursor(&self, frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        let (at, _) = self.editing.as_ref()?;
+        let body = self.body(frame);
+        let over = |r: Rect| pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h;
+        (over(body)
+            && over(self.cell_rect(frame, *at))
+            && !self.bars.hit(&self.geometry(frame), pos))
+        .then_some(winit::window::CursorIcon::Text)
+    }
+
     fn theme_changed(&mut self) {
         self.shaped.clear();
         self.shaped_headers.clear();

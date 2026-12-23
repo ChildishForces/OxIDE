@@ -110,6 +110,11 @@ impl InlineEdit {
 }
 
 impl Widget for InlineEdit {
+    /// The I-beam over its text.
+    fn mouse_cursor(&self, _frame: Rect, _pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        Some(winit::window::CursorIcon::Text)
+    }
+
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.shaped = None;

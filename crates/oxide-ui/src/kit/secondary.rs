@@ -177,7 +177,6 @@ pub struct WindowFrame {
     /// Resizing: the edges, where the press was on screen, and the
     /// window's frame then (logical px).
     grab: Option<(Edges, (f32, f32), Rect)>,
-    hover: Edges,
 }
 
 /// How far into and out of the content's edge the resize band reaches.
@@ -191,7 +190,6 @@ impl WindowFrame {
             min,
             bounds: Rect::default(),
             grab: None,
-            hover: Edges::default(),
         }
     }
 
@@ -233,6 +231,16 @@ fn screen_frame(w: &winit::window::Window) -> Option<Rect> {
 }
 
 impl super::Widget for WindowFrame {
+    /// An edge's or corner's resize cursor.
+    fn mouse_cursor(&self, _frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        // Resizing moves the edges from under the press: its own then.
+        let e = match self.grab {
+            Some((e, ..)) => e,
+            None => self.edges_at(pos),
+        };
+        e.any().then(|| e.cursor())
+    }
+
     fn style(&self) -> taffy::Style {
         let m = taffy::LengthPercentage::length(self.margin);
         taffy::Style {
@@ -265,29 +273,7 @@ impl super::Widget for WindowFrame {
         use super::Event;
         self.bounds = cx.bounds();
         match event {
-            Event::MouseMoved { pos } if self.grab.is_none() => {
-                let e = self.edges_at(*pos);
-                if e != self.hover {
-                    self.hover = e;
-                    if let Some(w) = cx.window() {
-                        w.set_cursor(if e.any() {
-                            e.cursor()
-                        } else {
-                            winit::window::CursorIcon::Default
-                        });
-                    }
-                }
-                true
-            }
-            Event::MouseExited if self.grab.is_none() => {
-                if self.hover.any()
-                    && let Some(w) = cx.window()
-                {
-                    w.set_cursor(winit::window::CursorIcon::Default);
-                }
-                self.hover = Edges::default();
-                true
-            }
+            Event::MouseMoved { .. } | Event::MouseExited if self.grab.is_none() => true,
             Event::MouseDown { pos, .. } => {
                 let e = self.edges_at(*pos);
                 let Some(frame) = cx.window().and_then(screen_frame) else {

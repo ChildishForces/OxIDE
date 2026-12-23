@@ -2731,6 +2731,13 @@ impl Chip {
 }
 
 impl Widget for Chip {
+    /// The pointing hand, where a click does something.
+    fn mouse_cursor(&self, _frame: Rect, _pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        self.on_click
+            .is_some()
+            .then_some(winit::window::CursorIcon::Pointer)
+    }
+
     fn theme_changed(&mut self) {
         self.shaped = None;
     }
@@ -2804,17 +2811,11 @@ impl Widget for Chip {
                     self.hover = true;
                     cx.set_needs_display();
                 }
-                if let Some(w) = cx.window() {
-                    w.set_cursor(winit::window::CursorIcon::Pointer);
-                }
                 true
             }
             Event::MouseExited => {
                 self.hover = false;
                 cx.set_needs_display();
-                if let Some(w) = cx.window() {
-                    w.set_cursor(winit::window::CursorIcon::Default);
-                }
                 true
             }
             Event::MouseDown { .. } => {

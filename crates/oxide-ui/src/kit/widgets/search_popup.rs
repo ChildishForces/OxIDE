@@ -665,6 +665,16 @@ impl SearchPopup {
 }
 
 impl Widget for SearchPopup {
+    /// The I-beam over its field, but for the buttons in it.
+    fn mouse_cursor(&self, _frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        let inside =
+            |r: Rect| pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h;
+        (inside(self.field_rect())
+            && !inside(self.find_window_rect())
+            && !self.filter_rect().is_some_and(inside))
+        .then_some(winit::window::CursorIcon::Text)
+    }
+
     /// The field's buttons (S23).
     fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
         let inside =

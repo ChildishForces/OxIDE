@@ -660,6 +660,13 @@ impl Meter {
 }
 
 impl Widget for Meter {
+    /// The pointing hand, where a click does something.
+    fn mouse_cursor(&self, _frame: Rect, _pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        self.on_click
+            .is_some()
+            .then_some(winit::window::CursorIcon::Pointer)
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,
@@ -719,7 +726,7 @@ impl Widget for Meter {
         Some(self.what.clone())
     }
 
-    fn event(&mut self, cx: &mut oxide_ui::kit::EventCx, event: &oxide_ui::kit::Event) -> bool {
+    fn event(&mut self, _cx: &mut oxide_ui::kit::EventCx, event: &oxide_ui::kit::Event) -> bool {
         let Some(f) = &mut self.on_click else {
             return false;
         };
@@ -729,18 +736,6 @@ impl Widget for Meter {
                 true
             }
             oxide_ui::kit::Event::MouseUp { .. } => true,
-            oxide_ui::kit::Event::MouseEntered | oxide_ui::kit::Event::MouseMoved { .. } => {
-                if let Some(w) = cx.window() {
-                    w.set_cursor(winit::window::CursorIcon::Pointer);
-                }
-                false
-            }
-            oxide_ui::kit::Event::MouseExited => {
-                if let Some(w) = cx.window() {
-                    w.set_cursor(winit::window::CursorIcon::Default);
-                }
-                false
-            }
             _ => false,
         }
     }

@@ -141,6 +141,7 @@ The framework is AppKit-style retained widgets, chosen by the maintainer. A Swif
 
 **Input and accessibility:**
 - **Every widget fills in `accessibility()`.** Virtualized widgets expose rows near the viewport as virtual children.
+- **A widget never sets the mouse cursor:** it answers `Widget::mouse_cursor` (`Text` over selectable text and inputs, `Pointer` over links, `None` over proper buttons), and the tree sets it (D-1798054933).
 - **Text-accepting widgets** return `accepts_text_input() = true` and an `ime_cursor_rect()`.
 
 **Energy:**

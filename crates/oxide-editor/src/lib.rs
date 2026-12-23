@@ -2962,37 +2962,6 @@ impl EditorView {
             .map(|(l, i, _)| (l, i))
     }
 
-    /// The mouse cursor for what's under `pos`, as IntelliJ's: an I-beam
-    /// over text, an arrow over the gutter, scrollbar and sticky headers, a
-    /// pointing hand over a gutter icon, a line number (its breakpoint dot,
-    /// D-243) or a ⌘-hovered link.
-    fn update_cursor(&self, cx: &mut EventCx, pos: (f32, f32)) {
-        use winit::window::CursorIcon;
-        let icon = if self.sticky_at(pos).is_some() {
-            CursorIcon::Default
-        } else if self.marker_at(pos).is_some()
-            || self.change_at(pos).is_some()
-            || self.number_line(pos).is_some()
-            || self.hint_part_at(pos).is_some()
-        {
-            CursorIcon::Pointer
-        } else if self.table_marker_at(pos).is_some() {
-            // IntelliJ's table bars keep the arrow.
-            CursorIcon::Default
-        } else if contains(&self.text_rect(), pos) {
-            if cx.modifiers().super_key() && self.link_candidate.is_some() {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Text
-            }
-        } else {
-            CursorIcon::Default
-        };
-        if let Some(w) = cx.window() {
-            w.set_cursor(icon);
-        }
-    }
-
     /// The lines shown as sticky headers now (D-141), outermost first.
     /// Where the caret was last drawn (window px), for a popup opened
     /// from the keyboard (S19).
@@ -7794,6 +7763,43 @@ impl EditorView {
 }
 
 impl Widget for EditorView {
+    /// As IntelliJ's: an I-beam over text, an arrow over the gutter,
+    /// scrollbars and sticky headers, a pointing hand over a gutter icon, a
+    /// line number (its breakpoint dot, D-243) or a ⌘-hovered link.
+    fn mouse_cursor(&self, _frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        use winit::window::CursorIcon;
+        // Selecting keeps the I-beam, whatever scrolls under the press.
+        if self.dragging {
+            return Some(CursorIcon::Text);
+        }
+        let over = |r: Option<Rect>| r.is_some_and(|r| contains(&r, pos));
+        if self.sticky_at(pos).is_some()
+            || over(self.floating_rect())
+            || over(self.problems_widget())
+            || over(self.h_bar_row())
+        {
+            None
+        } else if self.marker_at(pos).is_some()
+            || self.change_at(pos).is_some()
+            || self.number_line(pos).is_some()
+            || self.hint_part_at(pos).is_some()
+        {
+            Some(CursorIcon::Pointer)
+        } else if self.table_marker_at(pos).is_some() {
+            // IntelliJ's table bars keep the arrow.
+            None
+        } else if contains(&self.text_rect(), pos) {
+            // The candidate is there only while ⌘ is held.
+            Some(if self.link_candidate.is_some() {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::Text
+            })
+        } else {
+            None
+        }
+    }
+
     fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
         if !self.gutter {
             return None;
@@ -10037,8 +10043,6 @@ impl Widget for EditorView {
                     })
                     .map(|(_, i)| *i);
                 self.hover = hover;
-                // After the link candidate is known for this position.
-                self.update_cursor(cx, *pos);
                 true
             }
             Event::MouseExited => {
@@ -10053,9 +10057,6 @@ impl Widget for EditorView {
                 self.hover = None;
                 self.link = None;
                 self.link_candidate = None;
-                if let Some(w) = cx.window() {
-                    w.set_cursor(winit::window::CursorIcon::Default);
-                }
                 true
             }
             Event::FocusGained | Event::FocusLost => {

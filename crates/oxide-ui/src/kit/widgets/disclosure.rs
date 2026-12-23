@@ -134,6 +134,11 @@ impl Disclosure {
 }
 
 impl Widget for Disclosure {
+    /// A link: the pointing hand.
+    fn mouse_cursor(&self, _frame: oxide_render::Rect, _pos: (f32, f32)) -> Option<CursorIcon> {
+        Some(CursorIcon::Pointer)
+    }
+
     fn theme_changed(&mut self) {
         self.shaped_title = None;
         self.shaped_detail = None;
@@ -231,17 +236,11 @@ impl Widget for Disclosure {
                     self.hover = true;
                     cx.set_needs_display();
                 }
-                if let Some(w) = cx.window() {
-                    w.set_cursor(CursorIcon::Pointer);
-                }
                 true
             }
             Event::MouseExited => {
                 self.hover = false;
                 cx.set_needs_display();
-                if let Some(w) = cx.window() {
-                    w.set_cursor(CursorIcon::Default);
-                }
                 true
             }
             Event::MouseDown { .. } => {

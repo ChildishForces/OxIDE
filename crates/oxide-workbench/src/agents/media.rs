@@ -853,6 +853,12 @@ impl MediaStrip {
 }
 
 impl Widget for MediaStrip {
+    /// The pointing hand over a tile.
+    fn mouse_cursor(&self, frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        self.tile_at(pos, (frame.x, frame.y))
+            .map(|_| winit::window::CursorIcon::Pointer)
+    }
+
     fn style(&self) -> oxide_ui::kit::taffy::Style {
         oxide_ui::kit::taffy::Style {
             flex_shrink: 0.0,
@@ -993,13 +999,6 @@ impl Widget for MediaStrip {
                     }
                     self.hovered = at;
                 }
-                if let Some(w) = cx.window() {
-                    w.set_cursor(if at.is_some() {
-                        winit::window::CursorIcon::Pointer
-                    } else {
-                        winit::window::CursorIcon::Default
-                    });
-                }
                 false
             }
             Event::MouseExited => {
@@ -1007,9 +1006,6 @@ impl Widget for MediaStrip {
                     && let Some(r) = self.tiles.get(k)
                 {
                     cx.set_needs_display_in(Rect::new(b.x + r.x, b.y + r.y, r.w, r.h));
-                }
-                if let Some(w) = cx.window() {
-                    w.set_cursor(winit::window::CursorIcon::Default);
                 }
                 false
             }

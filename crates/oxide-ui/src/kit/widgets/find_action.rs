@@ -211,6 +211,11 @@ impl FindAction {
 }
 
 impl Widget for FindAction {
+    /// The I-beam over its field.
+    fn mouse_cursor(&self, frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        (pos.1 < frame.y + INPUT_H).then_some(winit::window::CursorIcon::Text)
+    }
+
     fn style(&self) -> Style {
         Style {
             size: taffy::Size {

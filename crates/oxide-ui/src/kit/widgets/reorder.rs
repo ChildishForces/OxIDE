@@ -230,6 +230,15 @@ fn find_handle(cx: &mut EventCx, id: WidgetId) -> Option<WidgetId> {
 }
 
 impl Widget for DragHandle {
+    /// An open hand; closed while it drags.
+    fn mouse_cursor(&self, _frame: Rect, _pos: (f32, f32)) -> Option<CursorIcon> {
+        Some(if matches!(self.pressed, Some((_, true))) {
+            CursorIcon::Grabbing
+        } else {
+            CursorIcon::Grab
+        })
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,
@@ -281,19 +290,11 @@ impl Widget for DragHandle {
                     self.hover = true;
                     cx.set_needs_display();
                 }
-                if let Some(w) = cx.window() {
-                    w.set_cursor(CursorIcon::Grab);
-                }
                 true
             }
             Event::MouseExited => {
                 self.hover = false;
                 cx.set_needs_display();
-                if self.pressed.is_none()
-                    && let Some(w) = cx.window()
-                {
-                    w.set_cursor(CursorIcon::Default);
-                }
                 true
             }
             Event::MouseDown {
@@ -320,9 +321,6 @@ impl Widget for DragHandle {
                     // Where it is already: no line.
                     let line = (at != i && at != i + 1).then_some(at);
                     Self::set_drop(cx, stack, &items, line);
-                    if let Some(w) = cx.window() {
-                        w.set_cursor(CursorIcon::Grabbing);
-                    }
                 }
                 true
             }
@@ -336,13 +334,6 @@ impl Widget for DragHandle {
                     let at = Self::drop_at(cx, &items, pos.1);
                     let to = if at > i { at - 1 } else { at };
                     Self::move_item(cx, stack, i, to, true);
-                }
-                if let Some(w) = cx.window() {
-                    w.set_cursor(if self.hover {
-                        CursorIcon::Grab
-                    } else {
-                        CursorIcon::Default
-                    });
                 }
                 true
             }

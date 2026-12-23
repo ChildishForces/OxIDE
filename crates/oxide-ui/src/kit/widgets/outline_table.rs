@@ -1048,6 +1048,17 @@ impl OutlineTable {
 }
 
 impl Widget for OutlineTable {
+    /// The I-beam over the cell being edited.
+    fn mouse_cursor(&self, _frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        let e = self.editing.as_ref()?;
+        let (v, c) = self.row_at(pos.1).zip(self.col_at(pos.0))?;
+        (pos.1 >= self.bounds.y + HEADER_H
+            && self.order.get(v) == Some(&e.row)
+            && c == e.col
+            && !self.bars.hit(&self.geometry(), pos))
+        .then_some(winit::window::CursorIcon::Text)
+    }
+
     fn theme_changed(&mut self) {
         self.shaped.clear();
         self.shaped_headers.clear();

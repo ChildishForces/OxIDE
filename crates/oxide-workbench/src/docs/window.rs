@@ -1483,6 +1483,11 @@ impl OutlineItem {
 }
 
 impl Widget for OutlineItem {
+    /// A link: the pointing hand.
+    fn mouse_cursor(&self, _frame: Rect, _pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        Some(winit::window::CursorIcon::Pointer)
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,
@@ -1541,17 +1546,11 @@ impl Widget for OutlineItem {
                     self.hover = true;
                     cx.set_needs_display();
                 }
-                if let Some(w) = cx.window() {
-                    w.set_cursor(winit::window::CursorIcon::Pointer);
-                }
                 true
             }
             Event::MouseExited => {
                 self.hover = false;
                 cx.set_needs_display();
-                if let Some(w) = cx.window() {
-                    w.set_cursor(winit::window::CursorIcon::Default);
-                }
                 true
             }
             Event::MouseDown { .. } => {

@@ -717,6 +717,13 @@ fn contains(r: &Rect, p: (f32, f32)) -> bool {
 }
 
 impl Widget for Stack {
+    /// The pointing hand over a toast's link.
+    fn mouse_cursor(&self, _frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        self.hit_at(pos)
+            .and_then(|(_, link)| link)
+            .map(|_| winit::window::CursorIcon::Pointer)
+    }
+
     fn style(&self) -> Style {
         let (w, h) = self.shared.borrow().size;
         Style {
@@ -974,13 +981,6 @@ impl Widget for Stack {
                         self.hover = h;
                         redraw = true;
                     }
-                    if let Some(w) = cx.window() {
-                        w.set_cursor(if h.is_some_and(|(_, k)| k.is_some()) {
-                            winit::window::CursorIcon::Pointer
-                        } else {
-                            winit::window::CursorIcon::Default
-                        });
-                    }
                 }
                 if redraw {
                     cx.set_needs_display();
@@ -993,9 +993,6 @@ impl Widget for Stack {
                     if self.set_expanded(false) {
                         cx.set_needs_display();
                     }
-                }
-                if let Some(w) = cx.window() {
-                    w.set_cursor(winit::window::CursorIcon::Default);
                 }
                 false
             }

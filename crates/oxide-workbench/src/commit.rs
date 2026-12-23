@@ -998,6 +998,14 @@ impl ChangesList {
 }
 
 impl Widget for ChangesList {
+    /// The pointing hand over a Merge Conflicts link.
+    fn mouse_cursor(&self, _frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        self.links
+            .iter()
+            .any(|(r, _)| pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h)
+            .then_some(winit::window::CursorIcon::Pointer)
+    }
+
     /// The selected row, for the scroll view it's laid out in to follow
     /// the keys (D-1141).
     fn selection_rect(&self) -> Option<oxide_render::Rect> {

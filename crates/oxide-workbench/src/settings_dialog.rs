@@ -1250,6 +1250,11 @@ impl Link {
 }
 
 impl Widget for Link {
+    /// A link: the pointing hand.
+    fn mouse_cursor(&self, _frame: Rect, _pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        Some(winit::window::CursorIcon::Pointer)
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,
@@ -1572,6 +1577,15 @@ impl GroupPage {
 }
 
 impl Widget for GroupPage {
+    /// The pointing hand over a link.
+    fn mouse_cursor(&self, frame: Rect, pos: (f32, f32)) -> Option<winit::window::CursorIcon> {
+        let (x, y) = (pos.0 - frame.x, pos.1 - frame.y);
+        self.rects
+            .iter()
+            .any(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+            .then_some(winit::window::CursorIcon::Pointer)
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,

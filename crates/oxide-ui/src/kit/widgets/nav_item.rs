@@ -50,6 +50,11 @@ impl NavItem {
 }
 
 impl Widget for NavItem {
+    /// A link: the pointing hand.
+    fn mouse_cursor(&self, _frame: oxide_render::Rect, _pos: (f32, f32)) -> Option<CursorIcon> {
+        Some(CursorIcon::Pointer)
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,
@@ -108,17 +113,11 @@ impl Widget for NavItem {
                     self.hover = true;
                     cx.set_needs_display();
                 }
-                if let Some(w) = cx.window() {
-                    w.set_cursor(CursorIcon::Pointer);
-                }
                 true
             }
             Event::MouseExited => {
                 self.hover = false;
                 cx.set_needs_display();
-                if let Some(w) = cx.window() {
-                    w.set_cursor(CursorIcon::Default);
-                }
                 true
             }
             Event::MouseDown { .. } => {

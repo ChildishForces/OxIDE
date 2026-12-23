@@ -10,6 +10,7 @@ use oxide_render::{Rect, Scene, TextSystem};
 use taffy::{AvailableSpace, TaffyTree};
 use winit::event::MouseButton;
 use winit::keyboard::ModifiersState;
+use winit::window::CursorIcon;
 
 use super::{
     AccessCx, Action, Blit, DrawCx, Event, EventCx, MeasureCx, OVERLAY_INSET, OverlayOptions,
@@ -127,6 +128,13 @@ pub struct WidgetTree {
     hover: Option<WidgetId>,
     /// Widget receiving drags until the button is released.
     capture: Option<WidgetId>,
+    /// Where the mouse is, while it's in the window.
+    mouse: Option<(f32, f32)>,
+    /// The widget under the press being captured, and where it was: the
+    /// drag keeps the mouse cursor of what it started on.
+    pressed: Option<(WidgetId, (f32, f32))>,
+    /// The mouse cursor last worked out (D-1798054933).
+    cursor: CursorIcon,
     /// The widget under the last mouse press, until taken (D-1113).
     last_press: Option<WidgetId>,
     /// A press that closed a dropdown by clicking the button that opened
@@ -308,6 +316,9 @@ impl WidgetTree {
             reveal_focus: true,
             hover: None,
             capture: None,
+            mouse: None,
+            pressed: None,
+            cursor: CursorIcon::Default,
             last_press: None,
             swallow_up: false,
             needs_layout: true,
@@ -2348,6 +2359,7 @@ impl WidgetTree {
                 click_count,
             },
         );
+        self.pressed = self.capture.is_some().then_some((hit, pos));
         // A click on nothing focusable that nothing acted on (the
         // background, text) resigns focus (D-282). A button that acts on
         // it (send, +, a picker) keeps it where it was, as does a click
@@ -2361,7 +2373,61 @@ impl WidgetTree {
             self.pending_focus = Some(None);
         }
         self.apply_focus();
+        self.refresh_cursor();
         self.capture.is_some()
+    }
+
+    /// The mouse cursor for what's under the mouse now (D-1798054933).
+    pub fn mouse_cursor(&self) -> CursorIcon {
+        self.cursor
+    }
+
+    /// Ask what's under the mouse for its cursor: the widget hit, then its
+    /// ancestors; the arrow when none has one.
+    fn cursor_now(&mut self) -> CursorIcon {
+        let pressed = self
+            .capture
+            .and(self.pressed)
+            .filter(|(id, _)| self.contains(*id));
+        let (start, pos) = match (pressed, self.mouse) {
+            (Some((id, pos)), _) => (Some(id), pos),
+            (None, Some(pos)) => (self.hit_test(pos), pos),
+            (None, None) => return CursorIcon::Default,
+        };
+        let mut cur = start;
+        while let Some(id) = cur {
+            let Some(node) = self.node(id) else { break };
+            if let Some(icon) = node
+                .widget
+                .as_ref()
+                .and_then(|w| w.mouse_cursor(node.frame, pos))
+            {
+                return icon;
+            }
+            cur = node.parent;
+        }
+        CursorIcon::Default
+    }
+
+    /// Something may have changed under a still mouse (a scroll, a popup
+    /// closing, a widget gone): the cursor set again if it's another now.
+    fn refresh_cursor(&mut self) {
+        let icon = self.cursor_now();
+        if icon != self.cursor {
+            self.set_cursor(icon);
+        }
+    }
+
+    fn set_cursor(&mut self, icon: CursorIcon) {
+        self.cursor = icon;
+        if let Some(w) = &self.window {
+            w.set_cursor(icon);
+            // The window's own applies only while it has the keys and the
+            // mouse is in it: a popup's window (D-427) never has them.
+            if self.mouse.is_some() {
+                crate::platform::show_cursor(icon);
+            }
+        }
     }
 
     /// Whether a press on `hit` is a press on the button that opened
@@ -2414,13 +2480,25 @@ impl WidgetTree {
             return true;
         }
         let target = self.capture.take().or_else(|| self.hit_test(pos));
+        self.pressed = None;
         let handled = target.is_some_and(|t| self.send(t, &Event::MouseUp { pos, button }));
         self.apply_focus();
+        self.refresh_cursor();
         handled
     }
 
     /// Mouse moved. With a captured widget this is a drag.
     pub fn mouse_moved(&mut self, pos: (f32, f32)) -> bool {
+        self.mouse = Some(pos);
+        let handled = self.mouse_moved_to(pos);
+        // Set on every move, changed or not: another window (or AppKit)
+        // may have set its own since.
+        let icon = self.cursor_now();
+        self.set_cursor(icon);
+        handled
+    }
+
+    fn mouse_moved_to(&mut self, pos: (f32, f32)) -> bool {
         if let Some(target) = self.capture {
             let h = self.send(target, &Event::MouseDragged { pos });
             self.apply_focus();
@@ -2632,6 +2710,8 @@ impl WidgetTree {
         if let Some(old) = self.hover.take() {
             self.send(old, &Event::MouseExited);
         }
+        self.mouse = None;
+        self.refresh_cursor();
     }
 
     /// A trackpad gesture began (its fingers went down): its axis is
@@ -3039,6 +3119,15 @@ impl WidgetTree {
     /// drawn: `None` = the whole window; `Some(rects)` = only those rects
     /// (logical px; empty = nothing changed, so no frame is needed).
     pub fn paint(&mut self, scene: &mut Scene, text: &mut TextSystem) -> Option<Vec<Rect>> {
+        let regions = self.paint_damage(scene, text);
+        // After drawing: many widgets place their links as they draw.
+        if self.mouse.is_some() && regions.as_ref().is_none_or(|r| !r.is_empty()) {
+            self.refresh_cursor();
+        }
+        regions
+    }
+
+    fn paint_damage(&mut self, scene: &mut Scene, text: &mut TextSystem) -> Option<Vec<Rect>> {
         let full = Rect::new(0.0, 0.0, self.size.0, self.size.1);
         // Windowed overlays (D-427) that this damage reaches (anywhere:
         // they may be past this window's edges) paint again in theirs.
@@ -4310,6 +4399,79 @@ mod tests {
         assert_eq!(f.tree.focused(), Some(f.b1));
         let log = f.log.borrow().clone();
         assert!(log.contains(&"focus- a".into()) && log.contains(&"focus+ b1".into()));
+    }
+
+    /// A widget with a cursor of its own, over the left half only.
+    struct Cursored(Option<CursorIcon>, f32);
+
+    impl Widget for Cursored {
+        fn style(&self) -> Style {
+            Style {
+                flex_shrink: 0.0,
+                size: taffy::Size {
+                    width: Dimension::length(100.0),
+                    height: Dimension::length(self.1),
+                },
+                ..Default::default()
+            }
+        }
+        fn mouse_cursor(&self, frame: Rect, pos: (f32, f32)) -> Option<CursorIcon> {
+            self.0.filter(|_| pos.0 < frame.x + frame.w / 2.0)
+        }
+        fn draw(&mut self, _cx: &mut DrawCx) {}
+        fn event(&mut self, _cx: &mut EventCx, event: &Event) -> bool {
+            matches!(event, Event::MouseDown { .. })
+        }
+        crate::impl_as_any!();
+    }
+
+    /// The mouse cursor is always what's under the mouse's: it never stays
+    /// behind when the mouse, or the widget that gave it, goes.
+    #[test]
+    fn the_mouse_cursor_follows_what_is_under_it() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(crate::kit::widgets::Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let resize = tree.add_child(root, Cursored(Some(CursorIcon::RowResize), 20.0));
+        let text = tree.add_child(root, Cursored(Some(CursorIcon::Text), 20.0));
+        tree.add_child(text, Cursored(None, 10.0));
+        let mut ts = TextSystem::new();
+        let mut frame = |tree: &mut WidgetTree| {
+            tree.layout((200.0, 200.0), 1.0, &mut ts);
+            tree.paint(&mut Scene::new(1.0), &mut ts);
+        };
+        frame(&mut tree);
+        assert_eq!(tree.mouse_cursor(), CursorIcon::Default);
+        tree.mouse_moved((10.0, 10.0));
+        assert_eq!(tree.mouse_cursor(), CursorIcon::RowResize);
+        // One without its own has its parent's.
+        tree.mouse_moved((10.0, 25.0));
+        assert_eq!(tree.mouse_cursor(), CursorIcon::Text);
+        // By place within one widget, and over none.
+        tree.mouse_moved((90.0, 25.0));
+        assert_eq!(tree.mouse_cursor(), CursorIcon::Default);
+        tree.mouse_moved((10.0, 100.0));
+        assert_eq!(tree.mouse_cursor(), CursorIcon::Default);
+
+        // A drag keeps the cursor it started with, until it's let go.
+        tree.mouse_moved((10.0, 10.0));
+        tree.mouse_down((10.0, 10.0), MouseButton::Left, 1);
+        tree.mouse_moved((10.0, 25.0));
+        assert_eq!(tree.mouse_cursor(), CursorIcon::RowResize);
+        tree.mouse_up((10.0, 25.0), MouseButton::Left);
+        assert_eq!(tree.mouse_cursor(), CursorIcon::Text);
+
+        // The widget under a still mouse goes: the next one's shows.
+        tree.mouse_moved((10.0, 10.0));
+        tree.remove(resize);
+        frame(&mut tree);
+        assert_eq!(tree.mouse_cursor(), CursorIcon::Text);
+
+        tree.mouse_left_window();
+        assert_eq!(tree.mouse_cursor(), CursorIcon::Default);
     }
 
     #[test]
