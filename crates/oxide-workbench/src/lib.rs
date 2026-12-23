@@ -1452,7 +1452,8 @@ type MenuQueue = Rc<RefCell<Vec<(PathBuf, (f32, f32))>>>;
 /// Recent Files' or Bookmarks' open popup (D-251), and each row's file
 /// and line.
 type OpenList = (list_popup::ListPopup, Vec<(PathBuf, Option<usize>)>);
-/// Rows dropped on folders in the project tree (D-248): file, folder.
+/// Rows dropped on folders in the project tree (D-248), or files from
+/// other apps dropped there (D-1797977211): files, folder.
 type DropQueue = Rc<RefCell<Vec<(Vec<PathBuf>, PathBuf)>>>;
 /// Rows dragged out of the project tree and where they were let go (S12).
 type DropOutQueue = Rc<RefCell<Vec<(Vec<PathBuf>, (f32, f32))>>>;
@@ -1874,6 +1875,8 @@ pub struct WorkbenchHandle {
     /// Rows dragged out of the project tree, and where they were let go
     /// (window px): on a terminal, their paths typed there (S12).
     drop_out_queue: DropOutQueue,
+    /// Files from other apps dropped on folders there: copied in.
+    files_queue: DropQueue,
     /// Files to open at a position, navigating.
     goto_queue: Rc<RefCell<Vec<Goto>>>,
 }
@@ -1889,6 +1892,12 @@ impl WorkbenchHandle {
     /// there (D-248).
     pub fn project_drop(&self, paths: Vec<PathBuf>, dir: PathBuf) {
         self.drop_queue.borrow_mut().push((paths, dir));
+    }
+
+    /// Files from another app dropped on a folder in the project tree:
+    /// copied there (D-1797977211).
+    pub fn project_files(&self, files: Vec<PathBuf>, dir: PathBuf) {
+        self.files_queue.borrow_mut().push((files, dir));
     }
 
     /// Files or folders dragged out of the project tree and let go at
@@ -2973,6 +2982,10 @@ pub struct Workbench {
     move_flow: Option<MoveFlow>,
     /// Moving files and folders from the Project tool window (D-612).
     files_flow: Option<FilesFlow>,
+    /// Files dropped in from another app being copied (D-1797977211).
+    copy_flow: Option<file_drops::CopyFlow>,
+    /// What was just copied in, selected once the tree has it.
+    copied_in: Option<PathBuf>,
     /// Local History (D-219): revisions kept, each editor's saved text as
     /// last kept, and the revisions popup (a revision, and whether to
     /// revert to it rather than compare).
@@ -5349,6 +5362,8 @@ impl Workbench {
             live_templates: live_templates::Engine::default(),
             move_flow: None,
             files_flow: None,
+            copy_flow: None,
+            copied_in: None,
             history: history::History::default(),
             history_jobs: Default::default(),
             folder_history: None,
@@ -8066,6 +8081,12 @@ impl Workbench {
         for (paths, dir) in drops {
             self.move_into(tree, paths, dir);
         }
+        let files: Vec<(Vec<PathBuf>, PathBuf)> =
+            self.handle.files_queue.borrow_mut().drain(..).collect();
+        for (files, dir) in files {
+            self.copy_in(files, dir);
+        }
+        self.run_copy_in(tree);
         let outs: Vec<(Vec<PathBuf>, (f32, f32))> =
             self.handle.drop_out_queue.borrow_mut().drain(..).collect();
         for (paths, at) in outs {
@@ -23352,6 +23373,7 @@ impl Workbench {
         self.pv.full_tree = None;
         self.pv.scoped_for = None;
         self.pv.generation += 1;
+        self.select_copied_in(tree);
     }
 
     /// Changes on disk from other apps (D-117): swap in the rescanned
@@ -27284,6 +27306,8 @@ impl Workbench {
                     }
                     Err(e) => self.notice = Some(format!("Share on GitHub: {}", first_line(&e))),
                 },
+                git::Done::CopyInPlanned(plan) => self.copy_in_planned(tree, plan),
+                git::Done::CopiedIn(done) => self.copied_in(tree, done),
                 git::Done::ShareFiles(made, files) => self.ask_share_files(tree, made, files),
                 git::Done::ImagePopup {
                     editor,
@@ -35207,6 +35231,7 @@ impl Workbench {
                 fraction: (total > 0).then(|| done as f32 / total as f32),
             });
         }
+        running.extend(self.copy_flow.as_ref().and_then(|f| f.progress()));
         self.background.sync(tree, running);
         // Language Services (D-1120): the status bar's button and popup,
         // and the tool window's servers when they change.
@@ -38853,6 +38878,7 @@ impl WindowDelegate for Workbench {
         tree: &mut WidgetTree,
         path: std::path::PathBuf,
         pos: Option<(f32, f32)>,
+        own: bool,
     ) -> bool {
         // On a terminal: its path typed there, or a session in it (S12).
         if let Some(at) = pos
@@ -38863,8 +38889,19 @@ impl WindowDelegate for Workbench {
         if self.agents.drop_file(tree, path.clone(), pos) {
             return true;
         }
-        // On an editor: what its language makes of it, else opened (S25).
-        self.drop_into_editor(tree, &path, pos, true)
+        // On an editor: what its language makes of it, else opened (S25);
+        // the project's own let go elsewhere is a drag given up.
+        self.drop_into_editor(tree, &path, pos, !own)
+    }
+
+    /// Other apps read the files from disk: what's on screen goes there.
+    fn files_dragged_out(&mut self, tree: &mut WidgetTree, files: &[PathBuf]) {
+        for f in files {
+            self.editors.save_under(tree, f);
+            for g in &mut self.other_groups {
+                g.save_under(tree, f);
+            }
+        }
     }
 
     fn key_hint(&mut self, tree: &mut WidgetTree, hint: Option<String>) {
@@ -53203,6 +53240,60 @@ but your token has only been granted the: ['repo'] scopes."
         wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.join("moved")));
         assert!(dir.join("moved/c.txt").is_file() && !dir.join("c.txt").exists());
         assert_eq!(wb.file_clipboard, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files from another app dropped in the project tree (D-1797977211):
+    /// copied, the originals left; a name taken is asked about, Skip
+    /// leaving what's there and Overwrite replacing it.
+    #[test]
+    fn files_dropped_in_the_tree_are_copied() {
+        let (mut tree, mut wb, dir) = bench();
+        let out = std::env::temp_dir().join(format!("oxide-dropped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(out.join("pics")).unwrap();
+        std::fs::write(out.join("pics/p.txt"), "p").unwrap();
+        std::fs::write(out.join("a.txt"), "theirs\n").unwrap();
+        fn settle(wb: &mut Workbench, tree: &mut WidgetTree) {
+            let start = std::time::Instant::now();
+            while matches!(
+                wb.copy_flow,
+                Some(file_drops::CopyFlow::Planning | file_drops::CopyFlow::Copying)
+            ) {
+                assert!(start.elapsed().as_secs() < 20, "the copy never ended");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                wb.run_git(tree);
+            }
+        }
+        let answer = |wb: &mut Workbench, tree: &mut WidgetTree, n: usize| {
+            let Some(file_drops::CopyFlow::Asking { choice, .. }) = &wb.copy_flow else {
+                panic!("the question")
+            };
+            choice.set(Some(n));
+            wb.run_context_menus(tree);
+            settle(wb, tree);
+        };
+        let a = std::fs::read_to_string(dir.join("a.txt")).unwrap();
+        let read = |p: &str| std::fs::read_to_string(dir.join(p)).unwrap();
+        for (n, then) in [(1, a.as_str()), (0, "theirs\n")] {
+            let files = vec![out.join("pics"), out.join("a.txt")];
+            wb.handle().project_files(files, dir.clone());
+            wb.run_context_menus(&mut tree);
+            settle(&mut wb, &mut tree);
+            assert_eq!(read("a.txt"), a, "asked first");
+            if n == 0 {
+                // pics/p.txt is there too now: the first asked about.
+                answer(&mut wb, &mut tree, 1);
+            }
+            answer(&mut wb, &mut tree, n);
+            assert!(wb.copy_flow.is_none());
+            assert_eq!(
+                (read("a.txt").as_str(), read("pics/p.txt").as_str()),
+                (then, "p")
+            );
+        }
+        assert!(out.join("a.txt").is_file() && out.join("pics/p.txt").is_file());
+        let _ = std::fs::remove_dir_all(&out);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

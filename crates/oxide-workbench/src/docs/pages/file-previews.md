@@ -78,7 +78,7 @@ With the caret on the path of an image in a file (an `src="…"`, a stylesheet's
 
 ## Dropping files into the editor
 
-Drag a file from the Project view, or from another app, onto an editor. If the file's language knows what to make of it, that goes in where you let go: in an HTML file, a tag for it, and in Markdown, a link to it. Otherwise the file opens in a tab of its own, which is also what happens when you drop a file from another app anywhere else in the window.
+Drag a file from the Project view, or from another app, onto an editor. If the file's language knows what to make of it, that goes in where you let go: in an HTML file, a tag for it, and in Markdown, a link to it. Otherwise the file opens in a tab of its own, which is also what happens when you drop a file from another app elsewhere in the window. On the Project view, it's [copied into the project](doc:project-view#dragging-files-between-apps).
 
 ## Tables for comma- and tab-separated files
 

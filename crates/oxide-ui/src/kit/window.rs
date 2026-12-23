@@ -4,6 +4,7 @@
 //! runs the Tab key loop, keeps IME state in sync with the first responder,
 //! and reports only the damaged region to the host for partial redraw.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use oxide_render::{Color, Quad, Rect};
@@ -13,7 +14,8 @@ use super::menu::NativeMenu;
 use super::widgets::find_action::{self, FindActionEntry};
 use super::widgets::search_popup::SearchScope;
 use super::{
-    Action, ActionRegistry, Event, Keymap, Keystroke, MenuBar, Resolved, WidgetId, WidgetTree,
+    Action, ActionRegistry, Event, FileDrag, Keymap, Keystroke, MenuBar, Resolved, WidgetId,
+    WidgetTree,
 };
 use crate::host::{Cx, PaintCx, View};
 
@@ -95,16 +97,24 @@ pub trait WindowDelegate: 'static {
         false
     }
 
-    /// A file dragged in from another app dropped at `pos` (logical px;
-    /// `None` if unknown). Called once per file. Return true if taken.
+    /// A file dropped at `pos` (logical px; `None` if unknown) that no
+    /// widget there took. `own`: from OxIDE's own drag, not another app's.
+    /// Called once per file. Return true if taken.
     fn file_dropped(
         &mut self,
         tree: &mut WidgetTree,
         path: std::path::PathBuf,
         pos: Option<(f32, f32)>,
+        own: bool,
     ) -> bool {
-        let _ = (tree, path, pos);
+        let _ = (tree, path, pos, own);
         false
+    }
+
+    /// Files are being dragged out of the window, to another app: last
+    /// chance to write what they should hold.
+    fn files_dragged_out(&mut self, tree: &mut WidgetTree, files: &[std::path::PathBuf]) {
+        let _ = (tree, files);
     }
 
     /// A two-stroke shortcut's first stroke was pressed: what it waits for
@@ -256,6 +266,9 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     chord_hint_stale: bool,
     last_click: Option<(Instant, (f32, f32), u8)>,
     buttons_down: u8,
+    /// Files dragged over the window, and those let go, for the next frame.
+    files_over: Option<Rc<FileDrag>>,
+    files_dropped: Vec<std::path::PathBuf>,
     ime_allowed: bool,
     ime_rect: Option<Rect>,
     /// `(when, rects)` of recent repaints (`None` = full), for stats.
@@ -375,6 +388,8 @@ impl<D: WindowDelegate> KitWindow<D> {
             chord_hint_stale: false,
             last_click: None,
             buttons_down: 0,
+            files_over: None,
+            files_dropped: Vec::new(),
             ime_allowed: false,
             ime_rect: None,
             repaints: Vec::new(),
@@ -396,6 +411,57 @@ impl<D: WindowDelegate> KitWindow<D> {
             overlay_wins: Vec::new(),
             overlay_requests: Vec::new(),
             overlay_mode_set: false,
+        }
+    }
+
+    /// Files dropped since the last frame, and those held over the window
+    /// (D-1797977211). A drag from another app moves no cursor events, so
+    /// where it is is asked each frame while it's here; whether it is.
+    fn run_file_drag(&mut self, cx: &mut Cx) -> bool {
+        if !self.files_dropped.is_empty() {
+            let own = match self.files_over.take() {
+                Some(d) => d.own,
+                None => crate::platform::own_file_drag(),
+            };
+            let files = std::mem::take(&mut self.files_dropped);
+            let drag = Rc::new(FileDrag { files, own });
+            let pos = cx.cursor;
+            if !pos.is_some_and(|p| self.tree.files_dropped(p, &drag)) {
+                for f in &drag.files {
+                    self.delegate
+                        .file_dropped(&mut self.tree, f.clone(), pos, own);
+                }
+            }
+            return false;
+        }
+        let Some(drag) = self.files_over.clone() else {
+            return false;
+        };
+        let live = !crate::host::headless();
+        if live && let Some(pos) = crate::zoom::mouse_in_window(&cx.window) {
+            cx.cursor = Some(pos);
+        }
+        self.tree.files_over(cx.cursor, &drag);
+        // Followed while the button's down; let go, its drop or its going
+        // is an event.
+        live && crate::platform::file_drag_held()
+    }
+
+    /// A widget's drag of files whose mouse is over another window: the
+    /// system's from here, so any app can take them.
+    fn hand_drag_over(&mut self, cx: &mut Cx) {
+        let Some(files) = &self.tree.dragged_files else {
+            return;
+        };
+        if crate::host::headless() || crate::platform::pointer_over(&cx.window) {
+            return;
+        }
+        let files = files.clone();
+        self.delegate.files_dragged_out(&mut self.tree, &files);
+        if crate::platform::drag_files(&cx.window, &files) {
+            self.tree.drag_taken();
+            // The system's drag takes the button's release.
+            self.buttons_down = 0;
         }
     }
 
@@ -520,6 +586,13 @@ impl<D: WindowDelegate> KitWindow<D> {
                 }
             }
             WindowEvent::CursorLeft { .. } => o.cursor = None,
+            // Files dragged over it, or let go there.
+            WindowEvent::HoveredFile(_) | WindowEvent::DroppedFile(_) => {
+                if let Some(pos) = crate::zoom::mouse_in_window(&cx.window) {
+                    cx.cursor = Some(pos);
+                }
+            }
+            WindowEvent::HoveredFileCancelled => {}
             _ => return,
         }
         self.event(cx, event);
@@ -723,11 +796,12 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 cx.request_redraw();
             }
         }
+        let dragging = self.run_file_drag(cx);
         let t0 = Instant::now();
         let driving = self.delegate.update(&mut self.tree, cx, dt);
         let t1 = Instant::now();
         let benching = self.bench_step(cx);
-        let mut animating = self.tree.update(dt) || driving || benching;
+        let mut animating = self.tree.update(dt) || driving || benching || dragging;
         if crate::host::trace_stalls() {
             let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1000.0;
             let t2 = Instant::now();
@@ -940,6 +1014,7 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 let Some(pos) = cx.cursor else { return };
                 let before = self.tree.hovered();
                 let handled = self.tree.mouse_moved(pos);
+                self.hand_drag_over(cx);
                 if self.tree.hovered() != before {
                     self.delegate.hover_changed(&mut self.tree);
                 }
@@ -1085,9 +1160,27 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 if self.log_actions {
                     eprintln!("drop {} at {:?}", path.display(), cx.cursor);
                 }
-                self.delegate
-                    .file_dropped(&mut self.tree, path.clone(), cx.cursor)
+                // One event a file: all of them together at the next frame.
+                self.files_dropped.push(path.clone());
+                true
             }
+            WindowEvent::HoveredFile(path) => {
+                let drag = self.files_over.get_or_insert_with(|| {
+                    Rc::new(FileDrag {
+                        files: Vec::new(),
+                        own: crate::platform::own_file_drag(),
+                    })
+                });
+                Rc::make_mut(drag).files.push(path.clone());
+                true
+            }
+            WindowEvent::HoveredFileCancelled => match self.files_over.take() {
+                Some(drag) => {
+                    self.tree.files_over(None, &drag);
+                    true
+                }
+                None => false,
+            },
             _ => false,
         };
         // Actions widgets asked the window to run (e.g. Find Action).

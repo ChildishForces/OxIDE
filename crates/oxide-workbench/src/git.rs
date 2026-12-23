@@ -70,6 +70,9 @@ enum Job {
 
 /// What comes back.
 pub enum Done {
+    /// Files dropped into the project looked over, then copied in.
+    CopyInPlanned(crate::file_drops::CopyPlan),
+    CopiedIn(crate::file_drops::CopiedIn),
     /// An image a file names, decoded for Quick Definition's popup (S25):
     /// the editor, its version and caret when asked.
     ImagePopup {
