@@ -26,7 +26,7 @@ use oxide_companion_proto::tls::P256Key;
 
 use crate::net::{self, Cancel, Link, SETUP_TIMEOUT};
 use crate::types::*;
-use crate::{CompanionError, EnclaveKey, Key, KeyError, hello_refused};
+use crate::{CompanionError, EnclaveKey, Key, KeyError, hello_refused, other_version};
 
 /// Hears what the Mac sends, on the connection's thread. Implementations
 /// hand it to the UI's thread; only [`revoked`](Self::revoked) must do its
@@ -324,9 +324,9 @@ impl Connection {
                 link.close();
                 return Err(hello_refused(reason));
             }
-            Ok(ToPhone::Welcome { .. }) => {
+            Ok(ToPhone::Welcome { protocol, .. }) => {
                 link.close();
-                return Err(CompanionError::OtherVersion);
+                return Err(other_version(protocol));
             }
             Ok(_) => {
                 link.close();
@@ -792,6 +792,8 @@ impl Owner {
             ToPhone::Welcome { .. } | ToPhone::Paired { .. } => {
                 return Err(protocol("an unexpected message"));
             }
+            // `next_message` skips them.
+            ToPhone::Unknown => {}
         }
         Ok(())
     }

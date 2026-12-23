@@ -100,6 +100,7 @@ pub(crate) fn refusal_text(r: &Refusal) -> String {
         Refusal::UnknownSession {} => "unknown session".into(),
         Refusal::UnknownRequest {} => "unknown request".into(),
         Refusal::RateLimited {} => "rate limited".into(),
+        Refusal::Unsupported {} => "not known to this version".into(),
         Refusal::Failed { message } => format!("failed: {message}"),
     }
 }
@@ -165,6 +166,7 @@ impl ActSummary {
                 }
             }
             ActKind::Stop {} => s.kind = "stop",
+            ActKind::Unknown => s.kind = "unknown",
             ActKind::EditQueued { prompt, text } => {
                 s.kind = "edit_queued";
                 s.request = Some(prompt.to_string());

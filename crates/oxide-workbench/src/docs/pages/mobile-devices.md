@@ -64,7 +64,12 @@ To make a long list shorter, tap a project's heading: its sessions collapse into
 
 The dot at the top left of the list shows the connection to your Mac: filled when connected, a ring when not. Tap it to see why your Mac can't be reached, and tap **Try Again** to connect at once.
 
-If the app says that OxIDE on your Mac and the app are versions that can't work together, one is newer than the other: update both, and restart OxIDE if it was open. The phone stays paired.
+OxIDE and the app don't have to be the same age: most updates to one work with the other as it is. When they can't work together, the app says which is behind:
+
+- **OxIDE on your Mac is too new for this version of the app:** update the app on your phone.
+- **OxIDE on your Mac is too old for this version of the app:** update OxIDE, and restart it if it was open.
+
+The phone stays paired.
 
 Tap a session that's closed on your Mac and its agent loads it there, without adding a tab to your editor. That can take a few seconds; meanwhile the app shows its saved copy, if you've read the session on this phone before. A session whose project you haven't trusted on your Mac doesn't open from a phone. If no project is open on your Mac, open one first.
 

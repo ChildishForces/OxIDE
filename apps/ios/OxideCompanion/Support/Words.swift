@@ -24,8 +24,10 @@ extension CompanionError {
             "Something answered at your Mac's address, but it isn't the Mac this iPhone paired with. Nothing was sent."
         case .Protocol(let message):
             "The connection was closed because of an unexpected message (\(message))."
-        case .OtherVersion:
-            "OxIDE on your Mac and this app are versions that can't work together. Update OxIDE on your Mac and this app to their latest versions."
+        case .MacTooNew:
+            "OxIDE on your Mac is too new for this version of the app. Update this app to connect."
+        case .MacTooOld:
+            "OxIDE on your Mac is too old for this version of the app. Update OxIDE on your Mac to connect."
         case .Closed(let reason):
             reason.plainWords
         case .Revoked:
@@ -72,6 +74,8 @@ extension Refusal {
             "That was already answered, or is no longer waiting."
         case .rateLimited:
             "Too many actions too quickly. Wait a moment and try again."
+        case .unsupported:
+            "OxIDE on your Mac is too old to do this. Update it, then try again."
         case .failed(let message):
             "Your Mac couldn't do it: \(message)"
         }

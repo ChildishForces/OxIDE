@@ -690,6 +690,9 @@ impl From<pm::Entry> for Entry {
             },
             B::Usage { used, size } => EntryBody::Usage { used, size },
             B::Notice { text } => EntryBody::Notice { text },
+            B::Unknown => EntryBody::Notice {
+                text: "Update this app to see what's here.".into(),
+            },
         };
         Self { id: e.id, body }
     }
@@ -958,14 +961,20 @@ pub enum Scope {
 /// Why the Mac didn't do an act.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Refusal {
-    Scope { needed: Scope },
+    Scope {
+        needed: Scope,
+    },
     NotAllowed,
     BadSignature,
     StaleNonce,
     UnknownSession,
     UnknownRequest,
     RateLimited,
-    Failed { message: String },
+    /// The Mac's OxIDE is older than the app and doesn't know the act.
+    Unsupported,
+    Failed {
+        message: String,
+    },
 }
 
 impl From<pm::Refusal> for Refusal {
@@ -986,6 +995,7 @@ impl From<pm::Refusal> for Refusal {
             pm::Refusal::UnknownSession {} => Refusal::UnknownSession,
             pm::Refusal::UnknownRequest {} => Refusal::UnknownRequest,
             pm::Refusal::RateLimited {} => Refusal::RateLimited,
+            pm::Refusal::Unsupported {} => Refusal::Unsupported,
             pm::Refusal::Failed { message } => Refusal::Failed { message },
         }
     }

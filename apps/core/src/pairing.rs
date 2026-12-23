@@ -13,7 +13,9 @@ use oxide_companion_proto::pairing::{self, Invite};
 use oxide_companion_proto::tls::P256Key;
 
 use crate::net::{self, Cancel, SETUP_TIMEOUT};
-use crate::{CompanionError, EnclaveKey, Key, PairedMac, hello_refused, read_invite};
+use crate::{
+    CompanionError, EnclaveKey, Key, PairedMac, hello_refused, other_version, read_invite,
+};
 
 /// How long the phone waits for the user to approve on the Mac: the
 /// Mac's own limit is two minutes, so a little longer.
@@ -119,7 +121,7 @@ impl Pairing {
                 scopes,
             } if protocol == PROTOCOL && scopes == PScopes::default() => mac,
             ToPhone::Welcome { protocol, .. } if protocol != PROTOCOL => {
-                return Err(CompanionError::OtherVersion);
+                return Err(other_version(protocol));
             }
             ToPhone::Welcome { .. } => {
                 return Err(CompanionError::Protocol {

@@ -121,6 +121,15 @@ pub enum ActKind {
         file: String,
         change: PreviewChange,
     },
+    /// A kind this side doesn't know, from a newer app: refused
+    /// ([`crate::msg::Refusal::Unsupported`]) before anything else is
+    /// checked. Never signed, and never passes [`verify`].
+    ///
+    /// Everything else in an act is strict: a field ignored here would be
+    /// one the owner signed and the Mac dropped. What an act does changes
+    /// with a new kind, not a new field.
+    #[serde(other)]
+    Unknown,
 }
 
 /// As the Preview window's own controls do.
@@ -174,7 +183,8 @@ impl ActKind {
             | ActKind::RemoveQueued { .. }
             | ActKind::SetModel { .. }
             | ActKind::NewSession { .. } => Scope::Prompt,
-            ActKind::SetMode { .. } => Scope::Modes,
+            // Refused before its scope matters; the least given if not.
+            ActKind::SetMode { .. } | ActKind::Unknown => Scope::Modes,
         }
     }
 }
@@ -192,6 +202,7 @@ pub struct SignedAct {
 impl Validate for Act {
     fn validate(&self) -> Result<(), Error> {
         match (&self.kind, &self.session) {
+            (ActKind::Unknown, None) => {}
             (
                 ActKind::NewSession { .. }
                 | ActKind::AnswerAsk { .. }
@@ -239,7 +250,10 @@ impl Validate for Act {
                 }
                 check_text(text, MAX_TEXT, "prompt")
             }
-            ActKind::Stop {} | ActKind::SendQueued { .. } | ActKind::RemoveQueued { .. } => Ok(()),
+            ActKind::Stop {}
+            | ActKind::SendQueued { .. }
+            | ActKind::RemoveQueued { .. }
+            | ActKind::Unknown => Ok(()),
             ActKind::EditQueued { text, .. } => {
                 if text.trim().is_empty() {
                     return Err(Error::Invalid("an empty prompt".into()));
@@ -390,6 +404,8 @@ pub fn signed_bytes(act: &Act, mac: &[u8; 32], device: &[u8; 32]) -> Vec<u8> {
             w.tag(13);
             w.u64(*prompt);
         }
+        // Never signed or verified.
+        ActKind::Unknown => w.tag(0),
     }
     w.0
 }
@@ -412,6 +428,13 @@ impl Writer {
     }
 }
 
+fn known(act: &Act) -> Result<(), Error> {
+    match act.kind {
+        ActKind::Unknown => Err(Error::Invalid("an act of an unknown kind".into())),
+        _ => Ok(()),
+    }
+}
+
 /// Signs an act with the device's act key (on the phone, the enclave asks
 /// for Face ID here).
 pub fn sign(
@@ -421,6 +444,7 @@ pub fn sign(
     device: &[u8; 32],
 ) -> Result<SignedAct, String> {
     act.validate().map_err(|e| e.to_string())?;
+    known(&act).map_err(|e| e.to_string())?;
     let signature = key.sign(&signed_bytes(&act, mac, device))?;
     Ok(SignedAct { act, signature })
 }
@@ -435,6 +459,7 @@ pub fn verify(
     signed: &SignedAct,
 ) -> Result<(), Error> {
     signed.act.validate()?;
+    known(&signed.act)?;
     let point = point_of(act_key)?;
     UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point)
         .verify(&signed_bytes(&signed.act, mac, device), &signed.signature)
