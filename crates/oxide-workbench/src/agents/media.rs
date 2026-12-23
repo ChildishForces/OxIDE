@@ -12,7 +12,7 @@
 //! tile with its name elsewhere). They're kept for the session, shared by
 //! every chat.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
@@ -43,7 +43,7 @@ const GAP: f32 = 6.0;
 /// can't be read).
 const FILE_W: f32 = 180.0;
 const FILE_H: f32 = 48.0;
-const RADIUS: f32 = 6.0;
+pub(super) const RADIUS: f32 = 6.0;
 
 /// What a file is, for a preview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,6 +295,10 @@ struct Thumbs {
     full: RefCell<Vec<(PathBuf, Thumb)>>,
     /// The gallery shown, drawn again as its pictures come.
     gallery: RefCell<Option<WidgetId>>,
+    /// Every strip made and not found gone since, and the tile last
+    /// pressed: where the gallery's picture comes from and goes back to.
+    strips: RefCell<Vec<WidgetId>>,
+    pressed: Cell<Option<WidgetId>>,
     /// Strips with a thumbnail still decoding.
     waiting: RefCell<Vec<WidgetId>>,
     done: Done,
@@ -425,6 +429,97 @@ pub(super) fn gallery_wants(gallery: Option<WidgetId>, items: &[PathBuf], at: us
             }
         }
     })
+}
+
+/// Gallery `id` is gone: its large pictures let go, unless another has
+/// opened since.
+pub(super) fn gallery_gone(id: WidgetId) {
+    let its = THUMBS.with(|t| *t.gallery.borrow() == Some(id));
+    if its {
+        gallery_wants(None, &[], 0);
+    }
+}
+
+/// The gallery on screen, if any (it may be closing).
+pub(super) fn gallery_up() -> Option<WidgetId> {
+    THUMBS.with(|t| *t.gallery.borrow())
+}
+
+/// `path`'s thumbnail, once it's decoded.
+pub(super) fn thumbnail_of(path: &Path) -> Option<oxide_render::SurfaceId> {
+    THUMBS.with(|t| match t.shown.borrow().get(path) {
+        Some(Thumb::Ready { surface, .. }) => Some(surface.id()),
+        _ => None,
+    })
+}
+
+/// A thumbnail in sight in a chat.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Tile {
+    pub strip: WidgetId,
+    index: usize,
+    /// Where it is, and what clips it there (window px).
+    pub rect: Rect,
+    pub clip: Rect,
+}
+
+/// `path`'s thumbnail in sight: in strip `first` if it's there, else in the
+/// latest that has it. `None` when none is in sight, or it has no picture.
+pub(super) fn tile_of(cx: &mut EventCx, path: &Path, first: Option<WidgetId>) -> Option<Tile> {
+    thumbnail_of(path)?;
+    let mut strips = THUMBS.with(|t| t.strips.take());
+    strips.retain(|&s| cx.widget_mut_quiet::<MediaStrip>(s).is_some());
+    let tile = first
+        .into_iter()
+        .chain(strips.iter().rev().copied())
+        .find_map(|strip| {
+            let s = cx.widget_mut_quiet::<MediaStrip>(strip)?;
+            let index = s.items.iter().position(|p| p == path)?;
+            let r = *s.tiles.get(index)?;
+            let clip = cx.visible_frame(strip)?;
+            let b = cx.frame_of(strip);
+            let rect = Rect::new(b.x + r.x, b.y + r.y, r.w, r.h);
+            let seen = rect.intersect(&clip);
+            (seen.w > 0.0 && seen.h > 0.0).then_some(Tile {
+                strip,
+                index,
+                rect,
+                clip,
+            })
+        });
+    THUMBS.with(|t| t.strips.replace(strips));
+    tile
+}
+
+/// `tile`'s picture taken out of its strip (the gallery draws it), or put
+/// back.
+pub(super) fn lift(cx: &mut EventCx, tile: Tile, up: bool) {
+    let to = up.then_some(tile.index);
+    if let Some(s) = cx.widget_mut_quiet::<MediaStrip>(tile.strip)
+        && s.lifted != to
+    {
+        s.lifted = to;
+        let b = cx.frame_of(tile.strip);
+        cx.invalidate(b);
+    }
+}
+
+/// Every tile's picture back in its strip: the gallery went without
+/// putting it back.
+pub(super) fn none_lifted(tree: &mut WidgetTree) {
+    for s in THUMBS.with(|t| t.strips.borrow().clone()) {
+        if let Some(strip) = tree.get_mut_quiet::<MediaStrip>(s)
+            && strip.lifted.take().is_some()
+        {
+            let r = tree.frame(s);
+            tree.invalidate(r);
+        }
+    }
+}
+
+/// The strip whose tile was last pressed, once.
+pub(super) fn take_pressed() -> Option<WidgetId> {
+    THUMBS.with(|t| t.pressed.take())
 }
 
 /// What a phone calls a file in a message: the same each time, and not
@@ -614,6 +709,9 @@ pub(super) struct MediaStrip {
     /// Rows against the left edge (what the agent showed, D-1797660549),
     /// not the right (your message's).
     left: bool,
+    /// The tile whose picture the gallery is showing on its way from it or
+    /// back: its place is left empty.
+    lifted: Option<usize>,
 }
 
 impl MediaStrip {
@@ -640,9 +738,11 @@ impl MediaStrip {
             tiles: Vec::new(),
             names,
             left: false,
+            lifted: None,
         };
         let loading = strip.loading();
         let id = tree.add_child(parent, strip);
+        THUMBS.with(|t| t.strips.borrow_mut().push(id));
         if loading {
             THUMBS.with(|t| t.waiting.borrow_mut().push(id));
         }
@@ -735,6 +835,11 @@ impl MediaStrip {
     }
 
     #[cfg(test)]
+    pub(super) fn lifted_for_test(&self) -> Option<usize> {
+        self.lifted
+    }
+
+    #[cfg(test)]
     pub(super) fn sizes_for_test(&self) -> Vec<(f32, f32)> {
         self.sizes()
     }
@@ -775,7 +880,7 @@ impl Widget for MediaStrip {
         // what goes over them (a badge, the edge) is in a layer above.
         let mut ready = vec![None; tiles.len()];
         for (k, &r) in tiles.iter().enumerate() {
-            if !cx.scene.shows(r) {
+            if self.lifted == Some(k) || !cx.scene.shows(r) {
                 continue;
             }
             ready[k] = THUMBS.with(|t| match t.shown.borrow().get(&self.items[k]) {
@@ -791,7 +896,7 @@ impl Widget for MediaStrip {
         }
         cx.scene.push_layer();
         for (k, &r) in tiles.iter().enumerate() {
-            if !cx.scene.shows(r) {
+            if self.lifted == Some(k) || !cx.scene.shows(r) {
                 continue;
             }
             let path = &self.items[k];
@@ -910,6 +1015,7 @@ impl Widget for MediaStrip {
             }
             Event::MouseDown { pos, .. } => match self.tile_at(*pos, origin) {
                 Some(k) => {
+                    THUMBS.with(|t| t.pressed.set(Some(cx.id())));
                     (self.on_open)(self.items[k].clone());
                     true
                 }
