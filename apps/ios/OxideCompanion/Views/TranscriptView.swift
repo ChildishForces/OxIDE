@@ -210,6 +210,10 @@ struct ComposerView: View {
     /// while they're copied out of the library.
     @State private var media: [ComposerMedia] = []
     @State private var picks: [PhotosPickerItem] = []
+    /// The queued message whose text the field holds, and what was typed
+    /// there before, which comes back after.
+    @State private var editing: QueuedPrompt?
+    @State private var draft = ""
     @FocusState private var focused: Bool
     @Namespace private var glass
     /// The send button's box, and the capsule's height on one line.
@@ -218,9 +222,11 @@ struct ComposerView: View {
     var body: some View {
         let working = app.summary(ref)?.state == .working
         let hasText =
-            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !media.isEmpty
+            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (editing == nil && !media.isEmpty)
         GlassEffectContainer(spacing: 8) {
             VStack(alignment: .leading, spacing: 8) {
+                QueuedPrompts(ref: ref, editing: editing?.id, edit: edit)
                 ChoicesRow(ref: ref)
                 if !app.scopes.prompt {
                     Text("This iPhone may answer but not send prompts.")
@@ -255,12 +261,14 @@ struct ComposerView: View {
                         .glassEffect(.regular.interactive(), in: .circle)
                         .glassEffectID("attach", in: glass)
                         .accessibilityLabel("Add pictures or videos")
-                        .disabled(media.count >= Self.most)
+                        .disabled(media.count >= Self.most || editing != nil)
                         // Only the field sizes the capsule: the send button
                         // floats over its trailing end, in room the field keeps
                         // for it, so it never changes the composer's height.
                         VStack(alignment: .leading, spacing: 0) {
-                            if !media.isEmpty {
+                            if let editing {
+                                EditingQueued(attached: editing.attached, cancel: stopEditing)
+                            } else if !media.isEmpty {
                                 ComposerMediaRow(media: $media)
                             }
                             TextField("Describe a task", text: $text, axis: .vertical)
@@ -286,7 +294,7 @@ struct ComposerView: View {
                                             .contentShape(.rect)
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityLabel("Send")
+                                    .accessibilityLabel(editing == nil ? "Send" : "Save")
                                     .disabled(!app.canAct)
                                     .opacity(app.canAct ? 1 : 0.4)
                                     .transition(.scale.combined(with: .opacity))
@@ -302,6 +310,22 @@ struct ComposerView: View {
         .padding(.bottom, 8)
         .animation(.smooth(duration: 0.25), value: hasText)
         .animation(.smooth(duration: 0.25), value: media)
+        .animation(.smooth(duration: 0.25), value: editing)
+        .animation(.smooth(duration: 0.25), value: app.queues[ref])
+        .onChange(of: app.queues[ref]) { _, queue in
+            // The one being edited was sent, changed or removed meanwhile:
+            // what's typed stays, as a message of its own.
+            guard let queue, let editing, queue.more == 0,
+                !queue.prompts.contains(where: { $0.id == editing.id })
+            else { return }
+            self.editing = nil
+            text = Self.joined(text, draft)
+            draft = ""
+            app.toaster.push(
+                Toast(
+                    key: "queue", level: .attention, title: "No longer queued",
+                    body: "The message was sent, changed or removed. Your text is still in the field."))
+        }
         .onChange(of: picks) { _, items in
             guard !items.isEmpty else { return }
             picks = []
@@ -320,6 +344,14 @@ struct ComposerView: View {
         }
         .animation(.smooth(duration: 0.25), value: working)
         #if DEBUG && targetEnvironment(simulator)
+        .onChange(of: editing) { _, q in
+            guard q != nil, DebugLaunch.queueSave() else { return }
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                text += " (edited)"
+                send()
+            }
+        }
         .onAppear {
             if text.isEmpty, let debug = DebugLaunch.composerText() { text = debug }
             if media.isEmpty {
@@ -361,7 +393,13 @@ struct ComposerView: View {
         #endif
         .onChange(of: app.unsent[ref]) { _, prompt in
             // A prompt that wasn't done comes back to be sent again.
-            if let prompt, text.isEmpty { text = prompt }
+            if let prompt {
+                if editing == nil {
+                    text = Self.joined(prompt, text)
+                } else {
+                    draft = Self.joined(prompt, draft)
+                }
+            }
             app.unsent[ref] = nil
         }
         .onChange(of: app.unsentMedia[ref]) { _, back in
@@ -374,7 +412,37 @@ struct ComposerView: View {
     /// limit).
     private static let most = 8
 
+    /// `first`, then what was typed, as the desktop puts a queued message
+    /// back in its field.
+    private static func joined(_ first: String, _ typed: String) -> String {
+        if typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return first }
+        if first.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return typed }
+        return "\(first)\n\n\(typed)"
+    }
+
+    /// A queued message's text in the field. It stays in the queue, and in
+    /// its place, until it's saved.
+    private func edit(_ q: QueuedPrompt) {
+        if editing == nil { draft = text }
+        editing = q
+        text = q.text
+        focused = true
+    }
+
+    private func stopEditing() {
+        editing = nil
+        text = draft
+        draft = ""
+        focused = false
+    }
+
     private func send() {
+        if let q = editing {
+            let new = text
+            stopEditing()
+            if new != q.text { app.editQueued(q.id, text: new, session: ref) }
+            return
+        }
         let prompt = text
         let files = media.map(\.file)
         app.act(

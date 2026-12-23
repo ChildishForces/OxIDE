@@ -82,7 +82,32 @@ fn kinds() -> Vec<ActKind> {
             file: "a.view".into(),
             change: PreviewChange::Device { device: "1".into() },
         },
+        ActKind::EditQueued {
+            prompt: 7,
+            text: "Carry on".into(),
+        },
+        ActKind::SendQueued { prompt: 7 },
+        ActKind::RemoveQueued { prompt: 7 },
     ]
+}
+
+/// Acts on a waiting prompt need what sending one does, and an edit leaves
+/// it something to say.
+#[test]
+fn a_queued_prompts_edit_isnt_empty() {
+    let edit = |text: &str| ActKind::EditQueued {
+        prompt: 7,
+        text: text.into(),
+    };
+    for k in [
+        edit("a"),
+        ActKind::SendQueued { prompt: 7 },
+        ActKind::RemoveQueued { prompt: 7 },
+    ] {
+        assert_eq!(k.scope(), Scope::Prompt);
+        assert!(act(k).validate().is_ok());
+    }
+    assert!(act(edit(" \n")).validate().is_err());
 }
 
 #[test]
@@ -487,6 +512,36 @@ fn every_field_of_every_act_kind_is_signed() {
             vec![
                 ChangedPreview("p1", "a.view", PreviewChange::Appearance { dark: false }).into(),
                 ChangedPreview("p1", "a.view", PreviewChange::Select { preview: 1 }).into(),
+            ],
+        ),
+        (
+            ActKind::EditQueued {
+                prompt: 7,
+                text: "Carry on".into(),
+            },
+            vec![
+                ActKind::EditQueued {
+                    prompt: 8,
+                    text: "Carry on".into(),
+                },
+                ActKind::EditQueued {
+                    prompt: 7,
+                    text: "Carry on!".into(),
+                },
+            ],
+        ),
+        (
+            ActKind::SendQueued { prompt: 7 },
+            vec![
+                ActKind::SendQueued { prompt: 8 },
+                ActKind::RemoveQueued { prompt: 7 },
+            ],
+        ),
+        (
+            ActKind::RemoveQueued { prompt: 7 },
+            vec![
+                ActKind::RemoveQueued { prompt: 8 },
+                ActKind::SendQueued { prompt: 7 },
             ],
         ),
     ];
