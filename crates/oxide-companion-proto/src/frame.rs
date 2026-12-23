@@ -36,8 +36,9 @@ pub fn encode<T: Serialize + Validate>(msg: &T) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// A frame's body as a message, refused unless it parses exactly (no
-/// unknown fields) and keeps every limit.
+/// A frame's body as a message, refused unless it parses and keeps every
+/// limit. What a newer side added is ignored, or reads as `Unknown`
+/// ([`crate::PROTOCOL`]).
 pub fn decode<T: DeserializeOwned + Serialize + Validate>(body: &[u8]) -> Result<T, Error> {
     if body.is_empty() || body.len() > MAX_FRAME {
         return Err(Error::FrameLength(body.len() as u64));

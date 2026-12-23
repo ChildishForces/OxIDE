@@ -8,7 +8,7 @@ use super::messages::session;
 const MAC: [u8; 32] = [1; 32];
 const DEVICE: [u8; 32] = [2; 32];
 
-fn act(kind: ActKind) -> Act {
+pub(crate) fn act(kind: ActKind) -> Act {
     let session = match kind {
         ActKind::NewSession { .. } | ActKind::AnswerAsk { .. } | ActKind::ChangePreview { .. } => {
             None
@@ -35,7 +35,7 @@ impl From<ChangedPreview> for ActKind {
     }
 }
 
-fn kinds() -> Vec<ActKind> {
+pub(crate) fn kinds() -> Vec<ActKind> {
     vec![
         ActKind::Answer {
             request: "r".into(),

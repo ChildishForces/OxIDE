@@ -29,10 +29,27 @@ pub use frame::{FrameReader, MAX_FRAME, decode, encode};
 pub use msg::{ToMac, ToPhone, Validate};
 pub use pairing::Invite;
 
-/// The protocol's version. A change to any message, the signed bytes or
-/// the framing is a new version; both sides say which they speak in
-/// [`ToMac::Hello`] and [`ToPhone::Welcome`].
-pub const PROTOCOL: u16 = 13;
+/// The protocol's version. Only a change that breaks the other side is a
+/// new one (D-1798054652); both sides say which they speak in
+/// [`ToMac::Hello`] and [`ToPhone::Welcome`], and connect only when it's
+/// the same.
+///
+/// These don't change it, as a side that doesn't know them does without:
+/// - a new field that may be left out (`#[serde(default)]`), if ignoring
+///   it misleads no one;
+/// - a new message, [`msg::EntryBody`] or [`msg::ToolKind`];
+/// - a new [`ActKind`], with its own tag in [`act::signed_bytes`]: an
+///   older Mac refuses it as [`msg::Refusal::Unsupported`].
+///
+/// These do: a field or a kind removed, renamed or given another meaning or
+/// type; a new field that's required, or in a type that's still
+/// `deny_unknown_fields` (an act's, what the user approves); a new value of
+/// any other enum; a lower limit, or a higher one the other side would
+/// refuse; the framing and the signed bytes. `Hello` and `Welcome` can
+/// never break: they're how two versions tell each other apart.
+///
+/// `tests/compat.rs` holds every message as this version writes it.
+pub const PROTOCOL: u16 = 14;
 
 /// Why a frame, a message, an invite or an act was refused. Any error on
 /// a connection closes it.
@@ -42,8 +59,8 @@ pub enum Error {
     FrameLength(u64),
     /// A message wouldn't encode within [`MAX_FRAME`].
     TooLarge(usize),
-    /// Not a message of this protocol (bad JSON, an unknown or missing
-    /// field, a wrong type).
+    /// Not a message of this protocol (bad JSON, a missing field, a wrong
+    /// type, an unknown field where none may be).
     Malformed(String),
     /// A message that parses but breaks a limit or rule.
     Invalid(String),

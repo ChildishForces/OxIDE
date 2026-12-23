@@ -538,11 +538,9 @@ fn the_wire_form_is_tagged_json() {
 }
 
 #[test]
-fn unknown_and_missing_fields_are_refused() {
+fn missing_fields_and_wrong_types_are_refused() {
     for json in [
-        r#"{"type":"ping","n":7,"extra":1}"#,
         r#"{"type":"ping"}"#,
-        r#"{"type":"run_command","cmd":"ls"}"#,
         r#"{"n":7}"#,
         r#"{"type":"open","session":{"project":"p","session":"s","x":1}}"#,
         r#"[1,2]"#,
@@ -741,42 +739,7 @@ fn bad_lengths_fail_the_reader_for_good() {
 }
 
 #[test]
-fn messages_without_fields_refuse_extra_ones() {
-    // serde's internally tagged unit variants ignore unknown fields even
-    // with `deny_unknown_fields`; these are empty struct variants instead.
-    for json in [
-        r#"{"type":"list_sessions","extra":1}"#,
-        r#"{"type":"nonce_request","extra":1}"#,
-        r#"{"type":"revocation_received","extra":1}"#,
-    ] {
-        assert!(
-            matches!(decode::<ToMac>(json.as_bytes()), Err(Error::Malformed(_))),
-            "accepted {json}"
-        );
-    }
-    for why in [
-        "not_allowed",
-        "bad_signature",
-        "stale_nonce",
-        "unknown_session",
-        "unknown_request",
-        "rate_limited",
-    ] {
-        let json = format!(r#"{{"type":"act_refused","id":1,"reason":{{"why":"{why}","x":1}}}}"#);
-        assert!(
-            matches!(decode::<ToPhone>(json.as_bytes()), Err(Error::Malformed(_))),
-            "accepted {json}"
-        );
-        let plain = json.replace(r#","x":1"#, "");
-        assert!(
-            decode::<ToPhone>(plain.as_bytes()).is_ok(),
-            "refused {plain}"
-        );
-    }
-    let stop = r#"{"id":1,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","session":{"project":"p","session":"s"},"kind":{"act":"stop","x":1}}"#;
-    assert!(serde_json::from_str::<Act>(stop).is_err());
-    assert!(serde_json::from_str::<Act>(&stop.replace(r#","x":1"#, "")).is_ok());
-    // The wire form is the same as a unit variant's.
+fn a_message_without_fields_is_only_its_tag() {
     assert_eq!(
         body(&encode(&ToMac::ListSessions {}).unwrap()),
         br#"{"type":"list_sessions"}"#

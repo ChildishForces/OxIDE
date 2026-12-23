@@ -1096,6 +1096,8 @@ impl Agents {
                 c.clicks.borrow_mut().push(ChatClick::Mode(k));
                 format!("Mode set to {name} from {device}")
             }
+            // Never comes this far: the companion refuses it.
+            ActKind::Unknown => return Err(Refusal::Unsupported {}),
             // The workbench's (it has the tree, and its dialogs).
             ActKind::NewSession { .. }
             | ActKind::AnswerAsk { .. }

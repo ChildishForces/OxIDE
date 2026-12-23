@@ -186,7 +186,7 @@ fn an_oversized_frame_closes_the_connection() {
 fn a_malformed_message_closes_the_connection() {
     let mac = Mac::start(quick());
     let mut p = pair(&mac, Scopes::DEFAULT, ProjectScope::All);
-    let body = br#"{"type":"list_sessions","extra":1}"#;
+    let body = br#"{"type":"ping"}"#;
     let mut frame = (body.len() as u32).to_be_bytes().to_vec();
     frame.extend_from_slice(body);
     p.raw(&frame).unwrap();

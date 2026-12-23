@@ -1606,6 +1606,8 @@ impl Hub {
             }
             ToMac::Act { act } => Ok(self.act(&mut st, conn, &dev, act, now, uploads)),
             ToMac::Ping { n } => Ok(vec![Out::Msg(ToPhone::Pong { n })]),
+            // A newer app's: it counted against the rate above.
+            ToMac::Unknown => Ok(Vec::new()),
         }
     }
 
@@ -1643,6 +1645,11 @@ impl Hub {
             .or_insert_with(|| Bucket::new(self.limits.acts_burst, self.limits.acts_per_sec, now));
         if !bucket.take(now) {
             return refuse(Refusal::RateLimited {});
+        }
+        // A newer app's. Its signature covers what isn't known here, so it
+        // can't be checked.
+        if signed.act.kind == act::ActKind::Unknown {
+            return refuse(Refusal::Unsupported {});
         }
         // The nonce is used up whatever follows.
         let c = st.conns.get_mut(&conn).expect("checked by the caller");

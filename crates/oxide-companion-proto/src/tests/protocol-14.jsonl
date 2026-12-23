@@ -1,0 +1,56 @@
+mac {"type":"hello","min":1,"max":1}
+mac {"type":"pair","name":"My iPhone","act_key":"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBA","proof":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk"}
+mac {"type":"list_sessions"}
+mac {"type":"open","session":{"project":"p1","session":"s1"}}
+mac {"type":"close","session":{"project":"p1","session":"s1"}}
+mac {"type":"nonce_request"}
+mac {"type":"revocation_received"}
+mac {"type":"act","act":{"act":{"id":1,"nonce":"AwMDAwMDAwMDAwMDAwMDAw","session":{"project":"p1","session":"s1"},"kind":{"act":"stop"}},"signature":"AQID"}}
+mac {"type":"upload","upload":1,"name":"IMG_0001.HEIC","media_type":"image/heic","size":3}
+mac {"type":"chunk","upload":1,"data":"AQID"}
+mac {"type":"watch_previews","on":true}
+mac {"type":"get_picture","picture":7}
+mac {"type":"get_file","file":7}
+mac {"type":"get_thumbnail","session":{"project":"p1","session":"s1"},"media":7}
+mac {"type":"get_media","session":{"project":"p1","session":"s1"},"media":7,"offset":8589934592,"len":524288}
+mac {"type":"ping","n":7}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","session":{"project":"p1","session":"s1"},"kind":{"act":"answer","request":"r","option":"allow"}},"signature":"AQID"}}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","session":{"project":"p1","session":"s1"},"kind":{"act":"answer_question","request":"q","answers":[{"field":"f","values":["a"]}]}},"signature":"AQID"}}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","session":{"project":"p1","session":"s1"},"kind":{"act":"decline","request":"q"}},"signature":"AQID"}}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","session":{"project":"p1","session":"s1"},"kind":{"act":"prompt","text":"Carry on"}},"signature":"AQID"}}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","session":{"project":"p1","session":"s1"},"kind":{"act":"stop"}},"signature":"AQID"}}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","session":{"project":"p1","session":"s1"},"kind":{"act":"set_model","value":"big"}},"signature":"AQID"}}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","session":{"project":"p1","session":"s1"},"kind":{"act":"set_mode","mode":"plan"}},"signature":"AQID"}}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","kind":{"act":"new_session","project":"p1","agent":"agent","worktree":false}},"signature":"AQID"}}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","kind":{"act":"answer_ask","project":"p1","ask":"a1","allow":false}},"signature":"AQID"}}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","kind":{"act":"change_preview","project":"p1","file":"a.view","change":{"change":"select","preview":1}}},"signature":"AQID"}}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","kind":{"act":"change_preview","project":"p1","file":"a.view","change":{"change":"device","device":"1"}}},"signature":"AQID"}}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","session":{"project":"p1","session":"s1"},"kind":{"act":"edit_queued","prompt":7,"text":"Carry on"}},"signature":"AQID"}}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","session":{"project":"p1","session":"s1"},"kind":{"act":"send_queued","prompt":7}},"signature":"AQID"}}
+mac {"type":"act","act":{"act":{"id":9,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","session":{"project":"p1","session":"s1"},"kind":{"act":"remove_queued","prompt":7}},"signature":"AQID"}}
+phone {"type":"welcome","protocol":14,"mac":"The Mac","scopes":{"watch":false,"answer":false,"prompt":false,"modes":false,"always":false}}
+phone {"type":"paired","scopes":{"watch":true,"answer":true,"prompt":true,"modes":false,"always":false}}
+phone {"type":"projects","projects":[{"id":"p1","name":"oxide","agents":[{"id":"agent","name":"An Agent"}],"worktrees":true}]}
+phone {"type":"sessions","sessions":[{"id":{"project":"p1","session":"s1"},"project_name":"app","agent":"Agent","title":"Fix the build","state":"waiting","waiting":1,"updated":1797000000}]}
+phone {"type":"asks","asks":[{"id":"a1","project":"p1","project_name":"app","session":{"project":"p1","session":"s1"},"title":"Run?","text":"An agent wants to run a command.","details":[{"label":"Command","text":"make test"}],"allow":"Run"}]}
+phone {"type":"files","files":[{"id":1,"project":"p1","project_name":"app","session":{"project":"p1","session":"s1"},"path":"src/main.x","line":3}]}
+phone {"type":"file","file":1,"first_line":4,"text":"fn main() {}\n","truncated":true}
+phone {"type":"file","file":2,"first_line":1,"truncated":false}
+phone {"type":"choices","session":{"project":"p1","session":"s1"},"model":{"current":"c0","name":"Choice 0","options":[{"id":"c0","name":"Choice 0"},{"id":"c1","name":"Choice 1","description":"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\""}]}}
+phone {"type":"queue","session":{"project":"p1","session":"s1"},"prompts":[{"id":1,"text":"Then the docs","truncated":false,"attached":1}],"more":2}
+phone {"type":"previews","previews":[{"project":"p1","project_name":"app","file":"src/Card.view","previews":["Card","Card, long"],"selected":1,"devices":[{"id":"sim:1","name":"A Phone"}],"dark":true,"state":{"state":"failed","message":"error: no"},"picture":{"id":7,"width":10,"height":20,"size":3}}]}
+phone {"type":"picture_chunk","picture":7,"data":"AQID","last":false}
+phone {"type":"picture_chunk","picture":8,"data":"","last":true}
+phone {"type":"thumbnail","session":{"project":"p1","session":"s1"},"media":7,"data":"AQID"}
+phone {"type":"media_range","session":{"project":"p1","session":"s1"},"media":7,"offset":8589934592,"size":8589934595,"data":"AQID"}
+phone {"type":"media_range","session":{"project":"p1","session":"s1"},"media":7,"offset":0,"size":0,"data":""}
+phone {"type":"session_changed","summary":{"id":{"project":"p1","session":"s1"},"project_name":"app","agent":"Agent","title":"Fix the build","state":"waiting","waiting":1,"updated":1797000000}}
+phone {"type":"transcript","session":{"project":"p1","session":"s1"},"entries":[{"id":1,"body":{"kind":"user","text":"Fix it","media":[{"id":7,"name":"shot.png","video":false}]}},{"id":2,"body":{"kind":"agent","markdown":"**On it**\n"}},{"id":3,"body":{"kind":"thought","text":"hmm"}},{"id":4,"body":{"kind":"tool","title":"Run tests","tool":"execute","status":"running","detail":"ok"}},{"id":5,"body":{"kind":"diff","path":"src/main.rs","patch":"@@ -1 +1 @@\n-a\n+b\n","truncated":false}},{"id":6,"body":{"kind":"permission","request":"r1","title":"Run `rm -rf target`?","options":[{"id":"allow","name":"Allow","kind":"allow_once"},{"id":"always","name":"Allow Always","kind":"allow_always"},{"id":"reject","name":"Reject","kind":"reject_once"}]}},{"id":7,"body":{"kind":"question","request":"q1","title":"Which?","fields":[{"id":"f1","label":"Name","kind":{"type":"text","multiline":false,"number":true}},{"id":"f2","label":"Pick","header":"Choice","kind":{"type":"choice","options":[{"label":"a","description":"The first","recommended":true},{"label":"b","recommended":false}],"multiple":true,"other":true}}]}},{"id":8,"body":{"kind":"plan","steps":[{"text":"Build","status":"in_progress"}]}},{"id":9,"body":{"kind":"usage","used":10,"size":200}},{"id":10,"body":{"kind":"notice","text":"Allowed from My iPhone"}}],"last":true}
+phone {"type":"entry","session":{"project":"p1","session":"s1"},"entry":{"id":6,"body":{"kind":"permission","request":"r1","title":"Run `rm -rf target`?","options":[{"id":"allow","name":"Allow","kind":"allow_once"},{"id":"always","name":"Allow Always","kind":"allow_always"},{"id":"reject","name":"Reject","kind":"reject_once"}]}}}
+phone {"type":"nonce","nonce":"BQUFBQUFBQUFBQUFBQUFBQ","valid_ms":60000}
+phone {"type":"act_done","id":1}
+phone {"type":"act_done","id":4,"session":{"project":"p1","session":"s1"}}
+phone {"type":"act_refused","id":2,"reason":{"why":"scope","needed":"always"}}
+phone {"type":"act_refused","id":3,"reason":{"why":"failed","message":"agent gone"}}
+phone {"type":"bye","reason":"revoked"}
+phone {"type":"pong","n":7}

@@ -164,11 +164,15 @@ impl Link {
     }
 
     /// Takes what the TLS layer has decrypted into the frame reader, and
-    /// returns the next whole message, if there's one.
+    /// returns the next whole message, if there's one. Those of a newer
+    /// OxIDE that this app doesn't know are skipped.
     pub(crate) fn next_message(&mut self) -> Result<Option<ToPhone>, CompanionError> {
         loop {
             if let Some(f) = self.frames.next_frame()? {
-                return Ok(Some(decode(&f)?));
+                match decode(&f)? {
+                    ToPhone::Unknown => continue,
+                    m => return Ok(Some(m)),
+                }
             }
             let mut buf = [0u8; 16 * 1024];
             match self.conn.reader().read(&mut buf) {
