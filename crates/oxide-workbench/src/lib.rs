@@ -1222,10 +1222,10 @@ pub(crate) enum CtxAct {
     AgentMcpServers,
     AgentAttach(usize, agents::Attachment),
     AgentCommit(usize, String, String),
-    /// An agent session's Rename… and Delete (its project if another's,
-    /// its id, title; D-1077).
+    /// An agent session's Rename… (its project if another's, its id,
+    /// title; D-1077), and sessions' Delete…
     RenameSession(Option<PathBuf>, String, String),
-    DeleteSession(Option<PathBuf>, String, String),
+    DeleteSessions(Vec<agents::SessionRef>),
     /// Another project's session opened in its own window (D-1077).
     OpenProjectSession(PathBuf, String),
     /// Another project's session opened in this window (D-1084).
@@ -1427,11 +1427,11 @@ type OpenCtxMenu = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<CtxAct>);
 /// Delete's confirmation (D-244): its dialog, the button chosen, the file.
 type DeleteConfirm = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<PathBuf>);
 /// Delete's confirmation for an agent session (D-261): its dialog, the
-/// button chosen, the session's id.
+/// button chosen, the sessions.
 type SessionDelete = (
     WidgetId,
     Rc<std::cell::Cell<Option<usize>>>,
-    (Option<PathBuf>, String),
+    Vec<agents::SessionRef>,
 );
 /// Accept's confirmation (D-267).
 type AcceptConfirm = (
@@ -8183,21 +8183,19 @@ impl Workbench {
                 None => {}
             }
         }
-        if let Some((dialog, choice, id)) = self.session_delete.take() {
+        if let Some((dialog, choice, all)) = self.session_delete.take() {
             match choice.get() {
                 Some(c) => {
                     tree.close_overlay(dialog);
                     if c == 0 {
-                        let out = match &id.0 {
-                            Some(root) => self.agents.delete_in(root, &id.1),
-                            None => self.agents.delete(&id.1),
-                        };
-                        for e in out {
+                        for e in self.agents.delete_sessions(&all) {
                             self.agent_effect(tree, e);
                         }
                     }
                 }
-                None if tree.is_overlay(dialog) => self.session_delete = Some((dialog, choice, id)),
+                None if tree.is_overlay(dialog) => {
+                    self.session_delete = Some((dialog, choice, all))
+                }
                 None => {}
             }
         }
@@ -9971,18 +9969,43 @@ impl Workbench {
                 );
                 self.file_prompt_for = Some(FilePrompt::RenameSession(project, id));
             }
-            CtxAct::DeleteSession(project, id, title) => {
-                let what = format!("Delete the session \"{title}\"?");
-                let (dialog, choice) = oxide_ui::kit::widgets::Dialog::show(
-                    tree,
-                    "Delete Session",
-                    &[what.as_str(), "Its conversation can't be opened again."],
-                    &["Delete", "Cancel"],
-                    0,
-                    1,
-                );
-                self.session_delete = Some((dialog, choice, (project, id)));
-            }
+            CtxAct::DeleteSessions(sessions) => self.confirm_delete_sessions(tree, sessions),
+        }
+    }
+
+    /// Asks before deleting agent sessions (D-261).
+    fn confirm_delete_sessions(&mut self, tree: &mut WidgetTree, all: Vec<agents::SessionRef>) {
+        let (what, then) = match all.as_slice() {
+            [] => return,
+            [one] => (
+                format!("Delete the session \"{}\"?", one.title),
+                "Its conversation can't be opened again.",
+            ),
+            _ => (
+                format!("Delete these {} sessions?", all.len()),
+                "Their conversations can't be opened again.",
+            ),
+        };
+        let mut lines = vec![what, then.to_string()];
+        match self.agents.worktrees_of(&all) {
+            0 => {}
+            1 => lines.push(
+                "A worktree is deleted too, with its branch and any changes in it.".to_string(),
+            ),
+            n => lines.push(format!(
+                "{n} worktrees are deleted too, with their branches and any changes in them."
+            )),
+        }
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let title = if all.len() == 1 {
+            "Delete Session"
+        } else {
+            "Delete Sessions"
+        };
+        let (dialog, choice) =
+            oxide_ui::kit::widgets::Dialog::show(tree, title, &lines, &["Delete", "Cancel"], 0, 1);
+        if let Some((old, ..)) = self.session_delete.replace((dialog, choice, all)) {
+            tree.close_overlay(old);
         }
     }
 
@@ -19046,12 +19069,12 @@ impl Workbench {
                     title.clone(),
                 ));
                 entries.push(MenuRow::new("Rename…", acts.len() - 1).into());
-                acts.push(CtxAct::DeleteSession(
-                    project.clone(),
-                    id.clone(),
-                    title.clone(),
-                ));
-                entries.push(MenuRow::new("Delete…", acts.len() - 1).into());
+                acts.push(CtxAct::DeleteSessions(vec![agents::SessionRef {
+                    project: project.clone(),
+                    id: id.clone(),
+                    title: title.clone(),
+                }]));
+                entries.push(MenuRow::new("Delete…", acts.len() - 1).keys("⌫").into());
                 // A terminal session's changes (S26): Local History,
                 // from its label.
                 if project.is_none() && self.agents.is_terminal_session(id) {
@@ -19060,6 +19083,16 @@ impl Workbench {
                         .push(MenuRow::new("Show Changes in Local History", acts.len() - 1).into());
                 }
                 self.show_ctx_menu(tree, entries, acts, *at);
+            }
+            agents::Effect::SessionsMenu { sessions, at } => {
+                use oxide_ui::kit::widgets::MenuRow;
+                let title = format!("Delete {} Sessions…", sessions.len());
+                let entries = vec![MenuRow::new(title, 0).keys("⌫").into()];
+                let acts = vec![CtxAct::DeleteSessions(sessions.clone())];
+                self.show_ctx_menu(tree, entries, acts, *at);
+            }
+            agents::Effect::DeleteSessions(sessions) => {
+                self.confirm_delete_sessions(tree, sessions.clone());
             }
             agents::Effect::ProjectMenu { project, at } => {
                 self.show_agents_project_menu(tree, project.clone(), *at);
@@ -52209,6 +52242,38 @@ but your token has only been granted the: ['repo'] scopes."
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Deleting several agent sessions asks once, for them all.
+    #[test]
+    fn deleting_agent_sessions_asks_once() {
+        let (mut tree, mut wb, dir) = bench();
+        let sessions: Vec<_> = ["a", "b"]
+            .map(|id| agents::SessionRef {
+                project: None,
+                id: id.into(),
+                title: id.into(),
+            })
+            .into();
+        let menu = agents::Effect::SessionsMenu {
+            sessions: sessions.clone(),
+            at: (10.0, 10.0),
+        };
+        wb.agent_effect(&mut tree, menu);
+        let (_, chosen, _) = wb.ctx_menu.as_ref().unwrap();
+        chosen.set(Some(0));
+        wb.run_context_menus(&mut tree);
+        let (dialog, choice, all) = wb.session_delete.as_ref().unwrap();
+        assert_eq!(*all, sessions);
+        let dialog = *dialog;
+        choice.set(Some(1));
+        wb.run_context_menus(&mut tree);
+        assert!(wb.session_delete.is_none() && !tree.is_overlay(dialog));
+        wb.agent_effect(&mut tree, agents::Effect::DeleteSessions(sessions));
+        wb.session_delete.as_ref().unwrap().1.set(Some(0));
+        wb.run_context_menus(&mut tree);
+        assert!(wb.session_delete.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A new agent session's prompt has the focus, to type in at once:
     /// selecting its new tab doesn't take it to the tab's container.
     #[test]
@@ -53935,7 +54000,7 @@ but your token has only been granted the: ['repo'] scopes."
         wb.run_companion(&mut tree);
         assert_eq!(wb.agents.remote_sessions().len(), 3);
         assert_eq!(wb.editors.docs.len(), tabs + 2);
-        for e in wb.agents.delete("s3") {
+        for e in wb.agents.delete(&["s3".into()]) {
             wb.agent_effect(&mut tree, e);
         }
         companion::ask_for_tests(None, None, Vec::new());

@@ -36,7 +36,7 @@ use oxide_ui::kit::{
     AccessCx, Action, DrawCx, MeasureCx, OverlayOptions, Placement, Widget, WidgetId, WidgetTree,
 };
 use oxide_ui::theme;
-use oxide_ui::tree::{FileTree, Node, NodeState, TreeView};
+use oxide_ui::tree::{FileTree, Node, NodeState, RowSelection, TreeView};
 use serde_json::{Value, json};
 
 use crate::{Anchor, ToolWindow};
@@ -1036,6 +1036,13 @@ pub enum Effect {
         project: Option<PathBuf>,
         at: (f32, f32),
     },
+    /// The menu of several selected sessions.
+    SessionsMenu {
+        sessions: Vec<SessionRef>,
+        at: (f32, f32),
+    },
+    /// Sessions to delete, once confirmed.
+    DeleteSessions(Vec<SessionRef>),
     /// A project's menu in the Agents window (D-1116): this project's
     /// (`None`) or another's (its folder), where.
     ProjectMenu {
@@ -1513,6 +1520,15 @@ struct SubagentTab {
     cwd: PathBuf,
 }
 
+/// A session in Agent Sessions' list: its project if it's another's
+/// (D-1077), its id and title.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionRef {
+    pub project: Option<PathBuf>,
+    pub id: String,
+    pub title: String,
+}
+
 /// A row of Agent Sessions' tree, by node.
 #[derive(Clone, Debug, PartialEq)]
 enum PanelRow {
@@ -1592,6 +1608,8 @@ enum PanelClick {
     Open(usize),
     /// A session's or a project's row's menu, where.
     Menu((f32, f32)),
+    /// ⌫ on the selected rows.
+    Delete,
     Configure,
     /// New Session's ▾.
     AgentMenu,
@@ -2412,20 +2430,21 @@ impl Agents {
     /// A worktree removed, with its branch, unless another remembered
     /// session works in it.
     fn drop_worktree(&mut self, w: SessionWorktree) {
-        let shared = self.records.iter().any(|r| {
-            r.worktree
-                .as_ref()
-                .is_some_and(|x| x.tree.path == w.tree.path)
-        }) || self.chats.iter().any(|c| {
-            c.worktree
-                .as_ref()
-                .is_some_and(|x| x.tree.path == w.tree.path)
+        self.drop_worktrees(vec![w]);
+    }
+
+    /// Several, one after another; those another session or chat works in
+    /// stay.
+    fn drop_worktrees(&mut self, mut all: Vec<SessionWorktree>) {
+        all.retain(|w| {
+            !self.records.iter().any(|r| sessions::works_in(r, w))
+                && !self.chats.iter().any(|c| {
+                    c.worktree
+                        .as_ref()
+                        .is_some_and(|x| x.tree.path == w.tree.path)
+                })
         });
-        if !shared {
-            std::thread::spawn(move || {
-                let _ = oxide_git::worktree::remove(&w.repo, &w.tree);
-            });
-        }
+        sessions::remove_worktrees(all);
     }
 
     /// A job's result for its chat.
@@ -2927,37 +2946,130 @@ impl Agents {
         self.panel_dirty = true;
     }
 
-    /// A session deleted (its menu's Delete): forgotten, deleted from the
-    /// agent too if it can, and its tab (if open) closed.
-    pub fn delete(&mut self, id: &str) -> Vec<Effect> {
-        let Some(k) = self.records.iter().position(|r| r.id == id) else {
+    /// Sessions deleted (Delete, in their menu or ⌫): forgotten, deleted
+    /// from their agents too if they can, and their tabs closed. Saved
+    /// once, however many.
+    pub fn delete(&mut self, ids: &[String]) -> Vec<Effect> {
+        let (gone, kept) = std::mem::take(&mut self.records)
+            .into_iter()
+            .partition(|r| ids.contains(&r.id));
+        self.records = kept;
+        let gone: Vec<Record> = gone;
+        if gone.is_empty() {
             return Vec::new();
-        };
-        let r = self.records.remove(k);
+        }
         self.save();
         self.panel_dirty = true;
-        // Its worktree and branch go with it (D-267).
-        let open_here: Vec<usize> = (0..self.chats.len())
-            .filter(|&i| self.chats[i].record.id == id)
-            .collect();
-        for i in open_here {
-            self.chats[i].worktree = None;
+        let is_gone = |id: &str| gone.iter().any(|r| r.id == id);
+        // Their worktrees and branches go with them (D-267).
+        for c in self.chats.iter_mut().filter(|c| is_gone(&c.record.id)) {
+            c.worktree = None;
         }
-        if let Some(w) = r.worktree.clone() {
-            self.drop_worktree(w);
-        }
-        let agent = self.agents.iter().position(|a| a.id == r.agent);
-        if let Some(rt) = agent.and_then(|a| self.runtimes[a].as_ref())
-            && rt.ready
-            && rt.delete_session
-        {
-            rt.client.delete_session(id);
+        self.drop_worktrees(gone.iter().filter_map(|r| r.worktree.clone()).collect());
+        for r in &gone {
+            let agent = self.agents.iter().position(|a| a.id == r.agent);
+            if let Some(rt) = agent.and_then(|a| self.runtimes[a].as_ref())
+                && rt.ready
+                && rt.delete_session
+            {
+                rt.client.delete_session(&r.id);
+            }
         }
         self.chats
             .iter()
-            .filter(|c| c.record.id == id)
+            .filter(|c| is_gone(&c.record.id))
             .map(|c| Effect::CloseTab(c.container))
             .collect()
+    }
+
+    /// The sessions chosen in the list deleted, whichever projects they're
+    /// of: each project's together.
+    pub fn delete_sessions(&mut self, sessions: &[SessionRef]) -> Vec<Effect> {
+        let mut by_project: Vec<(Option<&Path>, Vec<String>)> = Vec::new();
+        for s in sessions {
+            let project = s.project.as_deref();
+            match by_project.iter_mut().find(|(p, _)| *p == project) {
+                Some((_, ids)) => ids.push(s.id.clone()),
+                None => by_project.push((project, vec![s.id.clone()])),
+            }
+        }
+        let mut out = Vec::new();
+        for (project, ids) in by_project {
+            out.extend(match project {
+                Some(root) => self.other_op(root, sessions::Op::Delete { ids }),
+                None => self.delete(&ids),
+            });
+        }
+        out
+    }
+
+    /// How many worktrees go with these sessions: those no session left
+    /// works in.
+    pub fn worktrees_of(&self, sessions: &[SessionRef]) -> usize {
+        let records = |project: Option<&Path>| -> &[Record] {
+            match project {
+                None => &self.records,
+                Some(root) => self
+                    .others
+                    .iter()
+                    .find(|(p, _)| p == root)
+                    .map_or(&[], |(_, r)| r),
+            }
+        };
+        let mut paths: Vec<&Path> = Vec::new();
+        for s in sessions {
+            let project = s.project.as_deref();
+            let all = records(project);
+            let Some(w) = all
+                .iter()
+                .find(|r| r.id == s.id)
+                .and_then(|r| r.worktree.as_ref())
+            else {
+                continue;
+            };
+            let stays = all.iter().any(|r| {
+                sessions::works_in(r, w)
+                    && !sessions
+                        .iter()
+                        .any(|s| s.project.as_deref() == project && s.id == r.id)
+            });
+            if !stays && !paths.contains(&w.tree.path.as_path()) {
+                paths.push(&w.tree.path);
+            }
+        }
+        paths.len()
+    }
+
+    /// The sessions among the list's selected rows, in its order (its
+    /// projects', files' and subagents' rows left out).
+    fn selected_sessions(&self, tree: &mut WidgetTree) -> Vec<SessionRef> {
+        let list = self.panel.borrow().map(|p| p.1);
+        let nodes = list
+            .and_then(|l| tree.get_mut_quiet::<TreeView>(l))
+            .map(|v| v.selected_rows())
+            .unwrap_or_default();
+        nodes
+            .into_iter()
+            .filter_map(|n| self.session_ref(self.panel_rows.get(n as usize)?))
+            .collect()
+    }
+
+    /// The session a row of the list is, if it's one.
+    fn session_ref(&self, row: &PanelRow) -> Option<SessionRef> {
+        let (project, id, records) = match row {
+            PanelRow::Session(id) => (None, id, &self.records),
+            PanelRow::Other { root, id } => {
+                let (_, records) = self.others.iter().find(|(p, _)| p == root)?;
+                (Some(root.clone()), id, records)
+            }
+            _ => return None,
+        };
+        let r = records.iter().find(|r| r.id == *id)?;
+        Some(SessionRef {
+            project,
+            id: r.id.clone(),
+            title: r.title.clone(),
+        })
     }
 
     /// Another project's session renamed (D-1077): by the window that
@@ -2970,11 +3082,6 @@ impl Agents {
                 title: title.to_string(),
             },
         )
-    }
-
-    /// Another project's session deleted (D-1077), as [`rename_in`].
-    pub fn delete_in(&mut self, root: &Path, id: &str) -> Vec<Effect> {
-        self.other_op(root, sessions::Op::Delete { id: id.to_string() })
     }
 
     fn other_op(&mut self, root: &Path, op: sessions::Op) -> Vec<Effect> {
@@ -2993,11 +3100,11 @@ impl Agents {
                     c.record.title = title.trim().to_string();
                 }
             }
-            sessions::Op::Delete { id } => {
+            sessions::Op::Delete { ids } => {
                 for c in self
                     .chats
                     .iter()
-                    .filter(|c| c.home.as_deref() == Some(root) && c.record.id == *id)
+                    .filter(|c| c.home.as_deref() == Some(root) && ids.contains(&c.record.id))
                 {
                     out.push(Effect::CloseTab(c.container));
                 }
@@ -3052,7 +3159,7 @@ impl Agents {
                 self.rename(&id, &title);
                 Vec::new()
             }
-            sessions::Op::Delete { id } => self.delete(&id),
+            sessions::Op::Delete { ids } => self.delete(&ids),
             // An away chat's record, from the window that has it open
             // (D-1084).
             sessions::Op::Put(rec) => {
@@ -3136,7 +3243,11 @@ impl Agents {
                     }
                 })
                 // A session with subagents opens on a double-click too.
-                .double_click_opens();
+                .double_click_opens()
+                // Several sessions, to delete together.
+                .multi_select();
+                let d = clicks.clone();
+                list = list.on_delete(move |_| d.borrow_mut().push(PanelClick::Delete));
                 let m = clicks.clone();
                 list = list.on_menu(move |_, _, at| m.borrow_mut().push(PanelClick::Menu(at)));
                 list.set_inset_top(3.0);
@@ -3521,44 +3632,42 @@ impl Agents {
                         .collect();
                     out.push(Effect::AgentMenu { agents, at });
                 }
-                // The row right-clicked is the one selected.
+                // ⌫: the selected sessions, once confirmed.
+                PanelClick::Delete => {
+                    let sessions = self.selected_sessions(tree);
+                    if !sessions.is_empty() {
+                        out.push(Effect::DeleteSessions(sessions));
+                    }
+                }
+                // The row right-clicked is the main one selected; in a
+                // selection of several sessions, the menu is for them all.
                 PanelClick::Menu(at) => {
+                    let sessions = self.selected_sessions(tree);
+                    if sessions.len() > 1 {
+                        out.push(Effect::SessionsMenu { sessions, at });
+                        continue;
+                    }
                     let list = self.panel.borrow().map(|p| p.1);
-                    let node = list
+                    let row = list
                         .and_then(|l| tree.get_mut_quiet::<TreeView>(l))
-                        .map(|v| v.selected_node());
-                    match node.and_then(|n| self.panel_rows.get(n as usize)) {
-                        Some(PanelRow::Session(id)) => {
-                            if let Some(r) = self.records.iter().find(|r| r.id == *id) {
-                                out.push(Effect::SessionMenu {
-                                    id: r.id.clone(),
-                                    title: r.title.clone(),
-                                    project: None,
-                                    at,
-                                });
-                            }
-                        }
-                        Some(PanelRow::Other { root, id }) => {
-                            let r = self
-                                .others
-                                .iter()
-                                .find(|(p, _)| p == root)
-                                .and_then(|(_, rs)| rs.iter().find(|r| r.id == *id));
-                            if let Some(r) = r {
-                                out.push(Effect::SessionMenu {
-                                    id: r.id.clone(),
-                                    title: r.title.clone(),
-                                    project: Some(root.clone()),
-                                    at,
-                                });
-                            }
-                        }
+                        .and_then(|v| self.panel_rows.get(v.selected_node() as usize));
+                    match row {
                         // New sessions there (D-1116).
                         Some(PanelRow::Project(project)) => out.push(Effect::ProjectMenu {
                             project: project.clone(),
                             at,
                         }),
-                        _ => {}
+                        Some(row) => {
+                            if let Some(s) = self.session_ref(row) {
+                                out.push(Effect::SessionMenu {
+                                    id: s.id,
+                                    title: s.title,
+                                    project: s.project,
+                                    at,
+                                });
+                            }
+                        }
+                        None => {}
                     }
                 }
             }
@@ -6706,8 +6815,9 @@ impl Agents {
                 open_now.push(*n);
             }
         }
-        self.panel_rows = b.rows;
+        let old = std::mem::replace(&mut self.panel_rows, b.rows);
         if let Some(v) = tree.get_mut::<TreeView>(list) {
+            let was = v.row_selection();
             // Not rooted at the project's folder: the workbench takes a
             // tree rooted there for a Project view (and mounts Scratches
             // and Consoles in it). Its rows are named and opened by node.
@@ -6725,6 +6835,23 @@ impl Agents {
             v.set_node_detail_colors(b.colors);
             for n in open_now {
                 v.expand_node(n);
+            }
+            // The same sessions stay selected as the list changes under
+            // them: by what the rows are, as sessions' titles repeat.
+            let now = |n: u32| {
+                let row = old.get(n as usize)?;
+                Some(self.panel_rows.iter().position(|r| r == row)? as u32)
+            };
+            let mut others: Vec<u32> = was.others.into_iter().filter_map(now).collect();
+            // The main one gone: another selected takes its place, never a
+            // row that wasn't selected.
+            let main = now(was.main).or_else(|| others.pop());
+            if let Some(main) = main {
+                v.set_row_selection(RowSelection {
+                    main,
+                    others,
+                    anchor: was.anchor.and_then(now),
+                });
             }
         }
         tree.set_needs_layout();
@@ -9702,6 +9829,103 @@ mod tests {
         assert_eq!((c.home.as_deref(), c.slot), (None, 0));
     }
 
+    /// Several sessions selected in Agent Sessions: the selection is of
+    /// sessions (other rows in it don't count), stays with them as the
+    /// list changes though their titles repeat, and they're deleted
+    /// together, whichever projects they're of.
+    #[test]
+    fn several_sessions_are_selected_and_deleted() {
+        let worktree = |name: &str| SessionWorktree {
+            tree: oxide_git::worktree::Worktree {
+                path: std::env::temp_dir().join(format!("oxide-none-{name}")),
+                branch: name.into(),
+                base: String::new(),
+            },
+            cwd: PathBuf::new(),
+            // No repository: nothing is removed.
+            repo: std::env::temp_dir().join("oxide-no-such-repository"),
+        };
+        // Titles all alike; newest first, so "a" leads.
+        let record = |id: &str, updated: u64, tree: Option<&str>| Record {
+            id: id.into(),
+            title: "Same".into(),
+            updated,
+            worktree: tree.map(worktree),
+            ..Default::default()
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(PathBuf::from("/p/here"), Vec::new(), None);
+        let list = tree.add(
+            TreeView::new(FileTree {
+                root: Default::default(),
+                nodes: vec![root_node(Vec::new())],
+                mounts: Vec::new(),
+            })
+            .multi_select(),
+        );
+        let top = tree.add(Panel::new(Style::default()));
+        *agents.panel.borrow_mut() = Some((top, list));
+        agents.records = vec![
+            record("a", 9, Some("one")),
+            record("b", 8, Some("one")),
+            record("c", 7, Some("two")),
+            record("d", 6, None),
+        ];
+        let other = std::env::temp_dir().join(format!("oxide-no-project-{}", std::process::id()));
+        agents.others = vec![(other.clone(), vec![record("o", 5, None)])];
+        agents.sync_panel(&mut tree);
+        let node = |agents: &Agents, id: &str| {
+            let is = |r: &PanelRow| match r {
+                PanelRow::Session(i) | PanelRow::Other { id: i, .. } => i == id,
+                _ => false,
+            };
+            agents.panel_rows.iter().position(is).unwrap() as u32
+        };
+        let ids = |agents: &Agents, tree: &mut WidgetTree| -> Vec<String> {
+            let s = agents.selected_sessions(tree);
+            s.into_iter().map(|s| s.id).collect()
+        };
+        // Row 1 is the project's own.
+        let sel = RowSelection {
+            main: node(&agents, "c"),
+            others: vec![1, node(&agents, "b"), node(&agents, "o")],
+            anchor: None,
+        };
+        let v = tree.get_mut_quiet::<TreeView>(list).unwrap();
+        v.set_row_selection(sel);
+        assert_eq!(ids(&agents, &mut tree), ["b", "c", "o"]);
+        // A session joins the list above them.
+        agents.records.push(record("new", 10, None));
+        agents.panel_dirty = true;
+        agents.sync_panel(&mut tree);
+        assert_eq!(ids(&agents, &mut tree), ["b", "c", "o"], "the same ones");
+        // The menu and ⌫ are for them all.
+        agents
+            .panel_clicks
+            .borrow_mut()
+            .extend([PanelClick::Menu((1.0, 2.0)), PanelClick::Delete]);
+        let out = agents.poll(&mut tree, None);
+        let chosen = out
+            .iter()
+            .find_map(|e| match e {
+                Effect::DeleteSessions(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(chosen.len(), 3);
+        assert!(out.iter().any(|e| matches!(e,
+            Effect::SessionsMenu { sessions, at: (1.0, 2.0) } if *sessions == chosen)));
+        // "b"'s worktree is "a"'s too, so only "c"'s goes.
+        assert_eq!(agents.worktrees_of(&chosen), 1);
+        // The main one deleted elsewhere: no other row takes its place.
+        agents.delete(&["c".into()]);
+        agents.sync_panel(&mut tree);
+        assert_eq!(ids(&agents, &mut tree), ["b", "o"]);
+        agents.delete_sessions(&chosen);
+        let left: Vec<&str> = agents.records.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(left, ["a", "d", "new"]);
+    }
+
     /// An agent's command is worked out for the session's project as it
     /// starts (D-1089), so the project's package manager fetches it: the
     /// one the app started with isn't run.
@@ -10914,7 +11138,7 @@ done"#,
         agents.rename("s1", "Renamed");
         assert_eq!(agents.records[0].title, "Renamed");
         assert_eq!(agents.chats[0].record.title, "Renamed");
-        let out = agents.delete("s1");
+        let out = agents.delete(&["s1".into()]);
         assert!(agents.records.is_empty());
         assert!(matches!(&out[..], [Effect::CloseTab(_)]));
         if let Some(rt) = agents.runtimes[0].take() {
@@ -11058,7 +11282,7 @@ done"#,
         let id = agents.chats[0].session.clone().unwrap();
         agents.chats[0].record.id = id.clone();
         agents.records.push(agents.chats[0].record.clone());
-        agents.delete(&id);
+        agents.delete(std::slice::from_ref(&id));
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         // (Removed off the UI thread: the folder, then the branch, so wait
         // for both; D-306.)

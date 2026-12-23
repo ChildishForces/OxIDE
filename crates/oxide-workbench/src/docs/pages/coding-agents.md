@@ -61,6 +61,8 @@ Under each session are the files it changed, colored by what happened to them (a
 
 Right-click a session for **Rename…** and **Delete…** (deleting asks first), and **Generate Summary** (see [Summaries and commit messages](#summaries-and-commit-messages)); this project's sessions also have **Generate Commit Message**. Another project's session has **Open** (in this window) and **Open in** its project, which opens that project's window (opening the project if it isn't open, where **Settings ▸ Appearance & Behavior ▸ System Settings ▸ Open project in** says).
 
+To clear out old sessions, select several and delete them together: ⌘-click adds or removes one, and ⇧-click (or ⇧↑ and ⇧↓) selects everything from the last one you clicked. Then press ⌫, or right-click the selection and choose **Delete … Sessions…**. They can be from different projects. OxIDE asks once for all of them, and says if any [worktrees](#sessions-in-a-worktree) go with them; project and file rows in the selection are left alone.
+
 Right-click a project to start a session there: **New *agent* Session** for each agent that's on. This project's also has **New *agent* Session in Terminal**, for agents with an interface of their own. Another project's session starts in this window, working in that project (see [Another project's session in this window](#another-projects-session-in-this-window)); that project's menu also has **Open Project**, which opens its window.
 
 ![The Agent Sessions tool window: New Session, and the sessions of this project](screenshot:agent-sessions)
@@ -202,7 +204,7 @@ In a git repository, a new session can work in a **worktree** of its own instead
 
 For a worktree session, the Changes sidebar comes from git: **Uncommitted** and **Committed** changes (each commit with its files), compared with where the worktree started, including changes made by commands. Rollback returns a file (or everything) to the start. **Accept** (✓) copies every changed file into your checkout, through Local History; files you've changed in your checkout since the worktree started are left as they are, and OxIDE tells you which.
 
-Deleting the session removes its worktree and branch.
+Deleting the session removes its worktree and branch, with any changes left in them, unless another session works there too.
 
 ## Alert sounds
 
