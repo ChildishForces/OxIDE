@@ -214,7 +214,7 @@ struct ComposerView: View {
     /// there before, which comes back after.
     @State private var editing: QueuedPrompt?
     @State private var draft = ""
-    @FocusState private var focused: Bool
+    @State private var focused = false
     @Namespace private var glass
     /// The send button's box, and the capsule's height on one line.
     private static let button: CGFloat = 44
@@ -271,10 +271,10 @@ struct ComposerView: View {
                             } else if !media.isEmpty {
                                 ComposerMediaRow(media: $media)
                             }
-                            TextField("Describe a task", text: $text, axis: .vertical)
-                                .font(Oxide.body)
-                                .lineLimit(1...6)
-                                .focused($focused)
+                            PromptField(
+                                placeholder: "Describe a task", text: $text, focused: $focused,
+                                pasteMedia: pasteMedia
+                            )
                                 .padding(.leading, 16)
                                 .padding(.trailing, hasText ? Self.button : 16)
                                 .padding(.vertical, 11)
@@ -434,6 +434,38 @@ struct ComposerView: View {
         text = draft
         draft = ""
         focused = false
+    }
+
+    /// What pasting media does: nothing while a queued message is edited,
+    /// which keeps the attachments it has.
+    private var pasteMedia: (([NSItemProvider]) -> Void)? {
+        editing == nil ? { paste($0) } : nil
+    }
+
+    /// Pasted pictures and videos join those picked from the library.
+    private func paste(_ items: [NSItemProvider]) {
+        let room = max(0, Self.most - media.count)
+        if items.count > room {
+            app.message = Message(
+                title: "Too many pictures",
+                text: "A message carries at most \(Self.most) pictures and videos.")
+        }
+        // Immediate: every item starts loading during the paste itself.
+        let loads = items.prefix(room).map { item in
+            Task.immediate { await ComposerMedia.load(item) }
+        }
+        Task {
+            for load in loads {
+                guard let m = await load.value else {
+                    app.message = Message(
+                        title: "Couldn't paste it",
+                        text: "That picture or video couldn't be read.")
+                    continue
+                }
+                // Others may have been added meanwhile.
+                if media.count < Self.most { media.append(m) } else { m.discard() }
+            }
+        }
     }
 
     private func send() {
