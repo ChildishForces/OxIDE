@@ -1404,7 +1404,11 @@ impl Widget for OutlineTable {
                 self.text_mouse = None;
                 true
             }
-            Event::Magnify { .. } => false,
+            Event::Magnify { .. }
+            | Event::FilesOver { .. }
+            | Event::FilesLeft
+            | Event::FilesDropped { .. }
+            | Event::DragTaken => false,
             Event::Scroll { dx, dy, .. } => {
                 self.scroll_to(cx, (self.scroll.0 + dx, self.scroll.1 + dy));
                 true

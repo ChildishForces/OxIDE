@@ -123,6 +123,7 @@ A new file can include folders on the way: typing `src/handlers/new_file.txt` cr
 - **Rename:** select a file or folder and press {{keys:refactoring.rename}}, or choose **Rename…** from its menu. The prompt has the name selected without its extension.
 - **Move:** select files or folders and press {{keys:refactoring.move}}, or choose **Move…** from the menu: the **Move** dialog asks for the folder (see [Moving files and folders](doc:code-actions#moving-files-and-folders)).
 - **Move by dragging:** drag files or folders onto a folder in the tree (dropping on a file puts them in that file's folder).
+- **Drag to and from other apps:** see [Dragging files between apps](#dragging-files-between-apps).
 - **Cut and paste:** select, press {{keys:cut}}, select the destination folder and press {{keys:paste}}.
 
 Where a language moves its files as modules, dragging and cutting and pasting them into another folder open the **Move** dialog with that folder filled in, and the code that names them follows.
@@ -135,6 +136,17 @@ When you rename or move files:
 - bookmarks, breakpoints, folds and Local History follow the files.
 
 You can't move a folder into itself or over an existing file. A cut or copied file's path also goes on the system clipboard.
+
+## Dragging files between apps
+
+**Into the project:** drag files or folders from another app, such as the Finder, onto the tree. The folder they'd go into is outlined: the one under the pointer, a file's own folder, or the project's when you're below the last row. Hold them near the top or bottom to scroll, or over a closed folder to open it. They're copied, so the originals stay where they are.
+
+- A folder that's already there is merged with the one you drop.
+- For a file that's already there, OxIDE asks whether to overwrite it or skip it. An overwritten file goes to the Trash.
+
+**Out of the project:** drag files or folders from the tree to another app: a Finder window, an email, a browser's upload box. The other app gets a copy, with your latest edits saved first; the files stay in the project.
+
+On Windows and Linux, dragging out of the window and dropping onto a folder in the tree aren't supported yet. Dropped files open instead.
 
 ## Deleting files
 

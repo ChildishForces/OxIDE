@@ -1240,3 +1240,25 @@ fn a_messages_video_is_read_in_ranges_for_the_phones_that_ask() {
     none_wanted();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A phone newer than this OxIDE, on the same protocol: what isn't known
+/// is refused or left unanswered, and the connection goes on.
+#[test]
+fn what_a_newer_phone_sends_doesnt_end_the_connection() {
+    let mac = Mac::start(quick());
+    let (mut p, s) = watching(&mac, all_scopes());
+    let frame = |json: String| [&(json.len() as u32).to_be_bytes()[..], json.as_bytes()].concat();
+    p.raw(&frame(r#"{"type":"later","x":{"y":1}}"#.into()))
+        .unwrap();
+    p.raw(&frame(
+        r#"{"type":"act","act":{"act":{"id":7,"nonce":"BgYGBgYGBgYGBgYGBgYGBg","session":{"project":"p","session":"s"},"kind":{"act":"later","x":1}},"signature":"AQID"}}"#
+            .into(),
+    ))
+    .unwrap();
+    assert_eq!(p.act_result(7), Err(Refusal::Unsupported {}));
+    p.act(8, Some(s), ActKind::Stop {});
+    let (ticket, got) = act_event(&mac);
+    assert_eq!(got.id, 8, "the unknown act never reached the workbench");
+    mac.c.act_done(ticket, Ok(()));
+    assert_eq!(p.act_result(8), Ok(()));
+}

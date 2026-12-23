@@ -2,6 +2,7 @@
 //! dispatch, damage tracking and accessibility.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -135,6 +136,10 @@ pub struct WidgetTree {
     pressed: Option<(WidgetId, (f32, f32))>,
     /// The mouse cursor last worked out (D-1798054933).
     cursor: CursorIcon,
+    /// The files the captured widget drags (`EventCx::set_dragged_files`).
+    pub(crate) dragged_files: Option<Vec<std::path::PathBuf>>,
+    /// The widget dragged files were last over.
+    files_over: Option<WidgetId>,
     /// The widget under the last mouse press, until taken (D-1113).
     last_press: Option<WidgetId>,
     /// A press that closed a dropdown by clicking the button that opened
@@ -319,6 +324,8 @@ impl WidgetTree {
             mouse: None,
             pressed: None,
             cursor: CursorIcon::Default,
+            dragged_files: None,
+            files_over: None,
             last_press: None,
             swallow_up: false,
             needs_layout: true,
@@ -2475,7 +2482,63 @@ impl WidgetTree {
         self.last_press.take()
     }
 
+    /// Files dragged are over `pos`, or nowhere in the window (`None`):
+    /// the widget under them is told, and the one they left.
+    pub fn files_over(&mut self, pos: Option<(f32, f32)>, drag: &Rc<super::FileDrag>) -> bool {
+        let over = pos.and_then(|pos| {
+            let w = self.takes_files_at(pos)?;
+            let drag = drag.clone();
+            self.send(w, &Event::FilesOver { pos, drag });
+            Some(w)
+        });
+        if over != self.files_over
+            && let Some(old) = std::mem::replace(&mut self.files_over, over)
+        {
+            self.send(old, &Event::FilesLeft);
+        }
+        over.is_some()
+    }
+
+    /// Files let go at `pos`: whether a widget there took them.
+    pub fn files_dropped(&mut self, pos: (f32, f32), drag: &Rc<super::FileDrag>) -> bool {
+        if let Some(old) = self.files_over.take() {
+            self.send(old, &Event::FilesLeft);
+        }
+        let Some(w) = self.takes_files_at(pos) else {
+            return false;
+        };
+        let drag = drag.clone();
+        self.send(w, &Event::FilesDropped { pos, drag });
+        true
+    }
+
+    /// The innermost widget at `pos` that takes files.
+    fn takes_files_at(&mut self, pos: (f32, f32)) -> Option<WidgetId> {
+        let mut at = self.hit_test(pos);
+        while let Some(id) = at {
+            let widget = self.node(id).and_then(|n| n.widget.as_ref());
+            if widget.is_some_and(|w| w.takes_files()) {
+                return Some(id);
+            }
+            at = self.parent(id);
+        }
+        None
+    }
+
+    /// The system took over the drag the pressed widget began.
+    pub(crate) fn drag_taken(&mut self) {
+        self.dragged_files = None;
+        if let Some(w) = self.capture.take() {
+            self.send(w, &Event::DragTaken);
+        }
+        // The mouse cursor is the system's until the mouse moves here again.
+        self.pressed = None;
+        self.mouse = None;
+        self.refresh_cursor();
+    }
+
     pub fn mouse_up(&mut self, pos: (f32, f32), button: MouseButton) -> bool {
+        self.dragged_files = None;
         if std::mem::take(&mut self.swallow_up) {
             return true;
         }
@@ -4463,6 +4526,12 @@ mod tests {
         assert_eq!(tree.mouse_cursor(), CursorIcon::RowResize);
         tree.mouse_up((10.0, 25.0), MouseButton::Left);
         assert_eq!(tree.mouse_cursor(), CursorIcon::Text);
+
+        // A drag the system took over: its cursor, not the press's.
+        tree.mouse_moved((10.0, 10.0));
+        tree.mouse_down((10.0, 10.0), MouseButton::Left, 1);
+        tree.drag_taken();
+        assert_eq!(tree.mouse_cursor(), CursorIcon::Default);
 
         // The widget under a still mouse goes: the next one's shows.
         tree.mouse_moved((10.0, 10.0));

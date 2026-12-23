@@ -258,7 +258,7 @@ fn refusing_or_closing_the_dialog_ends_the_pairing_connection() {
 }
 
 #[test]
-fn a_hello_for_another_version_is_refused() {
+fn a_hello_for_another_version_is_told_the_macs() {
     let mac = Mac::start(quick());
     let p = pair(&mac, Scopes::DEFAULT, ProjectScope::All);
     let mut q = Phone::connect(mac.addr(), p.mac, p.channel.clone(), p.act.clone()).unwrap();
@@ -267,10 +267,11 @@ fn a_hello_for_another_version_is_refused() {
         max: oxide_companion::proto::PROTOCOL + 2,
     })
     .unwrap();
-    assert_eq!(
+    // Its version and nothing of what the phone may do, then the end.
+    assert!(matches!(
         q.recv().unwrap(),
-        ToPhone::Bye {
-            reason: ByeReason::ProtocolError
-        }
-    );
+        ToPhone::Welcome { protocol, scopes, .. }
+            if protocol == oxide_companion::proto::PROTOCOL && scopes == Scopes::default()
+    ));
+    assert!(q.recv().is_err());
 }

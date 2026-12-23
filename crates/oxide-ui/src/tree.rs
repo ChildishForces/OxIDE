@@ -1128,6 +1128,8 @@ pub struct TreeView {
     /// A row dropped on a folder (D-248): the row's file, the folder.
     on_drop: Option<DropCallback>,
     on_drop_out: Option<DropOutCallback>,
+    on_files: Option<FilesCallback>,
+    files_over: Option<FilesOver>,
     /// A row pressed, maybe being dragged.
     drag: Option<Drag>,
     /// Rows can be selected together (D-251, opt-in): the other selected
@@ -1302,6 +1304,7 @@ pub type MenuCallback = Box<dyn FnMut(&mut EventCx, PathBuf, (f32, f32))>;
 pub type NodeMenuCallback = Box<dyn FnMut(&mut EventCx, u32, (f32, f32))>;
 pub type DropCallback = Box<dyn FnMut(&mut EventCx, Vec<PathBuf>, PathBuf)>;
 /// Rows dragged out of the view and let go there (window px).
+pub type FilesCallback = Box<dyn FnMut(&mut EventCx, Vec<PathBuf>, PathBuf)>;
 pub type DropOutCallback = Box<dyn FnMut(&mut EventCx, Vec<PathBuf>, (f32, f32))>;
 
 /// A row pressed (D-248): which node, where; dragging once the mouse has
@@ -1311,6 +1314,16 @@ struct Drag {
     start: (f32, f32),
     active: bool,
     target: Option<u32>,
+}
+
+/// Files dragged from another app over the view: the folder they'd go
+/// into, the row under them and since when, and the last time they were
+/// followed (for scrolling at a steady speed).
+struct FilesOver {
+    target: Option<u32>,
+    row: Option<u32>,
+    since: std::time::Instant,
+    last: std::time::Instant,
 }
 
 /// What the view looked like, to work out what an event changed.
@@ -1378,6 +1391,8 @@ impl TreeView {
             on_select: None,
             on_drop: None,
             on_drop_out: None,
+            on_files: None,
+            files_over: None,
             drag: None,
             multi: false,
             extra: Vec::new(),
@@ -1701,6 +1716,107 @@ impl TreeView {
     ) -> Self {
         self.on_drop_out = Some(Box::new(f));
         self
+    }
+
+    /// Files can be dropped in from other apps (D-1797977211): `f` gets
+    /// them and the folder they were let go on (a file's own folder on a
+    /// file, the root below the rows). Ones dragged out of here and back go
+    /// to [`on_drop`](Self::on_drop), as if they'd never left.
+    pub fn on_files(
+        mut self,
+        f: impl FnMut(&mut EventCx, Vec<PathBuf>, PathBuf) + 'static,
+    ) -> Self {
+        self.on_files = Some(Box::new(f));
+        self
+    }
+
+    /// The folder `files` let go at `pos` would go into, if they can: not
+    /// into one of them, nor where all of them already are.
+    fn files_target(&self, pos: (f32, f32), files: &[PathBuf]) -> Option<u32> {
+        let mut dir = match self.row_at(pos.0, pos.1) {
+            Some(row) => self.rows[row],
+            None => {
+                let r = self.rows_rect();
+                let end = r.y + self.lead() + self.rows.len() as f32 * row_height() - self.scroll;
+                let inside = pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 < r.y + r.h;
+                if !inside || pos.1 < end {
+                    return None;
+                }
+                0
+            }
+        };
+        while dir != 0 && !self.tree.nodes[dir as usize].is_dir {
+            dir = self.tree.nodes[dir as usize].parent;
+        }
+        let to = self.tree.root.join(self.tree.path(dir));
+        let bad = files.iter().any(|f| to.starts_with(f))
+            || files.iter().all(|f| f.parent() == Some(to.as_path()));
+        (!bad).then_some(dir)
+    }
+
+    /// Files are held at `pos`: the rows scroll near the top and bottom, a
+    /// closed folder rested on opens, and the folder they'd go into shows.
+    /// The row opened, if one was.
+    fn files_held(
+        &mut self,
+        cx: &mut EventCx,
+        pos: (f32, f32),
+        files: &[PathBuf],
+    ) -> Option<usize> {
+        use crate::theme::motion;
+        let now = std::time::Instant::now();
+        let mut over = self.files_over.take().unwrap_or(FilesOver {
+            target: None,
+            row: None,
+            since: now,
+            last: now,
+        });
+        let dt = (now - over.last).as_secs_f32().min(0.05);
+        over.last = now;
+        let r = self.rows_rect();
+        let (top, bottom) = (r.y + self.lead(), r.y + r.h - self.inset_bottom);
+        let was = self.scroll;
+        // Whole device pixels are kept back until there's one to move by.
+        let step = (motion::DRAG_SCROLL_SPEED * dt).max(1.0);
+        if pos.1 < top + row_height() {
+            self.scroll_by(-step);
+        } else if pos.1 >= bottom - row_height() {
+            self.scroll_by(step);
+        }
+        let row = self.row_at(pos.0, pos.1);
+        let node = row.map(|r| self.rows[r]);
+        if node != over.row {
+            over.row = node;
+            over.since = now;
+        }
+        let mut opened = None;
+        if let (Some(row), Some(node)) = (row, node)
+            && self.tree.nodes[node as usize].is_dir
+            && !self.is_expanded(row)
+        {
+            if now - over.since >= motion::DRAG_OPEN_DELAY {
+                self.set_expanded(row, true);
+                opened = Some(row);
+            } else {
+                cx.set_needs_display_in_at(
+                    self.row_rect(row),
+                    over.since + motion::DRAG_OPEN_DELAY,
+                );
+            }
+        }
+        let target = self.files_target(pos, files);
+        if target != over.target {
+            if self.scroll != was {
+                // Rows move under the change: the whole view.
+                cx.set_needs_display();
+            } else {
+                self.repaint_node(cx, over.target);
+                self.repaint_node(cx, target);
+            }
+            over.target = target;
+        }
+        self.files_over = Some(over);
+        opened
     }
 
     /// Rows can be selected together (D-251): ⌘-click adds or removes one,
@@ -2112,6 +2228,10 @@ impl TreeView {
             }
             self.expanded[id as usize] = true;
             let rows = self.visible_descendants(id);
+            // The selected row stays selected, further down.
+            if self.selected > row {
+                self.selected += rows.len();
+            }
             self.rows.splice(row + 1..row + 1, rows);
         } else {
             let depth = node.depth;
@@ -2158,6 +2278,8 @@ impl TreeView {
     /// the scroll. Repaint the whole view afterwards.
     pub fn set_tree(&mut self, tree: FileTree) {
         self.tints.clear();
+        // Its nodes are the old tree's; the next frame says again.
+        self.files_over = None;
         // The owner's nodes keep their ids (D-596): by id, as names repeat.
         if self.owner_loads {
             let selected = self.selected_node();
@@ -3247,7 +3369,12 @@ impl Widget for TreeView {
                 );
             }
             // The folder a dragged row would go into (D-248).
-            if self.drag.as_ref().is_some_and(|d| d.target == Some(id)) {
+            if self.drag.as_ref().is_some_and(|d| d.target == Some(id))
+                || self
+                    .files_over
+                    .as_ref()
+                    .is_some_and(|d| d.target == Some(id))
+            {
                 let left = bounds.x + 4.0 - self.scroll_x;
                 let right = (lx + line.width / s + 8.0).max(bounds.x + bounds.w - 4.0);
                 cx.scene.quad(
@@ -3681,6 +3808,15 @@ impl Widget for TreeView {
                 };
                 let moved = (pos.0 - start.0).hypot(pos.1 - start.1) >= DRAG_START;
                 if active || moved {
+                    if !active {
+                        // Out of the window, they go on to other apps.
+                        let files = self
+                            .dragged(node)
+                            .into_iter()
+                            .map(|n| self.tree.root.join(self.tree.path(n)))
+                            .collect();
+                        cx.set_dragged_files(files);
+                    }
                     let target = self.drop_target_at(*pos, node);
                     if let Some(d) = &mut self.drag {
                         d.active = true;
@@ -3738,6 +3874,38 @@ impl Widget for TreeView {
                 true
             }
             Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            Event::DragTaken => {
+                let target = self.drag.take().and_then(|d| d.target);
+                self.repaint_node(cx, target);
+                self.toggle_on_up = None;
+                self.clear_on_up = false;
+                true
+            }
+            Event::FilesOver { pos, drag } => {
+                changed_from = self.files_held(cx, *pos, &drag.files);
+                true
+            }
+            Event::FilesLeft => {
+                let target = self.files_over.take().and_then(|o| o.target);
+                self.repaint_node(cx, target);
+                true
+            }
+            Event::FilesDropped { pos, drag } => {
+                if let Some(dir) = self.files_target(*pos, &drag.files) {
+                    let to = self.tree.root.join(self.tree.path(dir));
+                    let mut files = drag.files.clone();
+                    let f = if drag.own {
+                        files.retain(|f| f.parent() != Some(to.as_path()));
+                        &mut self.on_drop
+                    } else {
+                        &mut self.on_files
+                    };
+                    if let Some(f) = f {
+                        f(cx, files, to);
+                    }
+                }
+                true
+            }
             Event::KeyDown(key) => self.key(cx, key),
             // A Space some input methods commit (D-587).
             Event::Ime(winit::event::Ime::Commit(t)) if t == " " && self.space_preview(cx) => true,
@@ -3760,6 +3928,10 @@ impl Widget for TreeView {
         self.notify_select(cx, before_node);
         self.flush_open(cx);
         handled
+    }
+
+    fn takes_files(&self) -> bool {
+        self.on_files.is_some()
     }
 
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
@@ -4936,6 +5108,114 @@ mod tests {
         drag(&mut tree, a, x, 0.0);
         drag(&mut tree, x, a, 0.0);
         assert!(dropped.borrow().is_empty());
+    }
+
+    /// Files from other apps (D-1797977211): the folder under them shows,
+    /// a file's row standing for its folder and the space below for the
+    /// root; let go, they're reported with it, and OxIDE's own come back
+    /// are a move. A closed folder rested on opens; not into themselves.
+    #[test]
+    fn files_from_other_apps_drop_on_folders() {
+        use crate::kit::FileDrag;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let (copied, moved) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+        let (c, m) = (copied.clone(), moved.clone());
+        let mut view = sample()
+            .on_drop(move |_, from, to| m.borrow_mut().push((from, to)))
+            .on_files(move |_, from, to| c.borrow_mut().push((from, to)));
+        let a = view.rows.iter().position(|&n| n == 1).unwrap();
+        view.set_expanded(a, true);
+        let row_of = |v: &TreeView, node: u32| v.rows.iter().position(|&n| n == node).unwrap();
+        let (x, b) = (row_of(&view, 4), row_of(&view, 2));
+        let mut tree = crate::kit::WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((300.0, 600.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let root = PathBuf::from("root");
+        let drag = |own, files: &[&str]| {
+            let files = files.iter().map(PathBuf::from).collect();
+            Rc::new(FileDrag { files, own })
+        };
+        let target = |tree: &mut crate::kit::WidgetTree| {
+            let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+            v.files_over.as_ref().and_then(|o| o.target)
+        };
+        let (on_x, on_b) = (
+            (40.0, tree_row_y(&mut tree, id, x)),
+            (40.0, tree_row_y(&mut tree, id, b)),
+        );
+        let below = (40.0, 500.0);
+        let theirs = drag(false, &["/tmp/new.txt"]);
+        for (at, node) in [(on_x, 1), (on_b, 2), (below, 0)] {
+            assert!(tree.files_over(Some(at), &theirs));
+            assert_eq!(target(&mut tree), Some(node));
+            assert!(tree.has_damage(), "it shows");
+            tree.paint(&mut scene, &mut text);
+        }
+        tree.files_over(None, &theirs);
+        assert_eq!(target(&mut tree), None);
+        assert!(tree.has_damage(), "and goes");
+        tree.files_dropped(on_x, &theirs);
+        tree.files_dropped(below, &theirs);
+        let new = vec![PathBuf::from("/tmp/new.txt")];
+        assert_eq!(
+            *copied.borrow(),
+            [(new.clone(), root.join("a")), (new, root.clone())]
+        );
+        assert!(moved.borrow().is_empty());
+        // Our own, out and back: moved, less what's there already.
+        tree.files_dropped(on_x, &drag(true, &["root/a/y.rs", "root/f.rs"]));
+        assert_eq!(*moved.borrow(), [(vec![root.join("f.rs")], root.join("a"))]);
+        // A folder onto a file in it; a file onto its own folder.
+        tree.files_dropped(on_x, &drag(true, &["root/a"]));
+        tree.files_dropped(on_x, &drag(true, &["root/a/y.rs"]));
+        assert_eq!((moved.borrow().len(), copied.borrow().len()), (1, 2));
+        // Rested on, a closed folder opens.
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        v.set_expanded(a, false);
+        // f.rs, below it, selected.
+        v.select_node(3);
+        let on_a = (40.0, tree_row_y(&mut tree, id, a));
+        tree.files_over(Some(on_a), &theirs);
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        assert!(!v.is_expanded(a), "not at once");
+        v.files_over.as_mut().unwrap().since -= crate::theme::motion::DRAG_OPEN_DELAY;
+        tree.files_over(Some(on_a), &theirs);
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        assert!(v.is_expanded(a));
+        assert_eq!(v.selected_node(), 3, "still selected");
+    }
+
+    /// A drag the system takes over (D-1797977211): its files are known
+    /// once it's moving, and the view lets go of it without a drop.
+    #[test]
+    fn a_drag_the_system_takes_ends_without_a_drop() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let drops = Rc::new(Cell::new(0));
+        let d = drops.clone();
+        let view = sample().on_drop(move |_, _, _| d.set(d.get() + 1));
+        let row = |n: u32| view.rows.iter().position(|&r| r == n).unwrap();
+        let (b, f) = (row(2), row(3));
+        let mut tree = crate::kit::WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((300.0, 600.0), 1.0, &mut text);
+        let (by, fy) = (tree_row_y(&mut tree, id, b), tree_row_y(&mut tree, id, f));
+        let left = winit::event::MouseButton::Left;
+        tree.mouse_down((40.0, fy), left, 1);
+        assert_eq!(tree.dragged_files, None, "only pressed");
+        tree.mouse_moved((40.0, by));
+        assert_eq!(tree.dragged_files, Some(vec![PathBuf::from("root/f.rs")]));
+        tree.drag_taken();
+        tree.mouse_moved((40.0, by));
+        tree.mouse_up((40.0, by), left);
+        assert_eq!((drops.get(), &tree.dragged_files), (0, &None));
     }
 
     /// Several rows (D-251): ⌘-click adds and removes, ⇧-click and ⇧↓

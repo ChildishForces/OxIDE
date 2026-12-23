@@ -189,12 +189,39 @@ pub enum Event {
         dy: f32,
         precise: bool,
     },
+    /// Files being dragged are held over the widget (D-1797977211): sent
+    /// each frame while they are, moved or not, so a view can scroll near
+    /// its edges and open what's rested on. Only to a widget that
+    /// [takes files](Widget::takes_files).
+    FilesOver {
+        pos: (f32, f32),
+        drag: std::rc::Rc<FileDrag>,
+    },
+    /// The files last over the widget went elsewhere, or were let go.
+    FilesLeft,
+    /// Files let go over the widget, which takes them.
+    FilesDropped {
+        pos: (f32, f32),
+        drag: std::rc::Rc<FileDrag>,
+    },
+    /// The system took over the drag this widget began (its files left
+    /// the window): no `MouseUp` comes for it.
+    DragTaken,
     KeyDown(KeyEvent),
     Ime(Ime),
     /// Became / stopped being first responder. Redraw whatever shows
     /// focus (focus ring, selection color); the tree doesn't do it for you.
     FocusGained,
     FocusLost,
+}
+
+/// Files dragged over a window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileDrag {
+    pub files: Vec<std::path::PathBuf>,
+    /// OxIDE's own drag come back (from this window or another), rather
+    /// than another app's.
+    pub own: bool,
 }
 
 /// Everything a widget may need while handling an event or updating.
@@ -429,6 +456,13 @@ impl EventCx<'_> {
     /// Stop the event bubbling further up the responder chain.
     pub fn set_handled(&mut self) {
         self.handled = true;
+    }
+
+    /// The drag under way carries these files: once the mouse is over
+    /// another app the system drags them on, and the widget gets
+    /// [`Event::DragTaken`]. Forgotten when the button goes up.
+    pub fn set_dragged_files(&mut self, files: Vec<std::path::PathBuf>) {
+        self.tree.dragged_files = Some(files);
     }
 
     pub fn window(&self) -> Option<&winit::window::Window> {
@@ -706,6 +740,12 @@ pub trait Widget: Any {
     /// the IDE's shortcuts to its shell; S21).
     fn claims_keystroke(&self, keystroke: &Keystroke, actions: &[Action]) -> bool {
         let _ = (keystroke, actions);
+        false
+    }
+
+    /// Whether files dragged over it go to it ([`Event::FilesOver`],
+    /// [`Event::FilesDropped`]) rather than to the window's delegate.
+    fn takes_files(&self) -> bool {
         false
     }
 

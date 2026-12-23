@@ -170,21 +170,29 @@ fn serve(hub: &Hub, id: u64, tcp: TcpStream, ip: IpAddr, rx: Receiver<Input>) {
     match role {
         // Told whatever it speaks: the notice is what matters.
         Role::Revoked(d) => revoked(hub, &mut link, d),
-        _ if !speaks => link.close(Some(ByeReason::ProtocolError)),
+        // Which version this Mac speaks, for the phone to say which side to
+        // update.
+        _ if !speaks => {
+            link.send(&welcome(hub, Scopes::default()));
+            link.close(None);
+        }
         Role::Pairing => pairing(hub, &mut link, id, ip, &peer),
         Role::Device(d) => {
-            let welcome = ToPhone::Welcome {
-                protocol: oxide_companion_proto::PROTOCOL,
-                mac: hub.mac_name.clone(),
-                scopes: hub.scopes_of(d),
-            };
-            if link.send(&welcome) {
+            if link.send(&welcome(hub, hub.scopes_of(d))) {
                 device(hub, &mut link, id, d);
             } else {
                 link.close(None);
             }
         }
         Role::Handshaking => link.close(None),
+    }
+}
+
+fn welcome(hub: &Hub, scopes: Scopes) -> ToPhone {
+    ToPhone::Welcome {
+        protocol: oxide_companion_proto::PROTOCOL,
+        mac: hub.mac_name.clone(),
+        scopes,
     }
 }
 
@@ -235,12 +243,7 @@ fn device(hub: &Hub, link: &mut Link, id: u64, d: DeviceId) {
 
 /// A pairing connection: `Pair`, then waiting for the Mac's answer.
 fn pairing(hub: &Hub, link: &mut Link, id: u64, ip: IpAddr, peer: &Peer) {
-    let welcome = ToPhone::Welcome {
-        protocol: oxide_companion_proto::PROTOCOL,
-        mac: hub.mac_name.clone(),
-        scopes: Scopes::default(),
-    };
-    if !link.send(&welcome) {
+    if !link.send(&welcome(hub, Scopes::default())) {
         return link.close(None);
     }
     match link.next(Instant::now() + hub.limits.handshake_timeout) {

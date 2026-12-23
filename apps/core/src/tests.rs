@@ -428,12 +428,18 @@ fn a_mac_of_another_version_is_said_to_be_one() {
     let refused = pm::ToPhone::Bye {
         reason: pm::ByeReason::ProtocolError,
     };
-    let other = pm::ToPhone::Welcome {
-        protocol: oxide_companion::proto::PROTOCOL + 1,
+    let other = |protocol| pm::ToPhone::Welcome {
+        protocol,
         mac: "Test Mac".into(),
         scopes: pm::Scopes::default(),
     };
-    for answer in [refused, other] {
+    let ours = oxide_companion::proto::PROTOCOL;
+    for (answer, said) in [
+        // Before protocol 14, a Mac only refused.
+        (refused, CompanionError::MacTooOld),
+        (other(ours - 1), CompanionError::MacTooOld),
+        (other(ours + 1), CompanionError::MacTooNew),
+    ] {
         let (addr, fingerprint) = answering(answer.clone());
         let (ears, _rx) = ears();
         let r = Connection::connect(
@@ -447,7 +453,7 @@ fn a_mac_of_another_version_is_said_to_be_one() {
             Box::new(TestKey::new()),
             ears,
         );
-        assert_eq!(r.err(), Some(CompanionError::OtherVersion), "{answer:?}");
+        assert_eq!(r.err().as_ref(), Some(&said), "{answer:?}");
 
         let (addr, fingerprint) = answering(answer.clone());
         let now = std::time::SystemTime::now()
@@ -462,8 +468,20 @@ fn a_mac_of_another_version_is_said_to_be_one() {
             Box::new(TestKey::new()),
             Box::new(Codes(Mutex::new(tx))),
         );
-        assert_eq!(r, Err(CompanionError::OtherVersion), "{answer:?}");
+        assert_eq!(r, Err(said), "{answer:?}");
     }
+}
+
+/// A newer Mac's entry of a kind this app doesn't know keeps its place,
+/// saying what to do.
+#[test]
+fn an_entry_of_a_kind_unknown_here_says_to_update() {
+    let e = Entry::from(pm::Entry {
+        id: 3,
+        body: pm::EntryBody::Unknown,
+    });
+    assert_eq!(e.id, 3);
+    assert!(matches!(e.body, EntryBody::Notice { text } if text.contains("Update this app")));
 }
 
 #[test]

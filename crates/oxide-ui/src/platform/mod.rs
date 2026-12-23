@@ -275,6 +275,21 @@ mod other {
         None
     }
 
+    /// Not yet here (D-1797977211): a drag stays in the window.
+    pub fn drag_files(_window: &winit::window::Window, _files: &[std::path::PathBuf]) -> bool {
+        false
+    }
+    pub fn pointer_over(_window: &winit::window::Window) -> bool {
+        true
+    }
+    pub fn own_file_drag() -> bool {
+        false
+    }
+    /// Where dragged files are isn't told here until they drop.
+    pub fn file_drag_held() -> bool {
+        false
+    }
+
     /// Unknown here: the last cursor position stands (D-277).
     pub fn mouse_in_window(_window: &winit::window::Window) -> Option<(f32, f32)> {
         None

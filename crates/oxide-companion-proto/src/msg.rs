@@ -1,6 +1,13 @@
 //! The messages, each way. A closed set: each of the phone's requests maps
-//! to one thing the chat tab does (ADR 0026, "No generic RPC"), and adding
-//! one is a new [`PROTOCOL`](crate::PROTOCOL) version.
+//! to one thing the chat tab does (ADR 0026, "No generic RPC").
+//!
+//! Messages may be added to without a new [`PROTOCOL`](crate::PROTOCOL)
+//! version (it says what may): fields a side doesn't know are ignored, and
+//! a message, an entry or an act of a kind it doesn't know reads as
+//! `Unknown`. Four types stay strict (`deny_unknown_fields`), as ignoring
+//! part of one would be wrong: [`SessionRef`], which acts are signed over,
+//! and [`Ask`], [`AskDetail`] and [`PermissionChoice`], which the user
+//! approves by what's shown.
 //!
 //! Every message is checked by [`Validate`] after parsing and before
 //! sending: identifiers and names are short and free of control and
@@ -72,7 +79,7 @@ pub trait Validate {
 
 /// From the phone to the Mac.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToMac {
     /// First on every connection: the protocol versions the app speaks.
     Hello {
@@ -166,14 +173,21 @@ pub enum ToMac {
     /// `Hello` the Mac reads on a revoked connection (ADR 0026,
     /// D-1797200935). It proves the notice arrived, not what was erased.
     RevocationReceived {},
+    /// One this side doesn't know, from a newer app: left unanswered.
+    /// Never sent.
+    #[serde(other)]
+    Unknown,
 }
 
 /// From the Mac to the phone.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToPhone {
     /// The answer to [`ToMac::Hello`]: the version chosen, the Mac's name,
-    /// and what this device may do (all off while pairing).
+    /// and what this device may do (all off while pairing). When the Mac
+    /// speaks none of the app's versions, it's the Mac's own version and
+    /// the connection closes, so the app can say which side is older:
+    /// every version must be able to read this message.
     Welcome {
         protocol: u16,
         mac: String,
@@ -307,12 +321,14 @@ pub enum ToPhone {
     Pong {
         n: u64,
     },
+    /// One this side doesn't know, from a newer OxIDE: skipped. Never sent.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a device may do (ADR 0026, Question 3). Which projects it sees is
 /// the Mac's to apply, and isn't sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Scopes {
     pub watch: bool,
     pub answer: bool,
@@ -343,7 +359,6 @@ pub struct SessionRef {
 /// What a session has of something to choose (its model, its mode) and
 /// what a phone may choose instead.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Choices {
     /// The one in use, and its name: not always among the options (a mode
     /// no phone may choose).
@@ -353,7 +368,6 @@ pub struct Choices {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Choice {
     pub id: String,
     pub name: String,
@@ -365,7 +379,6 @@ pub struct Choice {
 /// changes (edited, it has another), so an act signed for it is for what
 /// was shown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct QueuedPrompt {
     pub id: u64,
     pub text: String,
@@ -377,7 +390,6 @@ pub struct QueuedPrompt {
 
 /// An open project (a window on the Mac), by the Mac's opaque id for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ProjectSummary {
     pub id: String,
     pub name: String,
@@ -391,7 +403,6 @@ pub struct ProjectSummary {
 
 /// An agent, by the id [`crate::act::ActKind::NewSession`] names it with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AgentChoice {
     pub id: String,
     pub name: String,
@@ -436,7 +447,6 @@ pub struct AskDetail {
 /// A file an agent or an MCP client opened in the editor, to ask for with
 /// [`ToMac::GetFile`]. Opened again, it has another id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct OpenedFile {
     pub id: u64,
     pub project: String,
@@ -453,7 +463,6 @@ pub struct OpenedFile {
 
 /// What a project's Preview window shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Preview {
     pub project: String,
     pub project_name: String,
@@ -475,14 +484,13 @@ pub struct Preview {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PreviewDevice {
     pub id: String,
     pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum PreviewState {
     /// Not started.
     Idle {},
@@ -500,7 +508,6 @@ pub enum PreviewState {
 /// A picture to ask for with [`ToMac::GetPicture`]: its size in pixels and
 /// in bytes. Another picture has another id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PreviewPicture {
     pub id: u64,
     pub width: u32,
@@ -521,7 +528,6 @@ impl Ask {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SessionSummary {
     pub id: SessionRef,
     pub project_name: String,
@@ -546,7 +552,6 @@ pub enum SessionState {
 
 /// One entry of a transcript, as the chat tab shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Entry {
     pub id: u64,
     pub body: EntryBody,
@@ -555,7 +560,7 @@ pub struct Entry {
 /// Texts here are untrusted (they come from the agent and what it read):
 /// the app draws them without loading anything they name (ADR 0026, T7).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EntryBody {
     User {
         /// What was typed, then a line naming its other attachments
@@ -619,6 +624,9 @@ pub enum EntryBody {
     Notice {
         text: String,
     },
+    /// A kind this side doesn't know, from a newer OxIDE. Never sent.
+    #[serde(other)]
+    Unknown,
 }
 
 /// `text` with the attachments that aren't shown as pictures named after it,
@@ -653,7 +661,6 @@ pub fn split_attached(text: &str) -> (&str, Vec<String>) {
 /// [`ToMac::GetThumbnail`]. The id is the same each time the Mac gives the
 /// transcript, so the phone can keep what it got.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct EntryMedia {
     pub id: u64,
     /// The file's name, never its path.
@@ -676,6 +683,8 @@ pub enum ToolKind {
     Think,
     /// Launched a subagent.
     Subagent,
+    /// Also any kind this side doesn't know.
+    #[serde(other)]
     Other,
 }
 
@@ -707,7 +716,6 @@ pub enum ChoiceKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Field {
     pub id: String,
     /// The question.
@@ -719,7 +727,7 @@ pub struct Field {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum FieldKind {
     Text {
         multiline: bool,
@@ -737,7 +745,6 @@ pub enum FieldKind {
 
 /// One of a choice's options, answered by its label.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ChoiceOption {
     pub label: String,
     /// What choosing it means.
@@ -748,7 +755,6 @@ pub struct ChoiceOption {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PlanStep {
     pub text: String,
     pub status: StepStatus,
@@ -764,7 +770,7 @@ pub enum StepStatus {
 
 /// Why the Mac didn't do an act.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "why", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "why", rename_all = "snake_case")]
 pub enum Refusal {
     /// The device lacks the scope it needs.
     Scope {
@@ -781,6 +787,8 @@ pub enum Refusal {
     UnknownRequest {},
     /// Too many acts too quickly.
     RateLimited {},
+    /// The Mac's OxIDE is older than the app and doesn't know this act.
+    Unsupported {},
     Failed {
         message: String,
     },
@@ -1063,7 +1071,7 @@ impl Validate for Entry {
                     .iter()
                     .try_for_each(|s| check_text(&s.text, MAX_TITLE, "plan step"))
             }
-            EntryBody::Usage { .. } => Ok(()),
+            EntryBody::Usage { .. } | EntryBody::Unknown => Ok(()),
         }
     }
 }
@@ -1117,7 +1125,8 @@ impl Validate for ToMac {
             | ToMac::ListSessions {}
             | ToMac::NonceRequest {}
             | ToMac::Ping { .. }
-            | ToMac::RevocationReceived {} => Ok(()),
+            | ToMac::RevocationReceived {}
+            | ToMac::Unknown => Ok(()),
         }
     }
 }
@@ -1224,7 +1233,8 @@ impl Validate for ToPhone {
             | ToPhone::ActDone { .. }
             | ToPhone::ActRefused { .. }
             | ToPhone::Bye { .. }
-            | ToPhone::Pong { .. } => Ok(()),
+            | ToPhone::Pong { .. }
+            | ToPhone::Unknown => Ok(()),
         }
     }
 }

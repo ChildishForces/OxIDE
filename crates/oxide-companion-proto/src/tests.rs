@@ -3,6 +3,7 @@
 
 mod acts;
 mod channel;
+mod compat;
 mod garbage;
 mod messages;
 mod pairing;
