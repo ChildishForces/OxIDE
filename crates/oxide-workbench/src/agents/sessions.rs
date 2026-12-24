@@ -186,8 +186,9 @@ pub(super) enum Op {
         id: String,
         title: String,
     },
+    /// Sessions deleted, all in one go.
     Delete {
-        id: String,
+        ids: Vec<String>,
     },
     /// An away chat's record, as it now is (D-1084): put in place of the
     /// one with its id, or added.
@@ -254,6 +255,28 @@ pub(super) fn send_op(root: &Path, op: Op) -> bool {
     true
 }
 
+/// Whether `r` works in the worktree `w`.
+pub(super) fn works_in(r: &Record, w: &SessionWorktree) -> bool {
+    r.worktree
+        .as_ref()
+        .is_some_and(|x| x.tree.path == w.tree.path)
+}
+
+/// Worktrees and their branches removed, off the UI thread and one after
+/// another: git locks the repository for each, so several at once fail.
+pub(super) fn remove_worktrees(mut all: Vec<SessionWorktree>) {
+    all.sort_by(|a, b| a.tree.path.cmp(&b.tree.path));
+    all.dedup_by(|a, b| a.tree.path == b.tree.path);
+    if all.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for w in all {
+            let _ = oxide_git::worktree::remove(&w.repo, &w.tree);
+        }
+    });
+}
+
 /// `op` done to a sessions file no window owns. A deleted session's
 /// worktree goes too, unless another session there works in it; the
 /// agent itself isn't asked (it isn't running for that project).
@@ -286,23 +309,19 @@ pub(super) fn apply_to_file(store: &Path, op: &Op) -> Result<(), String> {
             Some(r) => *r = (**record).clone(),
             None => records.push((**record).clone()),
         },
-        Op::Delete { id } => {
-            let Some(k) = records.iter().position(|r| r.id == *id) else {
+        Op::Delete { ids } => {
+            let (gone, kept) = records.into_iter().partition(|r| ids.contains(&r.id));
+            records = kept;
+            let gone: Vec<Record> = gone;
+            if gone.is_empty() {
                 return Ok(());
-            };
-            let r = records.remove(k);
-            if let Some(w) = r.worktree {
-                let shared = records.iter().any(|o| {
-                    o.worktree
-                        .as_ref()
-                        .is_some_and(|x| x.tree.path == w.tree.path)
-                });
-                if !shared {
-                    std::thread::spawn(move || {
-                        let _ = oxide_git::worktree::remove(&w.repo, &w.tree);
-                    });
-                }
             }
+            remove_worktrees(
+                gone.into_iter()
+                    .filter_map(|r| r.worktree)
+                    .filter(|w| !records.iter().any(|o| works_in(o, w)))
+                    .collect(),
+            );
         }
     }
     let text = serde_json::to_string_pretty(&records_to_json(&records)).unwrap_or_default();
@@ -615,7 +634,13 @@ mod tests {
             },
         )
         .unwrap();
-        apply_to_file(&store, &Op::Delete { id: "new".into() }).unwrap();
+        apply_to_file(
+            &store,
+            &Op::Delete {
+                ids: vec!["new".into()],
+            },
+        )
+        .unwrap();
         let others = read_others(&a, std::slice::from_ref(&b));
         let titles: Vec<&str> = others[0].1.iter().map(|r| r.title.as_str()).collect();
         assert_eq!(titles, ["Renamed"]);
@@ -627,7 +652,9 @@ mod tests {
     #[test]
     fn ops_go_to_the_owning_window() {
         let root = PathBuf::from(format!("/oxide-ops-{}", std::process::id()));
-        let op = Op::Delete { id: "s".into() };
+        let op = Op::Delete {
+            ids: vec!["s".into()],
+        };
         assert!(!send_op(&root, op.clone()), "no owner yet");
         let woken = Arc::new(AtomicU64::new(0));
         let w = woken.clone();

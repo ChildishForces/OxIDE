@@ -1059,6 +1059,15 @@ impl Query {
     }
 }
 
+/// A tree's selected rows, by node: the main one (keys move from it), the
+/// others, and where a ⇧-range starts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowSelection {
+    pub main: u32,
+    pub others: Vec<u32>,
+    pub anchor: Option<u32>,
+}
+
 pub struct TreeView {
     pub tree: FileTree,
     expanded: Vec<bool>,
@@ -1127,6 +1136,8 @@ pub struct TreeView {
     on_menu: Option<MenuCallback>,
     /// The same, by node (D-896: trees not of files).
     on_menu_node: Option<NodeMenuCallback>,
+    /// ⌫ or ⌦ pressed, not in speed search.
+    on_delete: Option<DeleteCallback>,
     /// The selected node changed by input (D-433): a click, keys, or
     /// assistive technology.
     on_select: Option<OpenNodeCallback>,
@@ -1308,6 +1319,7 @@ pub type OpenNodeCallback = Box<dyn FnMut(&mut EventCx, u32)>;
 /// Called on a right-click with the row's file (absolute) and where
 /// (window px; D-244).
 pub type MenuCallback = Box<dyn FnMut(&mut EventCx, PathBuf, (f32, f32))>;
+type DeleteCallback = Box<dyn FnMut(&mut EventCx)>;
 pub type NodeMenuCallback = Box<dyn FnMut(&mut EventCx, u32, (f32, f32))>;
 pub type DropCallback = Box<dyn FnMut(&mut EventCx, Vec<PathBuf>, PathBuf)>;
 /// Rows dragged out of the view and let go there (window px).
@@ -1474,6 +1486,7 @@ impl TreeView {
             double_click_opens: false,
             on_menu: None,
             on_menu_node: None,
+            on_delete: None,
             on_select: None,
             on_drop: None,
             on_drop_out: None,
@@ -1767,6 +1780,13 @@ impl TreeView {
         self
     }
 
+    /// Called when ⌫ or ⌦ is pressed (in speed search they edit its text):
+    /// for owners whose rows can be deleted ([`Self::selected_rows`]).
+    pub fn on_delete(mut self, f: impl FnMut(&mut EventCx) + 'static) -> Self {
+        self.on_delete = Some(Box::new(f));
+        self
+    }
+
     /// Called with the node selected when input (a click, keys, assistive
     /// technology) selects another (D-433); not for selections made
     /// through code (`select`, `set_tree`).
@@ -1918,6 +1938,43 @@ impl TreeView {
         self.rows.get(self.selected) == Some(&node) || self.extra.contains(&node)
     }
 
+    /// Every selected row's node in row order, those inside another
+    /// selected one too: for owners whose rows aren't files in folders.
+    pub fn selected_rows(&self) -> Vec<u32> {
+        self.rows
+            .iter()
+            .copied()
+            .filter(|&n| self.is_selected_node(n))
+            .collect()
+    }
+
+    /// The selection, for an owner to carry over to a new tree whose nodes
+    /// it knows by more than their names ([`Self::set_row_selection`]).
+    pub fn row_selection(&self) -> RowSelection {
+        let main = self.selected_node();
+        RowSelection {
+            main,
+            others: self
+                .selected_rows()
+                .into_iter()
+                .filter(|&n| n != main)
+                .collect(),
+            anchor: self.anchor,
+        }
+    }
+
+    /// Select these rows, without scrolling to them; ones not shown are
+    /// left out. Repaint the view afterwards.
+    pub fn set_row_selection(&mut self, s: RowSelection) {
+        let Some(row) = self.rows.iter().position(|&n| n == s.main) else {
+            return;
+        };
+        self.selected = row;
+        self.extra = s.others;
+        self.extra.retain(|n| *n != s.main && self.rows.contains(n));
+        self.anchor = s.anchor.filter(|n| self.rows.contains(n));
+    }
+
     /// The selected nodes in row order (the main one among them), leaving
     /// out any inside another selected folder.
     pub fn selected_nodes(&self) -> Vec<u32> {
@@ -1949,6 +2006,14 @@ impl TreeView {
             .filter(|&n| self.tree.nodes[n as usize].member.is_none())
             .map(|n| self.tree.root.join(self.tree.path(n)))
             .collect()
+    }
+
+    /// Whether `action` is its owner's Delete ([`Self::on_delete`]).
+    fn deletes(&self, action: &Action) -> bool {
+        use crate::kit::actions::{DELETE_BACKWARD, DELETE_FORWARD};
+        self.on_delete.is_some()
+            && self.search.is_none()
+            && (*action == DELETE_BACKWARD || *action == DELETE_FORWARD)
     }
 
     /// Back to one selected row.
@@ -2739,6 +2804,8 @@ impl TreeView {
     /// Select the search's match `node`, opening the folders above it if
     /// it's in a closed one (D-1797036983).
     fn select_match(&mut self, node: u32) {
+        // It alone: rows selected before may be far out of sight.
+        self.clear_extra();
         if let Some(row) = self.rows.iter().position(|&r| r == node) {
             self.select(row);
         } else {
@@ -3783,9 +3850,14 @@ impl Widget for TreeView {
                 let Some(row) = self.row_at(pos.0, pos.1) else {
                     return true;
                 };
-                // On the selection, its menu is for all of it (D-251).
-                if !self.is_selected_node(self.rows[row]) {
+                // On the selection, its menu is for all of it (D-251): the
+                // row that was the main one stays selected.
+                let (node, main) = (self.rows[row], self.selected_node());
+                if !self.is_selected_node(node) {
                     self.clear_extra();
+                } else if node != main {
+                    self.extra.retain(|&n| n != node);
+                    self.extra.push(main);
                 }
                 self.select(row);
                 // A member (S22) has no file menu: its file's rows would
@@ -3905,7 +3977,8 @@ impl Widget for TreeView {
                     self.invalidate_changes(cx, &before, changed_from);
                     return true;
                 }
-                if self.is_selected_node(node) && !self.extra.is_empty() {
+                // Without drags there's no release to wait for.
+                if self.on_drop.is_some() && self.is_selected_node(node) && !self.extra.is_empty() {
                     // Kept for a drag; cleared on release otherwise.
                     self.clear_on_up = true;
                     // This row becomes the main one; the one that was
@@ -4072,6 +4145,14 @@ impl Widget for TreeView {
 
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
         self.bounds = cx.bounds();
+        if self.deletes(action)
+            && let Some(f) = &mut self.on_delete
+        {
+            f(cx);
+            // A frame, for the owner to act on it.
+            cx.set_needs_display_in(self.row_rect(self.selected));
+            return true;
+        }
         let before = self.state(None);
         let before_node = self.selected_node();
         let (handled, changed_from) = self.command(action);
@@ -4104,6 +4185,7 @@ impl Widget for TreeView {
             COLLAPSE_ALL,
         ]
         .contains(action)
+            || self.deletes(action)
             || (self.search.is_some() && (*action == CANCEL || TextInput::validates(action)))
     }
 
@@ -4255,6 +4337,9 @@ impl Widget for TreeView {
         self.bounds = cx.bounds;
         cx.node.set_role(Role::Tree);
         cx.node.set_label(self.label.as_str());
+        if self.multi {
+            cx.node.set_multiselectable();
+        }
         cx.node.add_action(AkAction::Focus);
         if let Some(search) = &self.search {
             let mut field = accesskit::Node::new(Role::SearchInput);
@@ -4280,7 +4365,7 @@ impl Widget for TreeView {
                 item.set_description(st.text.as_str());
             }
             item.set_level(self.level(node) as usize + 1);
-            item.set_selected(row == self.selected);
+            item.set_selected(self.is_selected_node(id));
             let top = self.rows_rect().y + self.lead();
             let y = top + row as f32 * row_height() - self.scroll;
             item.set_bounds(cx.rect(Rect::new(self.bounds.x, y, self.bounds.w, row_height())));
@@ -5391,6 +5476,71 @@ mod tests {
         }
         tree.mouse_up((60.0, 300.0), left);
         assert!(tree.overlays().is_empty());
+    }
+
+    /// A tree without drags (Agent Sessions): a plain click on one of
+    /// several selected rows leaves it alone at once, ⌫ goes to the owner
+    /// with the selection kept (in speed search it edits the text), a
+    /// search selects its match alone, and an owner can put a selection
+    /// back.
+    #[test]
+    fn rows_select_together_and_delete_without_drags() {
+        use crate::kit::actions::{DELETE_BACKWARD, DELETE_FORWARD, MOVE_DOWN_SEL};
+        let deletes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let d = deletes.clone();
+        let view = sample()
+            .multi_select()
+            .on_menu(|_, _, _| {})
+            .on_delete(move |_| d.set(d.get() + 1));
+        let row = |n: u32| view.rows.iter().position(|&r| r == n).unwrap();
+        let (a, f) = (row(1), row(3));
+        let mut tree = crate::kit::WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((300.0, 600.0), 1.0, &mut text);
+        let click = |tree: &mut crate::kit::WidgetTree, row, m| {
+            tree.modifiers = m;
+            let p = (150.0, tree_row_y(tree, id, row));
+            tree.mouse_down(p, winit::event::MouseButton::Left, 1);
+            tree.mouse_up(p, winit::event::MouseButton::Left);
+            tree.modifiers = Default::default();
+        };
+        use winit::keyboard::ModifiersState as M;
+        click(&mut tree, a, M::empty());
+        click(&mut tree, f, M::SHIFT);
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        assert_eq!(v.selected_rows(), [1, 2, 3]);
+        for key in [DELETE_BACKWARD, DELETE_FORWARD] {
+            assert!(tree.perform_action(&key).is_some());
+        }
+        assert_eq!(deletes.get(), 2);
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        assert_eq!(v.selected_rows(), [1, 2, 3], "kept");
+        let was = v.row_selection();
+        // A right-click on one of them: the menu is for them all still.
+        let p = (150.0, tree_row_y(&mut tree, id, a));
+        tree.mouse_down(p, winit::event::MouseButton::Right, 1);
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        assert_eq!((v.selected_node(), v.selected_rows()), (1, vec![1, 2, 3]));
+        assert_eq!((was.main, was.others.as_slice()), (3, &[1, 2][..]));
+        let b = row_of_in(&mut tree, id, 2);
+        click(&mut tree, b, M::empty());
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        assert_eq!(v.selected_rows(), [2], "the row clicked alone");
+        v.set_row_selection(was.clone());
+        assert_eq!(v.row_selection(), was);
+        // Speed search: ⌫ is its own, and its match is selected alone.
+        v.search = Some(TextInput::default());
+        v.search.as_mut().unwrap().text = "b".into();
+        v.search_edited();
+        assert_eq!(v.selected_rows(), [2]);
+        tree.perform_action(&DELETE_BACKWARD);
+        assert_eq!(deletes.get(), 2);
+        tree.get_mut_quiet::<TreeView>(id).unwrap().search = None;
+        tree.perform_action(&MOVE_DOWN_SEL);
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        assert_eq!(v.selected_rows(), [2, 3]);
     }
 
     /// Several rows (D-251): ⌘-click adds and removes, ⇧-click and ⇧↓
