@@ -22,7 +22,7 @@ pub enum Ask {
 }
 
 impl Ask {
-    fn what(self) -> &'static str {
+    pub(super) fn what(self) -> &'static str {
         match self {
             Ask::Summary => "a summary",
             Ask::CommitMessage => "a commit message",
@@ -175,7 +175,9 @@ impl Agents {
             )];
         }
         if c.session.is_none() || c.opening.is_some() || c.loading {
+            // One that couldn't open is tried again for this.
             c.pending_ask = Some(ask);
+            self.try_again(i);
             return vec![Effect::Notice(format!(
                 "Asking for {} once the session's ready…",
                 ask.what()

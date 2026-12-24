@@ -53,6 +53,8 @@ pub(crate) use remote::cut as cut_for_phones;
 pub(crate) use remote::grew as transcript_grew;
 pub use remote::{RemoteSession, RemoteStart};
 mod sessions;
+#[cfg(test)]
+mod stopped_tests;
 pub use asks::Ask;
 pub use log::MessageAct;
 use log::{Entry, Log, SubRow};
@@ -766,6 +768,16 @@ pub struct SessionWorktree {
     pub repo: PathBuf,
 }
 
+/// Why folder `dir` can't be opened, if it can't: "isn't there any more".
+fn cant_open(dir: &Path) -> Option<String> {
+    let e = std::fs::read_dir(dir).err()?;
+    Some(if e.kind() == std::io::ErrorKind::NotFound {
+        "isn't there any more".to_string()
+    } else {
+        format!("can't be opened ({e})")
+    })
+}
+
 /// A worktree for a session of the project at `root`, made in `dir` on a
 /// branch of its own (`oxide/agent-<time>`).
 fn make_worktree(root: &Path, dir: &Path) -> Result<SessionWorktree, String> {
@@ -1251,6 +1263,13 @@ impl Chat {
         }
     }
 
+    /// A load that didn't finish: the log as it was before.
+    fn undo_load(&mut self) {
+        if let Some(h) = self.before_load.take() {
+            self.log.set_history(h);
+        }
+    }
+
     /// The agent's process is gone, and its monitors with it.
     fn drop_monitors(&mut self) {
         if !self.monitors.is_empty() {
@@ -1436,6 +1455,12 @@ struct Chat {
     shown_extra: Extras,
     /// Replaying a loaded session: its messages are history.
     loading: bool,
+    /// Its session couldn't open, or its agent stopped (the log says why):
+    /// nothing is tried again until its next prompt (D-1798065822).
+    stopped: bool,
+    /// What the log had before the session loading now was asked for: the
+    /// replay takes its place, or it comes back if that fails.
+    before_load: Option<log::History>,
     /// A phone opened it, and it has no tab (D-1797501492); `None` once it
     /// has one.
     no_tab: Option<remote::NoTab>,
@@ -1594,8 +1619,6 @@ struct Runtime {
     embedded_context: bool,
     delete_session: bool,
     fork_session: bool,
-    /// Why it stopped, once it has.
-    ended: Option<String>,
     /// How it signs in (`authMethods`), and a sign-in under way (S21).
     auth_methods: Vec<oxide_acp::AuthMethod>,
     auth_request: Option<RequestId>,
@@ -2251,6 +2274,8 @@ impl Agents {
             c.session = None;
             c.opening = None;
             c.needs_sign_in = false;
+            c.stopped = false;
+            c.undo_load();
             c.loading = !c.record.id.is_empty();
             // The old process (and its monitors) is gone; its exit won't
             // be read, its runtime dropped.
@@ -2317,6 +2342,54 @@ impl Agents {
             .worktree
             .as_ref()
             .map_or_else(|| self.root_of(i).to_path_buf(), |w| w.cwd.clone())
+    }
+
+    /// Chat `i` stops trying to open its session, saying why once, until
+    /// its next prompt (D-1798065822): tried again each poll, it would go on for
+    /// ever, a line in the log each time. What was asked of it once open
+    /// won't be.
+    fn stop_chat(&mut self, i: usize, why: String) -> Vec<Effect> {
+        let c = &mut self.chats[i];
+        c.stopped = true;
+        c.opening = None;
+        c.undo_load();
+        c.log.push(Entry::Note {
+            text: why,
+            error: true,
+        });
+        self.panel_dirty = true;
+        let Some(ask) = self.chats[i].pending_ask.take() else {
+            return Vec::new();
+        };
+        vec![Effect::Notice(format!(
+            "The session couldn't open to write {}",
+            ask.what()
+        ))]
+    }
+
+    /// Chat `i`, if it stopped, tried again on the next poll.
+    fn try_again(&mut self, i: usize) {
+        if std::mem::take(&mut self.chats[i].stopped)
+            && let Some(wake) = &self.wake
+        {
+            wake();
+        }
+    }
+
+    /// Whether chat `i`'s folder can be opened; if not (its worktree
+    /// deleted, say), it stops. Reads the disk: only as something's about
+    /// to be asked of the agent there.
+    fn folder_opens(&mut self, i: usize, out: &mut Vec<Effect>) -> bool {
+        let dir = self.cwd_of(i);
+        let Some(why) = cant_open(&dir) else {
+            return true;
+        };
+        let why = format!(
+            "This session's folder {why}:\n{}\nTo go on, put it back and send a message, or start a new session.",
+            sessions::shown_path(&dir)
+        );
+        out.extend(self.stop_chat(i, why));
+        false
     }
 
     /// The project chat `i`'s session is of: its own (an away chat's,
@@ -2521,6 +2594,7 @@ impl Agents {
                         c.record.id.clear();
                         c.session = None;
                         c.opening = None;
+                        c.stopped = false;
                         c.loading = false;
                         c.git_asked = u64::MAX;
                         c.shown_branch = None;
@@ -2784,6 +2858,8 @@ impl Agents {
             c.session = None;
             c.opening = None;
             c.turn = None;
+            c.stopped = false;
+            c.undo_load();
             c.loading = !c.record.id.is_empty();
         }
         self.panel_dirty = true;
@@ -3466,6 +3542,8 @@ impl Agents {
             shown_branch: None,
             shown_extra: Default::default(),
             loading: load,
+            stopped: false,
+            before_load: None,
             no_tab: None,
             container: w.container,
             doc: w.doc,
@@ -3677,9 +3755,8 @@ impl Agents {
             for slot in 0..self.runtimes.len() {
                 let i = self.agent_of(slot);
                 // A chat's, a hidden session's, or Test Connection's (S21).
-                let wanted = self.chats.iter().any(|c| c.slot == slot)
-                    || (slot == i && self.testing == Some(i))
-                    || self.sides_want(slot);
+                let others = (slot == i && self.testing == Some(i)) || self.sides_want(slot);
+                let wanted = others || self.chats.iter().any(|c| c.slot == slot);
                 // Another project's (D-1084), once nothing needs it: it ends.
                 if !wanted
                     && slot >= self.agents.len()
@@ -3688,7 +3765,9 @@ impl Agents {
                     rt.client.shutdown();
                     continue;
                 }
-                if wanted
+                // Not for chats that couldn't open, until their next prompt.
+                let start = others || self.chats.iter().any(|c| c.slot == slot && !c.stopped);
+                if start
                     && self.runtimes[slot].is_none()
                     && let Ok(cmd) = &self.agents[i].command
                 {
@@ -3716,49 +3795,60 @@ impl Agents {
                     // Its MCP servers know it runs in the IDE (D-693: the
                     // stdio bridge leaves the IDE's tools to the session).
                     cmd.env.push((SESSION_ENV.into(), "1".into()));
-                    self.runtimes[slot] =
-                        Some(match AcpClient::spawn(&cmd, &dir, CLIENT, move || w()) {
-                            Ok(client) => Runtime {
-                                client: {
-                                    client.set_instructions(
-                                        self.ask_questions.then(|| ASK_QUESTIONS.to_string()),
-                                    );
-                                    // The IDE's tools (D-368) work on this
-                                    // window's project: not offered to
-                                    // another project's sessions (D-1084).
-                                    if home.is_none() {
-                                        client.set_mcp_servers(vec![(
-                                            crate::agent_tools::SERVER_NAME.into(),
-                                            crate::agent_tools::SERVER_ID.into(),
-                                        )]);
-                                    }
-                                    // The user's MCP servers (D-694).
-                                    client.set_other_mcp_servers(
-                                        self.other_mcp.0.clone(),
-                                        home.is_none().then(|| self.other_mcp.1.clone()).flatten(),
-                                    );
-                                    client
-                                },
-                                ready: false,
-                                load_session: false,
-                                embedded_context: false,
-                                delete_session: false,
-                                fork_session: false,
-                                ended: None,
-                                auth_methods: Vec::new(),
-                                auth_request: None,
-                            },
-                            Err(e) => {
-                                let msg = format!("Can't start {}: {e}", self.agents[i].name);
-                                for c in self.chats.iter_mut().filter(|c| c.slot == slot) {
-                                    c.log.push(Entry::Note {
-                                        text: msg.clone(),
-                                        error: true,
-                                    });
+                    let started = match cant_open(&dir) {
+                        Some(why) => Err(format!(
+                            "the project's folder {why}: {}",
+                            sessions::shown_path(&dir)
+                        )),
+                        None => AcpClient::spawn(&cmd, &dir, CLIENT, move || w())
+                            .map_err(|e| e.to_string()),
+                    };
+                    self.runtimes[slot] = Some(match started {
+                        Ok(client) => Runtime {
+                            client: {
+                                client.set_instructions(
+                                    self.ask_questions.then(|| ASK_QUESTIONS.to_string()),
+                                );
+                                // The IDE's tools (D-368) work on this
+                                // window's project: not offered to
+                                // another project's sessions (D-1084).
+                                if home.is_none() {
+                                    client.set_mcp_servers(vec![(
+                                        crate::agent_tools::SERVER_NAME.into(),
+                                        crate::agent_tools::SERVER_ID.into(),
+                                    )]);
                                 }
-                                continue;
+                                // The user's MCP servers (D-694).
+                                client.set_other_mcp_servers(
+                                    self.other_mcp.0.clone(),
+                                    home.is_none().then(|| self.other_mcp.1.clone()).flatten(),
+                                );
+                                client
+                            },
+                            ready: false,
+                            load_session: false,
+                            embedded_context: false,
+                            delete_session: false,
+                            fork_session: false,
+                            auth_methods: Vec::new(),
+                            auth_request: None,
+                        },
+                        Err(e) => {
+                            let msg = format!("Can't start {}: {e}", self.agents[i].name);
+                            // Once: what wanted it stops wanting it.
+                            for k in 0..self.chats.len() {
+                                if self.chats[k].slot == slot && !self.chats[k].stopped {
+                                    out.extend(self.stop_chat(k, msg.clone()));
+                                }
                             }
-                        });
+                            out.extend(self.sides_ended(slot));
+                            if slot == i && self.testing == Some(i) {
+                                self.testing = None;
+                                out.push(Effect::Notice(msg));
+                            }
+                            continue;
+                        }
+                    });
                 }
             }
         }
@@ -3777,19 +3867,29 @@ impl Agents {
         // Sessions to open on a ready agent.
         for i in 0..self.chats.len() {
             let a = self.chats[i].slot;
-            let cwd = self.cwd_of(i);
-            let Some(rt) = self.runtimes[a].as_ref().filter(|r| r.ready) else {
+            if !self.runtimes[a].as_ref().is_some_and(|r| r.ready) {
                 continue;
-            };
-            let c = &mut self.chats[i];
+            }
+            let c = &self.chats[i];
             // In its worktree once it's made (D-267).
             if c.session.is_none()
                 && c.opening.is_none()
+                && !c.stopped
                 && !c.preparing
                 && !c.needs_sign_in
                 && !(c.needs_worktree && c.worktree.is_none())
+                && self.folder_opens(i, &mut out)
             {
+                let cwd = self.cwd_of(i);
+                let Some(rt) = self.runtimes[a].as_ref() else {
+                    continue;
+                };
+                let c = &mut self.chats[i];
                 c.opening = Some(if c.loading && rt.load_session && !c.record.id.is_empty() {
+                    // Its replay takes the place of what's shown.
+                    if !c.log.is_empty() {
+                        c.before_load = Some(c.log.take_history());
+                    }
                     rt.client.load_session(&c.record.id, &cwd)
                 } else {
                     c.loading = false;
@@ -3803,7 +3903,9 @@ impl Agents {
             if c.session.is_some()
                 && c.turn.is_none()
                 && c.opening.is_none()
+                && !c.stopped
                 && !c.queued.is_empty()
+                && self.folder_opens(i, &mut out)
             {
                 let q = self.chats[i].queued.remove(0);
                 self.send_now(i, q.text, q.attachments);
@@ -4296,6 +4398,11 @@ impl Agents {
                 };
                 let c = &mut self.chats[i];
                 c.opening = None;
+                // Nothing replayed: what was there stays.
+                if c.log.is_empty() {
+                    c.undo_load();
+                }
+                c.before_load = None;
                 if let Some(id) = session_id {
                     c.session = Some(id);
                 } else if c.loading {
@@ -4545,6 +4652,7 @@ impl Agents {
                 for c in self.chats.iter_mut().filter(|c| c.slot == a) {
                     if c.opening == Some(request) {
                         c.opening = None;
+                        c.undo_load();
                         c.needs_sign_in = true;
                         c.log.push(Entry::Note {
                             text: format!("{name} asks you to sign in first ({message})"),
@@ -4572,6 +4680,7 @@ impl Agents {
                         c.opening = None;
                         // A remembered session the agent no longer has:
                         // a new one.
+                        c.undo_load();
                         if c.loading {
                             c.loading = false;
                             c.log.push(Entry::Note {
@@ -4582,6 +4691,9 @@ impl Agents {
                             });
                             return out;
                         }
+                        // Nor a new one: not asked for again each poll.
+                        out.extend(self.stop_chat(i, message));
+                        return out;
                     }
                     if c.turn == Some(request) {
                         c.turn = None;
@@ -4810,25 +4922,23 @@ impl Agents {
                     Some(l) if !l.trim().is_empty() => format!("{name} stopped: {l}"),
                     _ => format!("{name} stopped"),
                 };
-                for c in self.chats.iter_mut().filter(|c| c.slot == a) {
+                // Not started again by itself: the next prompt does.
+                self.runtimes[a] = None;
+                for i in 0..self.chats.len() {
+                    let c = &mut self.chats[i];
+                    if c.slot != a {
+                        continue;
+                    }
                     c.turn = None;
                     c.session = None;
-                    c.opening = None;
                     // Its monitors ended with it.
                     c.drop_monitors();
                     c.loading = !c.record.id.is_empty();
+                    c.undo_load();
                     c.log.end_turn();
-                    c.log.push(Entry::Note {
-                        text: msg.clone(),
-                        error: true,
-                    });
+                    out.extend(self.stop_chat(i, msg.clone()));
                 }
-                self.runtimes[a] = None;
                 self.panel_dirty = true;
-                // Not started again by itself: the next prompt does.
-                if let Some(rt) = self.runtimes[a].as_mut() {
-                    rt.ended = Some(msg);
-                }
             }
         }
         out
@@ -5080,6 +5190,7 @@ impl Agents {
                 c.record.id.clear();
                 c.session = None;
                 c.opening = None;
+                c.stopped = false;
                 c.loading = false;
                 c.git = None;
                 c.git_rev += 1;
@@ -5136,10 +5247,17 @@ impl Agents {
         if !c.preparing && c.worktree.is_none() {
             c.needs_worktree = false;
         }
-        if c.session.is_some() && c.turn.is_none() && c.queued.is_empty() {
+        let free = c.session.is_some() && c.turn.is_none() && c.queued.is_empty();
+        // (Nothing's asked of an open session's chat to give effects.)
+        if free && self.folder_opens(i, &mut Vec::new()) {
+            self.chats[i].stopped = false;
             self.send_now(i, text, att);
-        } else {
-            c.queued.push(Queued::new(text, att));
+            return;
+        }
+        self.chats[i].queued.push(Queued::new(text, att));
+        // Kept to send once the folder is back.
+        if !free {
+            self.try_again(i);
         }
     }
 
@@ -5152,6 +5270,7 @@ impl Agents {
         }
         let q = c.queued.remove(k);
         c.queued.insert(0, q);
+        self.try_again(i);
         let c = &self.chats[i];
         if c.working()
             && let (Some(s), Some(cl)) = (&c.session, self.client(c.slot))
@@ -5961,13 +6080,14 @@ impl Agents {
         }
         // Empty: the composer centred, Air's new session; else the header
         // over the transcript and the composer at the bottom.
-        let empty = c.log.is_empty() && c.queued.is_empty() && !c.loading;
+        let loading = c.loading && !c.stopped;
+        let empty = c.log.is_empty() && c.queued.is_empty() && !loading;
         // Loading: the skeleton in the transcript's place, the replay
         // shown whole once it's in (D-321).
-        if tree.is_hidden(c.skeleton) == c.loading {
-            tree.set_hidden(c.skeleton, !c.loading);
-            tree.set_hidden(c.scroll, c.loading || empty);
-            tree.set_hidden(c.log_area, c.loading || empty);
+        if tree.is_hidden(c.skeleton) == loading {
+            tree.set_hidden(c.skeleton, !loading);
+            tree.set_hidden(c.scroll, loading || empty);
+            tree.set_hidden(c.log_area, loading || empty);
             let f = tree.frame(c.container);
             tree.invalidate(f);
             tree.set_needs_layout();
@@ -5978,8 +6098,8 @@ impl Agents {
                 for w in [c.header, c.divider] {
                     tree.set_hidden(w, empty);
                 }
-                tree.set_hidden(c.scroll, empty || c.loading);
-                tree.set_hidden(c.log_area, empty || c.loading);
+                tree.set_hidden(c.scroll, empty || loading);
+                tree.set_hidden(c.log_area, empty || loading);
                 for w in [c.spaces[0], c.spaces[1], c.context_row] {
                     tree.set_hidden(w, !empty);
                 }
@@ -8278,14 +8398,28 @@ fn card_on(
     tree.add_child(parent, panel)
 }
 
-/// A line of the agent's own (stopped, failed…), red if an error.
+/// A line of the agent's own (stopped, failed…), red if an error; each of
+/// its lines on one of its own.
 fn note(tree: &mut WidgetTree, doc: WidgetId, text: &str, error: bool) -> WidgetId {
     let color = if error {
         oxide_ui::theme::ERROR
     } else {
         theme::TEXT_MUTED
     };
-    tree.add_child(doc, Label::new(text.to_string()).color(color))
+    if !text.contains('\n') {
+        return tree.add_child(doc, Label::new(text.to_string()).color(color));
+    }
+    let lines = tree.add_child(
+        doc,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            ..Default::default()
+        }),
+    );
+    for line in text.lines() {
+        tree.add_child(lines, Label::new(line.to_string()).color(color));
+    }
+    lines
 }
 
 /// A row: an icon, then text.
