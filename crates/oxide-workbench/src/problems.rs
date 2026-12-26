@@ -1695,7 +1695,7 @@ fn inspection_rows(
                 let (parent, depth) = if opts.by_directory {
                     let d = f
                         .parent()
-                        .map(&rel)
+                        .map(rel)
                         .filter(|d| !d.is_empty())
                         .unwrap_or_else(|| ".".into());
                     let id = match dirs.iter().find(|(n, _)| *n == d) {

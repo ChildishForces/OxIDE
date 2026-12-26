@@ -540,30 +540,6 @@ impl OpDialog {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn options_replace_the_ones_they_cant_go_with() {
-        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let c = toggle_option(OpKind::Pull, &[], "--no-commit");
-        let c = toggle_option(OpKind::Pull, &c, "--no-verify");
-        assert_eq!(c, v(&["--no-commit", "--no-verify"]));
-        // --rebase takes --no-commit's place; the order is the menu's.
-        let c = toggle_option(OpKind::Pull, &c, "--rebase");
-        assert_eq!(c, v(&["--rebase", "--no-verify"]));
-        let c = toggle_option(OpKind::Pull, &c, "--rebase");
-        assert_eq!(c, v(&["--no-verify"]));
-        // Rebase: interactive and another branch can't go together.
-        let c = toggle_option(OpKind::Rebase, &[], OTHER_BRANCH);
-        assert_eq!(
-            toggle_option(OpKind::Rebase, &c, INTERACTIVE),
-            v(&[INTERACTIVE])
-        );
-    }
-}
-
 /// Update Project (⌘T, S15), IntelliJ's dialog: how to bring in what
 /// arrived (merge or rebase) and how to clean the working tree first
 /// (stash or shelve), both remembered; "Don't show again" updates at once
@@ -912,5 +888,29 @@ impl NewWorktreeDialog {
             f.open.set(false);
         }
         self.choice.set(Some(0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_replace_the_ones_they_cant_go_with() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let c = toggle_option(OpKind::Pull, &[], "--no-commit");
+        let c = toggle_option(OpKind::Pull, &c, "--no-verify");
+        assert_eq!(c, v(&["--no-commit", "--no-verify"]));
+        // --rebase takes --no-commit's place; the order is the menu's.
+        let c = toggle_option(OpKind::Pull, &c, "--rebase");
+        assert_eq!(c, v(&["--rebase", "--no-verify"]));
+        let c = toggle_option(OpKind::Pull, &c, "--rebase");
+        assert_eq!(c, v(&["--no-verify"]));
+        // Rebase: interactive and another branch can't go together.
+        let c = toggle_option(OpKind::Rebase, &[], OTHER_BRANCH);
+        assert_eq!(
+            toggle_option(OpKind::Rebase, &c, INTERACTIVE),
+            v(&[INTERACTIVE])
+        );
     }
 }

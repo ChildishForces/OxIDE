@@ -1573,80 +1573,6 @@ pub fn head_lines(hunks: &[Hunk], line_count: usize) -> Vec<Option<usize>> {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Whitespace-only changes (S19): marked so; a real change isn't.
-    #[test]
-    fn whitespace_only_changes_are_marked() {
-        let h = hunks("a\nb c\nd\n", "a\nb  c \nD\n");
-        let ws: Vec<bool> = h.iter().map(|h| h.marker.whitespace).collect();
-        assert_eq!(ws, [false], "one block with a real change in it");
-        let h = hunks("a\nb c\nd\n", "a\n\tb c\nd\n");
-        assert!(h[0].marker.whitespace);
-    }
-
-    #[test]
-    fn current_lines_map_to_head_lines() {
-        // HEAD a b c d; now a B c x d (b changed, x added).
-        let h = hunks("a\nb\nc\nd\n", "a\nB\nc\nx\nd\n");
-        assert_eq!(
-            head_lines(&h, 6),
-            [Some(0), None, Some(2), None, Some(3), Some(4)]
-        );
-        // One line at a time, the same.
-        for (i, want) in head_lines(&h, 6).into_iter().enumerate() {
-            assert_eq!(head_line(&h, i), want, "line {i}");
-        }
-        // A deletion shifts what follows.
-        let h = hunks("a\nb\nc\n", "a\nc\n");
-        for (i, want) in head_lines(&h, 3).into_iter().enumerate() {
-            assert_eq!(head_line(&h, i), want, "line {i}, after a deletion");
-        }
-        assert_eq!(head_lines(&h, 3), [Some(0), Some(2), Some(3)]);
-    }
-
-    /// With the staging area (D-655): what's staged is marked so (drawn
-    /// hollow), at its lines now; what isn't, against the index.
-    #[test]
-    fn staged_and_unstaged_markers() {
-        // HEAD a b c; index A b c (a staged); now A b c d (d unstaged).
-        let h = stage_hunks("a\nb\nc\n", "A\nb\nc\n", "A\nb\nc\nd\n");
-        let summary: Vec<(std::ops::Range<usize>, bool, Option<std::ops::Range<usize>>)> = h
-            .iter()
-            .map(|h| {
-                (
-                    h.marker.lines.clone(),
-                    h.marker.staged,
-                    h.index_lines.clone(),
-                )
-            })
-            .collect();
-        assert_eq!(summary, [(0..1, true, Some(0..1)), (3..4, false, None)]);
-        assert_eq!(h[0].old_text, "a\n");
-        // A staged line changed again: only the unstaged change shows.
-        let h = stage_hunks("a\nb\n", "A\nb\n", "AA\nb\n");
-        assert_eq!(h.len(), 1);
-        assert!(!h[0].marker.staged);
-        assert_eq!(h[0].old_text, "A\n");
-    }
-
-    #[test]
-    fn hunks_carry_the_text_they_replaced() {
-        let h = hunks("a\nb\nc\n", "a\nB\nc\nd\n");
-        assert_eq!(h.len(), 2);
-        assert_eq!(h[0].marker.lines, 1..2);
-        assert_eq!(h[0].marker.kind, ChangeKind::Modified);
-        assert_eq!(h[0].old_text, "b\n");
-        assert_eq!(h[1].marker.kind, ChangeKind::Added);
-        assert_eq!(h[1].old_text, "");
-        let gone = hunks("a\nb\n", "a\n");
-        assert_eq!(gone[0].marker.kind, ChangeKind::Deleted);
-        assert_eq!(gone[0].old_text, "b\n");
-    }
-}
-
 /// What a change marker's popup was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HunkAction {
@@ -1942,5 +1868,79 @@ impl HunkPopup {
         if let Some((popup, ..)) = self.open.take() {
             tree.close_overlay(popup);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whitespace-only changes (S19): marked so; a real change isn't.
+    #[test]
+    fn whitespace_only_changes_are_marked() {
+        let h = hunks("a\nb c\nd\n", "a\nb  c \nD\n");
+        let ws: Vec<bool> = h.iter().map(|h| h.marker.whitespace).collect();
+        assert_eq!(ws, [false], "one block with a real change in it");
+        let h = hunks("a\nb c\nd\n", "a\n\tb c\nd\n");
+        assert!(h[0].marker.whitespace);
+    }
+
+    #[test]
+    fn current_lines_map_to_head_lines() {
+        // HEAD a b c d; now a B c x d (b changed, x added).
+        let h = hunks("a\nb\nc\nd\n", "a\nB\nc\nx\nd\n");
+        assert_eq!(
+            head_lines(&h, 6),
+            [Some(0), None, Some(2), None, Some(3), Some(4)]
+        );
+        // One line at a time, the same.
+        for (i, want) in head_lines(&h, 6).into_iter().enumerate() {
+            assert_eq!(head_line(&h, i), want, "line {i}");
+        }
+        // A deletion shifts what follows.
+        let h = hunks("a\nb\nc\n", "a\nc\n");
+        for (i, want) in head_lines(&h, 3).into_iter().enumerate() {
+            assert_eq!(head_line(&h, i), want, "line {i}, after a deletion");
+        }
+        assert_eq!(head_lines(&h, 3), [Some(0), Some(2), Some(3)]);
+    }
+
+    /// With the staging area (D-655): what's staged is marked so (drawn
+    /// hollow), at its lines now; what isn't, against the index.
+    #[test]
+    fn staged_and_unstaged_markers() {
+        // HEAD a b c; index A b c (a staged); now A b c d (d unstaged).
+        let h = stage_hunks("a\nb\nc\n", "A\nb\nc\n", "A\nb\nc\nd\n");
+        let summary: Vec<(std::ops::Range<usize>, bool, Option<std::ops::Range<usize>>)> = h
+            .iter()
+            .map(|h| {
+                (
+                    h.marker.lines.clone(),
+                    h.marker.staged,
+                    h.index_lines.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(summary, [(0..1, true, Some(0..1)), (3..4, false, None)]);
+        assert_eq!(h[0].old_text, "a\n");
+        // A staged line changed again: only the unstaged change shows.
+        let h = stage_hunks("a\nb\n", "A\nb\n", "AA\nb\n");
+        assert_eq!(h.len(), 1);
+        assert!(!h[0].marker.staged);
+        assert_eq!(h[0].old_text, "A\n");
+    }
+
+    #[test]
+    fn hunks_carry_the_text_they_replaced() {
+        let h = hunks("a\nb\nc\n", "a\nB\nc\nd\n");
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0].marker.lines, 1..2);
+        assert_eq!(h[0].marker.kind, ChangeKind::Modified);
+        assert_eq!(h[0].old_text, "b\n");
+        assert_eq!(h[1].marker.kind, ChangeKind::Added);
+        assert_eq!(h[1].old_text, "");
+        let gone = hunks("a\nb\n", "a\n");
+        assert_eq!(gone[0].marker.kind, ChangeKind::Deleted);
+        assert_eq!(gone[0].old_text, "b\n");
     }
 }

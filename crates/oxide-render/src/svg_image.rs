@@ -113,75 +113,6 @@ impl SvgImage {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A collection's faces come out as fonts of their own (D-545): a
-    /// `ttcf` of Inter's three, each face back with its weight and its
-    /// characters.
-    #[test]
-    fn collections_split_into_faces() {
-        let fonts: Vec<&[u8]> = vec![
-            include_bytes!("../fonts/Inter-Regular.ttf"),
-            include_bytes!("../fonts/Inter-Medium.ttf"),
-            include_bytes!("../fonts/Inter-Bold.ttf"),
-        ];
-        // As `fixtures/viewers/generate.py` builds one.
-        let head = 12 + 4 * fonts.len();
-        let mut body = Vec::new();
-        let mut offsets = Vec::new();
-        for f in &fonts {
-            let base = (head + body.len()) as u32;
-            offsets.push(base);
-            let mut d = f.to_vec();
-            let n = u16::from_be_bytes([d[4], d[5]]) as usize;
-            for i in 0..n {
-                let at = 12 + 16 * i + 8;
-                let off = u32::from_be_bytes(d[at..at + 4].try_into().unwrap());
-                d[at..at + 4].copy_from_slice(&(off + base).to_be_bytes());
-            }
-            body.extend_from_slice(&d);
-            body.resize(body.len().div_ceil(4) * 4, 0);
-        }
-        let mut ttc = b"ttcf".to_vec();
-        ttc.extend_from_slice(&[0, 1, 0, 0]);
-        ttc.extend_from_slice(&(fonts.len() as u32).to_be_bytes());
-        for o in offsets {
-            ttc.extend_from_slice(&o.to_be_bytes());
-        }
-        ttc.extend_from_slice(&body);
-        assert_eq!(font_faces(&ttc).len(), 3);
-        for (i, weight) in [400, 500, 700].into_iter().enumerate() {
-            let face = font_face_bytes(&ttc, i).expect("a face");
-            let faces = font_faces(&face);
-            assert_eq!(faces.len(), 1);
-            assert_eq!(faces[0].weight, weight);
-            assert!(font_characters(&face, 0).contains(&'Ä'));
-        }
-        assert!(font_face_bytes(&ttc, 3).is_none());
-    }
-
-    #[test]
-    fn an_svg_with_text_rasterizes() {
-        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50" viewBox="0 0 200 50"><rect x="0" y="0" width="200" height="50" fill="#336699"/><text x="10" y="30" font-family="Inter" font-size="16" fill="#ffffff">Hello</text></svg>"##;
-        let img = SvgImage::parse(svg).unwrap();
-        assert_eq!(img.size(), (200.0, 50.0));
-        let f = img.rasterize(400).unwrap();
-        assert_eq!((f.width, f.height), (400, 100));
-        // The text drew: some pixels are white-ish over the blue.
-        let white = f
-            .pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
-            .count();
-        assert!(white > 50, "{white} text pixels");
-        assert!(SvgImage::parse("not svg").is_err());
-    }
-}
-
 /// A font file's faces (D-532): each one's family, style (`Bold Italic`),
 /// weight and whether it's monospaced. Empty if it isn't a font.
 pub fn font_faces(data: &[u8]) -> Vec<FontFace> {
@@ -320,4 +251,73 @@ pub struct FontFace {
     /// `Italic`, `Oblique`, or empty.
     pub style: String,
     pub monospaced: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A collection's faces come out as fonts of their own (D-545): a
+    /// `ttcf` of Inter's three, each face back with its weight and its
+    /// characters.
+    #[test]
+    fn collections_split_into_faces() {
+        let fonts: Vec<&[u8]> = vec![
+            include_bytes!("../fonts/Inter-Regular.ttf"),
+            include_bytes!("../fonts/Inter-Medium.ttf"),
+            include_bytes!("../fonts/Inter-Bold.ttf"),
+        ];
+        // As `fixtures/viewers/generate.py` builds one.
+        let head = 12 + 4 * fonts.len();
+        let mut body = Vec::new();
+        let mut offsets = Vec::new();
+        for f in &fonts {
+            let base = (head + body.len()) as u32;
+            offsets.push(base);
+            let mut d = f.to_vec();
+            let n = u16::from_be_bytes([d[4], d[5]]) as usize;
+            for i in 0..n {
+                let at = 12 + 16 * i + 8;
+                let off = u32::from_be_bytes(d[at..at + 4].try_into().unwrap());
+                d[at..at + 4].copy_from_slice(&(off + base).to_be_bytes());
+            }
+            body.extend_from_slice(&d);
+            body.resize(body.len().div_ceil(4) * 4, 0);
+        }
+        let mut ttc = b"ttcf".to_vec();
+        ttc.extend_from_slice(&[0, 1, 0, 0]);
+        ttc.extend_from_slice(&(fonts.len() as u32).to_be_bytes());
+        for o in offsets {
+            ttc.extend_from_slice(&o.to_be_bytes());
+        }
+        ttc.extend_from_slice(&body);
+        assert_eq!(font_faces(&ttc).len(), 3);
+        for (i, weight) in [400, 500, 700].into_iter().enumerate() {
+            let face = font_face_bytes(&ttc, i).expect("a face");
+            let faces = font_faces(&face);
+            assert_eq!(faces.len(), 1);
+            assert_eq!(faces[0].weight, weight);
+            assert!(font_characters(&face, 0).contains(&'Ä'));
+        }
+        assert!(font_face_bytes(&ttc, 3).is_none());
+    }
+
+    #[test]
+    fn an_svg_with_text_rasterizes() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50" viewBox="0 0 200 50"><rect x="0" y="0" width="200" height="50" fill="#336699"/><text x="10" y="30" font-family="Inter" font-size="16" fill="#ffffff">Hello</text></svg>"##;
+        let img = SvgImage::parse(svg).unwrap();
+        assert_eq!(img.size(), (200.0, 50.0));
+        let f = img.rasterize(400).unwrap();
+        assert_eq!((f.width, f.height), (400, 100));
+        // The text drew: some pixels are white-ish over the blue.
+        let white = f
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
+            .count();
+        assert!(white > 50, "{white} text pixels");
+        assert!(SvgImage::parse("not svg").is_err());
+    }
 }
