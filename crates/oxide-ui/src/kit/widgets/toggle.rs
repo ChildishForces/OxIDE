@@ -1,11 +1,12 @@
 //! A checkbox (`NSButton` with the switch/checkbox style; IntelliJ's
-//! `JBCheckBox`). Click or Space toggles it; only the box repaints.
+//! `JBCheckBox`). Click or Space toggles it; only the box repaints. A title
+//! wider than its room wraps beside the box.
 
 use oxide_render::{Quad, Rect, ShapedLine};
 use taffy::Style;
 use winit::keyboard::{Key, NamedKey};
 
-use crate::kit::widgets::basic::ui_style;
+use crate::kit::widgets::basic::{Wrapped, ui_style, wrap_room};
 use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
 use crate::theme;
 
@@ -22,6 +23,7 @@ pub struct Toggle {
     on: bool,
     on_change: Option<ToggleCallback>,
     shaped: Option<(f32, ShapedLine)>,
+    wrapped: Wrapped,
     /// Its focus border (D-276).
     focus: crate::kit::focus::FocusBorder,
 }
@@ -33,6 +35,7 @@ impl Toggle {
             on,
             on_change: None,
             shaped: None,
+            wrapped: Wrapped::default(),
             focus: Default::default(),
         }
     }
@@ -51,9 +54,11 @@ impl Toggle {
         self.on
     }
 
-    /// The box's rect within `bounds`: all that changes when toggled.
+    /// The box's rect within `bounds`: all that changes when toggled. Beside
+    /// the first line of a title that wraps.
     pub fn box_rect(bounds: Rect) -> Rect {
-        Rect::new(bounds.x, bounds.y + (bounds.h - BOX) / 2.0, BOX, BOX)
+        let h = bounds.h.min(HEIGHT);
+        Rect::new(bounds.x, bounds.y + (h - BOX) / 2.0, BOX, BOX)
     }
 
     /// Set the value without calling `on_change`. Use `tree.get_mut_quiet`
@@ -68,6 +73,7 @@ impl Toggle {
         if title != self.title {
             self.title = title;
             self.shaped = None;
+            self.wrapped.clear();
         }
     }
 
@@ -129,16 +135,34 @@ impl Widget for Toggle {
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.shaped = None;
+        self.wrapped.clear();
     }
 
     fn style(&self) -> Style {
         Style::default()
     }
 
-    fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+    fn measure(&mut self, cx: &mut MeasureCx, width: Option<f32>) -> (f32, f32) {
         let scale = cx.scale;
-        let w = self.shaped(cx.text, scale).width / scale;
-        (BOX + GAP + w, HEIGHT)
+        let one = self.shaped(cx.text, scale);
+        let (w, h) = ((one.width / scale).ceil(), one.height / scale);
+        let room = wrap_room(width.unwrap_or(f32::INFINITY) - BOX - GAP);
+        if w <= room {
+            return (BOX + GAP + w, HEIGHT);
+        }
+        let lines = self.wrapped.lines(
+            cx.text,
+            &self.title,
+            theme::TEXT.get(),
+            &ui_style(theme::UI_FONT_SIZE),
+            scale,
+            room,
+        );
+        // As much above and below as one line has.
+        (
+            BOX + GAP + (lines.width / scale).ceil().min(room),
+            lines.height / scale + HEIGHT - h,
+        )
     }
 
     fn accepts_focus(&self) -> bool {
@@ -156,7 +180,22 @@ impl Widget for Toggle {
         };
         self.focus.draw(cx, r, 3.0, border);
         let scale = cx.scale;
-        let line = self.shaped(cx.text, scale).clone();
+        let mut line = self.shaped(cx.text, scale).clone();
+        let room = b.w - BOX - GAP;
+        // Only where it was given the height for it when measured.
+        if (line.width / scale).ceil() > room && b.h > HEIGHT {
+            line = self
+                .wrapped
+                .lines(
+                    cx.text,
+                    &self.title,
+                    theme::TEXT.get(),
+                    &ui_style(theme::UI_FONT_SIZE),
+                    scale,
+                    room,
+                )
+                .clone();
+        }
         let y = b.y + (b.h - line.height / scale) / 2.0;
         cx.text.paint_line(cx.scene, &line, (b.x + BOX + GAP, y));
     }

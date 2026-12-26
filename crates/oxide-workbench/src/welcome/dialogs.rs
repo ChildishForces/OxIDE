@@ -200,7 +200,7 @@ fn details_view(text: String) -> impl View {
     oxide_ui::kit::view::vstack(
         lines
             .into_iter()
-            .map(|(k, v)| label(format!("{k}: {v}")).size(12.0).secondary())
+            .map(|(k, v)| label(format!("{k}: {v}")).size(12.0).secondary().wrap())
             .collect::<Vec<_>>(),
     )
     .spacing(2.0)
@@ -296,7 +296,7 @@ impl Component for NewForm {
         vstack![
             label("Template:").size(12.0).secondary(),
             picker(options, template).width(392.0),
-            label(description).size(12.0).secondary(),
+            label(description).size(12.0).secondary().wrap(),
             // Its toolchain (D-755), as RustRover's New Project shows it.
             details_view(details.get()),
             oxide_ui::kit::view::hstack(buttons).spacing(8.0),
@@ -311,11 +311,15 @@ impl Component for NewForm {
             .spacing(8.0),
             toggle("Create Git repository", git),
             match problem {
-                _ if !busy.get().is_empty() => label(busy.get()).size(12.0).secondary(),
-                Some(e) => label(e).size(12.0).color(oxide_ui::theme::ERROR_TEXT),
+                _ if !busy.get().is_empty() => label(busy.get()).size(12.0).secondary().wrap(),
+                Some(e) => label(e)
+                    .size(12.0)
+                    .color(oxide_ui::theme::ERROR_TEXT)
+                    .wrap(),
                 None => label(format!("Creates {}", super::recent::tilde(&dir)))
                     .size(12.0)
-                    .secondary(),
+                    .secondary()
+                    .wrap(),
             },
         ]
         .spacing(8.0)
@@ -664,7 +668,7 @@ impl Component for CloneForm {
             .spacing(8.0),
             toggle("Shallow clone (the last commit only)", shallow),
             (!text.is_empty()).then(|| {
-                let l = label(text).size(12.0);
+                let l = label(text).size(12.0).wrap();
                 if failed.get() {
                     l.color(oxide_ui::theme::ERROR_TEXT)
                 } else {

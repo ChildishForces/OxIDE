@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
+use oxide_render::{Color, Quad, Rect, ShapedLine, TextBlock, TextStyle};
 use taffy::{Dimension, Style};
 
 use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
@@ -395,6 +395,53 @@ impl Widget for Panel {
     crate::impl_as_any!();
 }
 
+/// Text wrapped to a width, for `Label::wrap` and `Toggle`'s title: shaped
+/// once for a scale and a color, broken into lines again when the width
+/// changes. A word too long for a line of its own (a path) breaks.
+#[derive(Default)]
+pub(crate) struct Wrapped {
+    block: Option<(f32, Color, TextBlock)>,
+    line: Option<(f32, ShapedLine)>,
+}
+
+impl Wrapped {
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn lines(
+        &mut self,
+        text: &mut oxide_render::TextSystem,
+        value: &str,
+        color: Color,
+        style: &TextStyle,
+        scale: f32,
+        width: f32,
+    ) -> &ShapedLine {
+        if self
+            .block
+            .as_ref()
+            .is_none_or(|(s, c, _)| *s != scale || *c != color)
+        {
+            let block = text.prepare_block_breaking_words(value, &[], color, style, scale);
+            self.block = Some((scale, color, block));
+            self.line = None;
+        }
+        if self.line.as_ref().is_none_or(|(w, _)| *w != width) {
+            let block = &mut self.block.as_mut().unwrap().2;
+            self.line = Some((width, text.wrap_block(block, width)));
+        }
+        &self.line.as_ref().unwrap().1
+    }
+}
+
+/// The width to measure wrapping text at, given `room`: whole pixels, as
+/// layout rounds a frame's edges and may leave it up to a pixel less than
+/// its room, and text drawn narrower than measured would need more lines.
+pub(crate) fn wrap_room(room: f32) -> f32 {
+    room.floor().max(1.0)
+}
+
 /// Static text (`NSTextField` as a label).
 pub struct Label {
     text: String,
@@ -407,6 +454,9 @@ pub struct Label {
     /// and the cut line for the width and scale it was cut at.
     elide: bool,
     elided: Option<(f32, f32, Color, ShapedLine)>,
+    /// Wrapped where it's wider than its room, or than this (`wrap`).
+    wrap: Option<f32>,
+    wrapped: Wrapped,
     /// Shown when the mouse rests on it (S24: a diff side's commit).
     tooltip: Option<String>,
 }
@@ -421,6 +471,8 @@ impl Label {
             shaped: None,
             elide: false,
             elided: None,
+            wrap: None,
+            wrapped: Wrapped::default(),
             tooltip: None,
         }
     }
@@ -439,6 +491,18 @@ impl Label {
     /// width is 0, not its text's.
     pub fn elide(mut self) -> Self {
         self.elide = true;
+        self.style.flex_shrink = 1.0;
+        self.style.min_size.width = taffy::LengthPercentageAuto::length(0.0);
+        self
+    }
+
+    /// Wrap onto more lines when the text is wider than the layout gives
+    /// it, or than `max` (`f32::INFINITY`: as wide as there's room for):
+    /// a dialog's message, an error, a sentence with a path in it. A word
+    /// too long for a line breaks. It may shrink to nothing, as with
+    /// [`elide`](Self::elide); call it after `with_style`.
+    pub fn wrap(mut self, max: f32) -> Self {
+        self.wrap = Some(max);
         self.style.flex_shrink = 1.0;
         self.style.min_size.width = taffy::LengthPercentageAuto::length(0.0);
         self
@@ -482,6 +546,7 @@ impl Label {
             self.text = text;
             self.shaped = None;
             self.elided = None;
+            self.wrapped.clear();
         }
     }
 
@@ -506,6 +571,7 @@ impl Label {
         {
             self.text_style = style;
             self.shaped = None;
+            self.wrapped.clear();
         }
     }
 
@@ -513,6 +579,7 @@ impl Label {
         if size != self.text_style.size {
             self.text_style.size = size;
             self.shaped = None;
+            self.wrapped.clear();
         }
     }
 
@@ -546,10 +613,24 @@ impl Widget for Label {
         }
         self.shaped = None;
         self.elided = None;
+        self.wrapped.clear();
     }
 
-    fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+    fn measure(&mut self, cx: &mut MeasureCx, width: Option<f32>) -> (f32, f32) {
         let scale = cx.scale;
+        if let Some(max) = self.wrap {
+            let one = self.shaped(cx.text, scale);
+            let (w, h) = ((one.width / scale).ceil(), one.height / scale);
+            let room = wrap_room(width.unwrap_or(max).min(max));
+            if w <= room {
+                return (w, h);
+            }
+            let color = self.color.get();
+            let lines =
+                self.wrapped
+                    .lines(cx.text, &self.text, color, &self.text_style, scale, room);
+            return ((lines.width / scale).ceil().min(room), lines.height / scale);
+        }
         let elide = self.elide;
         let line = self.shaped(cx.text, scale);
         // An eliding label asks for whole pixels: layout rounds each edge,
@@ -583,6 +664,23 @@ impl Widget for Label {
                 self.elided = Some((b.w, scale, color, cut));
             }
             line = self.elided.as_ref().unwrap().3.clone();
+        }
+        // Wider than its room, in one line: wrapped, as it was measured.
+        if let Some(max) = self.wrap
+            && (line.width / scale).ceil() > b.w.min(max)
+        {
+            let color = self.color.get();
+            line = self
+                .wrapped
+                .lines(
+                    cx.text,
+                    &self.text,
+                    color,
+                    &self.text_style,
+                    scale,
+                    b.w.min(max),
+                )
+                .clone();
         }
         let y = b.y + (b.h - line.height / scale) / 2.0;
         cx.text.paint_line(cx.scene, &line, (b.x, y));

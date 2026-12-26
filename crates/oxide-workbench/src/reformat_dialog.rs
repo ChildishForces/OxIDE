@@ -50,7 +50,8 @@ impl Component for Form {
         vstack![
             label(format!("Reformat {}", self.file))
                 .size(12.0)
-                .secondary(),
+                .secondary()
+                .wrap(),
             self.has_selection
                 .then(|| toggle("Only the selected text", selection)),
             toggle("Optimize imports", imports),
@@ -183,7 +184,8 @@ impl Component for FilesForm {
         vstack![
             label(format!("{verb} {}", self.what))
                 .size(12.0)
-                .secondary(),
+                .secondary()
+                .wrap(),
             self.dirs
                 .then(|| toggle("Include subdirectories", subdirectories)),
             self.reformat.then(|| toggle("Optimize imports", imports)),

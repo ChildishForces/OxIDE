@@ -137,7 +137,10 @@ impl Component for Form {
         vstack![
             hstack![
                 label("From:").frame(Some(44.0), None),
-                label(self.from.clone()).secondary()
+                label(self.from.clone())
+                    .secondary()
+                    .wrap()
+                    .frame(Some(540.0), None)
             ]
             .spacing(8.0),
             hstack![
@@ -345,7 +348,7 @@ impl Component for FilesForm {
             h.open = Some(open);
         }
         vstack![
-            label(self.label.clone()),
+            label(self.label.clone()).wrap(),
             hstack![
                 label("To directory:").frame(Some(96.0), None),
                 text_field("Folder", target).width(480.0)

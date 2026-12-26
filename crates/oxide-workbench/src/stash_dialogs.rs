@@ -36,7 +36,8 @@ impl Component for StashForm {
         vstack![
             label(format!("Current branch: {}", self.branch))
                 .size(12.0)
-                .secondary(),
+                .secondary()
+                .wrap(),
             label("Message:").size(12.0).secondary(),
             text_field("", message).width(392.0),
             toggle("Keep index", keep),

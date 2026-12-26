@@ -255,8 +255,11 @@ impl Component for Form {
             ]
             .spacing(16.0),
             label("Signature Preview").size(12.0).secondary(),
-            label(preview).size(13.0),
-            error.map(|e| label(e).size(12.0).color(oxide_ui::theme::EDITOR_ERROR)),
+            label(preview).size(13.0).wrap(),
+            error.map(|e| label(e)
+                .size(12.0)
+                .color(oxide_ui::theme::EDITOR_ERROR)
+                .wrap()),
         ]
         .spacing(8.0)
         .padding(4.0)

@@ -181,7 +181,7 @@ impl Component for Form {
                 .then(|| toggle(p.title(), ticks[i]))
         };
         vstack![
-            label(self.title.clone()).size(12.0),
+            label(self.title.clone()).size(12.0).wrap(),
             row(Part::Settings),
             row(Part::Themes),
             row(Part::Keymaps),

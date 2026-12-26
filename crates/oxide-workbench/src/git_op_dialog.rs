@@ -348,7 +348,7 @@ impl Component for OpForm {
             })
             .collect();
         vstack![
-            hstack![label(heading), view::spacer(), modify]
+            hstack![label(heading).wrap(), view::spacer(), modify]
                 .spacing(8.0)
                 .frame(Some(532.0), None),
             view::hstack(fields).spacing(8.0),

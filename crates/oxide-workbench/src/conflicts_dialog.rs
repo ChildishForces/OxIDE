@@ -79,7 +79,9 @@ impl ConflictsDialog {
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
                 tree.add_child(
                     body,
-                    Label::new(heading.clone()).color(oxide_ui::theme::UI_TEXT_SECONDARY),
+                    Label::new(heading.clone())
+                        .color(oxide_ui::theme::UI_TEXT_SECONDARY)
+                        .wrap(620.0),
                 );
                 let frame = tree.add_child(
                     body,
