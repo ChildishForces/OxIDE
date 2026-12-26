@@ -3571,8 +3571,8 @@ pub(crate) const RUN_TITLE: &str = "Run on the Agent's Behalf?";
 /// The consent dialog (D-700): `title` ("Run on the Agent's Behalf?"), `first`,
 /// then each of `rows` (a label, then its text shown as it is, every
 /// character visible, in the monospace font) in a box that wraps and
-/// scrolls, so nothing in it can push the rest away; "Don't ask again";
-/// `buttons`, the last of them the default (Return) and Escape's. The
+/// scrolls, so nothing in it can push the rest away; "Don't ask again"
+/// beside `buttons`, the last of them the default (Return) and Escape's. The
 /// overlay, the choice, and whether brave mode was asked for.
 pub(crate) fn consent_dialog(
     tree: &mut WidgetTree,
@@ -3582,10 +3582,8 @@ pub(crate) fn consent_dialog(
     buttons: &[&str],
 ) -> Consent {
     use oxide_ui::kit::taffy::{Dimension, LengthPercentage, LengthPercentageAuto, Size, Style};
-    use oxide_ui::kit::widgets::{Label, Panel, Prose, Toggle};
+    use oxide_ui::kit::widgets::{Label, Panel, Prose};
     use oxide_ui::theme;
-    let brave: std::rc::Rc<std::cell::Cell<bool>> = std::rc::Rc::default();
-    let b = brave.clone();
     let rows: Vec<(String, String)> = rows
         .iter()
         .map(|(l, t)| (l.clone(), visible_command(t)))
@@ -3652,23 +3650,6 @@ pub(crate) fn consent_dialog(
             );
             tree.add_child(doc, Prose::plain(text).mono().size(12.0).max_width(530.0));
         }
-        let row = tree.add_child(
-            body,
-            Panel::new(Style {
-                padding: oxide_ui::kit::taffy::Rect {
-                    left: px(0.0),
-                    right: px(0.0),
-                    top: px(10.0),
-                    bottom: px(0.0),
-                },
-                ..Default::default()
-            }),
-        );
-        tree.add_child(
-            row,
-            Toggle::new("Don't ask again (brave mode: run without asking)", false)
-                .on_change(move |_, on| b.set(on)),
-        );
     });
     let last = buttons.len().saturating_sub(1);
     let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
@@ -3679,6 +3660,11 @@ pub(crate) fn consent_dialog(
         buttons,
         last,
         last,
+    );
+    let brave = oxide_ui::kit::widgets::Dialog::option(
+        tree,
+        overlay,
+        "Don't ask again (brave mode: run without asking)",
     );
     (overlay, choice, brave, shown)
 }

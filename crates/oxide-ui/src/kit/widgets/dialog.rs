@@ -12,9 +12,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use oxide_render::Quad;
-use taffy::{AlignItems, FlexDirection, JustifyContent, LengthPercentage, Style};
+use taffy::{
+    AlignItems, FlexDirection, FlexWrap, JustifyContent, LengthPercentage, LengthPercentageAuto,
+    Style,
+};
 
-use crate::kit::widgets::{Button, Label, Panel, Popup};
+use crate::kit::widgets::{Button, Label, Panel, Popup, Toggle};
 use crate::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, OverlayOptions, Placement, Widget, WidgetId,
     WidgetTree, actions,
@@ -24,9 +27,15 @@ use crate::theme;
 /// The widest a dialog's title and message run before they wrap.
 const TEXT_WIDTH: f32 = 560.0;
 
+/// Between an option and the buttons it's beside.
+const OPTION_GAP: f32 = 24.0;
+
 pub struct Dialog {
     choice: Rc<Cell<Option<usize>>>,
     buttons: Vec<WidgetId>,
+    /// The buttons' row, and the option beside them ([`Dialog::option`]).
+    row: Option<WidgetId>,
+    option: Option<WidgetId>,
     cancel: usize,
     /// Enter from anywhere in it presses this button (a form's OK; D-319),
     /// while it's enabled.
@@ -71,6 +80,8 @@ impl Dialog {
             Dialog {
                 choice: choice.clone(),
                 buttons: Vec::new(),
+                row: None,
+                option: None,
                 cancel,
                 default,
                 default_enabled: true,
@@ -120,16 +131,28 @@ impl Dialog {
             body,
             Panel::new(Style {
                 flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
                 justify_content: JustifyContent::FLEX_END,
                 gap: taffy::Size {
-                    width: pad(8.0),
-                    height: pad(0.0),
+                    width: pad(0.0),
+                    height: pad(10.0),
                 },
                 padding: taffy::Rect {
                     left: pad(0.0),
                     right: pad(0.0),
                     top: pad(18.0),
                     bottom: pad(0.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let together = tree.add_child(
+            row,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                gap: taffy::Size {
+                    width: pad(8.0),
+                    height: pad(0.0),
                 },
                 ..Default::default()
             }),
@@ -141,15 +164,51 @@ impl Dialog {
             if i == default {
                 b = b.default_button();
             }
-            ids.push(tree.add_child(row, b));
+            ids.push(tree.add_child(together, b));
         }
         if let Some(d) = tree.get_mut_quiet::<Dialog>(overlay) {
             d.buttons = ids.clone();
+            d.row = Some(row);
         }
         if !took_focus {
             tree.set_focus(ids.get(default).copied());
         }
         (overlay, choice)
+    }
+
+    /// Add a checkbox about the question itself ("Don't ask again") to the
+    /// dialog shown as `overlay`: on its buttons' line, at the left, as
+    /// IntelliJ's. Returns whether it's ticked. An option about what the
+    /// button does belongs in the content instead. Keep the title short: the
+    /// buttons go under it where they don't both fit.
+    pub fn option(tree: &mut WidgetTree, overlay: WidgetId, title: &str) -> Rc<Cell<bool>> {
+        let ticked: Rc<Cell<bool>> = Rc::default();
+        let Some(row) = tree.get_mut_quiet::<Dialog>(overlay).and_then(|d| d.row) else {
+            return ticked;
+        };
+        // Takes the room the buttons leave. Where they don't both fit (a
+        // narrow window), the buttons go under it together.
+        let slot = tree.add(Panel::new(Style {
+            flex_grow: 1.0,
+            align_items: AlignItems::CENTER,
+            margin: taffy::Rect {
+                left: LengthPercentageAuto::length(0.0),
+                right: LengthPercentageAuto::length(OPTION_GAP),
+                top: LengthPercentageAuto::length(0.0),
+                bottom: LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        }));
+        tree.insert_at(row, 0, slot);
+        let t = ticked.clone();
+        let toggle = tree.add_child(
+            slot,
+            Toggle::new(title, false).on_change(move |_, on| t.set(on)),
+        );
+        if let Some(d) = tree.get_mut_quiet::<Dialog>(overlay) {
+            d.option = Some(toggle);
+        }
+        ticked
     }
 
     /// Enable or disable the default button of the dialog shown as
@@ -191,22 +250,23 @@ impl Dialog {
             .and_then(|d| d.buttons.get(i).copied())
     }
 
-    /// Move the focus to the next (or previous) button, wrapping.
+    /// Move the focus to the next (or previous) button or option, wrapping.
     fn cycle(&self, cx: &mut EventCx, forward: bool) {
-        let n = self.buttons.len();
+        let stops: Vec<WidgetId> = self.option.iter().chain(&self.buttons).copied().collect();
+        let n = stops.len();
         if n == 0 {
             return;
         }
         let at = cx
             .focused_widget()
-            .and_then(|f| self.buttons.iter().position(|b| *b == f))
+            .and_then(|f| stops.iter().position(|b| *b == f))
             .unwrap_or(0);
         let next = if forward {
             (at + 1) % n
         } else {
             (at + n - 1) % n
         };
-        cx.focus(self.buttons[next]);
+        cx.focus(stops[next]);
     }
 }
 
@@ -314,6 +374,76 @@ mod tests {
         assert_eq!(tree.focused(), b);
         tree.perform_action(&actions::INSERT_NEWLINE);
         assert_eq!(choice.take(), Some(1));
+    }
+
+    /// "Don't ask again" is on the buttons' line, at the left, clear of
+    /// them; the buttons go under it where they don't both fit, and the box
+    /// stays in the window. A click ticks it, and Tab reaches it.
+    #[test]
+    fn an_option_sits_beside_the_buttons() {
+        for (window, title, beside) in [
+            (800.0, "Don't ask again", true),
+            (420.0, "Don't ask again", true),
+            (
+                420.0,
+                "Remember the answer and don't ask about it again",
+                false,
+            ),
+        ] {
+            let mut tree = WidgetTree::new();
+            let root = tree.add(Panel::new(Style::default()));
+            tree.set_root(root);
+            let (overlay, choice) = Dialog::show(
+                &mut tree,
+                "Add File to Git",
+                &["Do you want to add src/main.rs to Git?"],
+                &["Add", "Cancel"],
+                0,
+                1,
+            );
+            let ticked = Dialog::option(&mut tree, overlay, title);
+            let mut text = oxide_render::TextSystem::new();
+            tree.layout((window, 600.0), 1.0, &mut text);
+            let body = tree.frame(tree.children(overlay)[0]);
+            let toggle = tree
+                .get_mut_quiet::<Dialog>(overlay)
+                .and_then(|d| d.option)
+                .unwrap();
+            let t = tree.frame(toggle);
+            let add = Dialog::button(&mut tree, overlay, 0).unwrap();
+            let cancel = Dialog::button(&mut tree, overlay, 1).unwrap();
+            let (a, c) = (tree.frame(add), tree.frame(cancel));
+            assert!(body.x >= 0.0 && body.x + body.w <= window, "{body:?}");
+            assert_eq!(t.x, body.x + 20.0, "at the left");
+            assert!((c.x + c.w - (body.x + body.w - 20.0)).abs() <= 1.0, "{c:?}");
+            let middle = |r: oxide_render::Rect| r.y + r.h / 2.0;
+            if beside {
+                assert!(t.x + t.w <= a.x - OPTION_GAP, "{t:?} clear of {a:?}");
+                assert!((middle(t) - middle(a)).abs() <= 1.0, "{t:?}, {a:?}");
+            } else {
+                assert!(a.y >= t.y + t.h, "{a:?} under {t:?}");
+            }
+            assert_eq!(a.y, c.y);
+            assert_eq!(a.h, c.h);
+            // The focus stays the default button's; Tab goes round all three.
+            assert_eq!(tree.focused(), Some(add));
+            tree.perform_action(&actions::INSERT_BACKTAB);
+            assert_eq!(tree.focused(), Some(toggle));
+            assert!(!ticked.get());
+            tree.perform_action(&actions::INSERT_TAB);
+            assert_eq!(tree.focused(), Some(add));
+            // A click on it ticks it, and answers nothing.
+            let at = (t.x + 5.0, t.y + t.h / 2.0);
+            assert_eq!(tree.hit_test(at), Some(toggle));
+            tree.mouse_down(at, crate::kit::MouseButton::Left, 1);
+            tree.mouse_up(at, crate::kit::MouseButton::Left);
+            assert!(ticked.get());
+            assert_eq!(choice.take(), None);
+            // Enter with the option focused still answers.
+            tree.set_focus(Some(toggle));
+            tree.perform_action(&actions::INSERT_NEWLINE);
+            assert_eq!(choice.take(), Some(0));
+        }
     }
 
     /// Every widget under `id` with its frame.

@@ -8,10 +8,8 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use oxide_ui::kit::view::{Component, State, View, ViewCx, ViewExt, label, toggle};
 use oxide_ui::kit::widgets::Dialog;
 use oxide_ui::kit::{Action, WidgetId, WidgetTree};
-use oxide_ui::vstack;
 
 use crate::Workbench;
 use crate::settings::{Scope, SettingDef};
@@ -36,40 +34,13 @@ pub fn settings() -> Vec<SettingDef> {
     ]
 }
 
-/// The new-file question's form: its message and "Don't ask again".
-#[derive(Clone)]
-struct Form {
-    message: String,
-    again: Rc<Cell<Option<State<bool>>>>,
-}
-
-impl PartialEq for Form {
-    fn eq(&self, o: &Self) -> bool {
-        Rc::ptr_eq(&self.again, &o.again)
-    }
-}
-
-impl Component for Form {
-    fn body(&self, cx: &mut ViewCx) -> impl View {
-        let again = cx.state(|| false);
-        self.again.set(Some(again));
-        vstack![
-            label(self.message.clone()).size(12.0).wrap(),
-            toggle("Don't ask again", again),
-        ]
-        .spacing(10.0)
-        .padding(4.0)
-        .frame(Some(420.0), None)
-    }
-}
-
 /// An open question: its dialog, its answer, "Don't ask again", and the
 /// files; or the ignored files' confirmation.
 pub(crate) enum Asking {
     NewFiles {
         overlay: WidgetId,
         choice: Rc<Cell<Option<usize>>>,
-        again: Rc<Cell<Option<State<bool>>>>,
+        again: Rc<Cell<bool>>,
         paths: Vec<PathBuf>,
     },
     Ignored {
@@ -179,26 +150,20 @@ impl Workbench {
             "silently" => self.git_file_act(tree, crate::GitFileAct::Add(paths)),
             _ => {
                 let root = self.root_dir.clone();
-                let form = Form {
-                    message: format!("Do you want to add {} to Git?", names(&root, &paths)),
-                    again: Rc::default(),
-                };
-                let again = form.again.clone();
-                let (overlay, choice) = Dialog::show_with(
+                let message = format!("Do you want to add {} to Git?", names(&root, &paths));
+                let (overlay, choice) = Dialog::show(
                     tree,
                     if paths.len() == 1 {
                         "Add File to Git"
                     } else {
                         "Add Files to Git"
                     },
-                    &[],
-                    Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
-                        oxide_ui::kit::view::hosting(tree, body, form);
-                    })),
+                    &[&message],
                     &["Add", "Cancel"],
                     0,
                     1,
                 );
+                let again = Dialog::option(tree, overlay, "Don't ask again");
                 self.git_asking = Some(Asking::NewFiles {
                     overlay,
                     choice,
@@ -245,7 +210,7 @@ impl Workbench {
                     tree.close_overlay(overlay);
                     let add = c == 0;
                     // Don't ask again: the answer becomes the setting.
-                    if again.get().is_some_and(|s| s.get()) {
+                    if again.get() {
                         let v = if add { "silently" } else { "never" };
                         self.settings.set(
                             NEW_FILES_KEY,
@@ -299,9 +264,7 @@ impl Workbench {
             Some(Asking::NewFiles {
                 choice, again: a, ..
             }) => {
-                if let Some(s) = a.get() {
-                    s.set(again);
-                }
+                a.set(again);
                 choice.set(Some(button));
             }
             Some(Asking::Ignored { choice, .. }) => choice.set(Some(button)),
