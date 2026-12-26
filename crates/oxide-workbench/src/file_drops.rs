@@ -8,7 +8,8 @@
 //!   `![](shot.png)`): Quick Definition (⌥Space) shows it in a popup.
 //! - **Files dropped on a folder in the Project view** from another app
 //!   (D-1797977211): copied there, off the UI thread. A folder already
-//!   there is merged into; a file already there is asked about.
+//!   there is merged into; a file already there is asked about. Files
+//!   copied in another app and pasted there go the same way (D-1798286745).
 //! - **Jump to External Editor** (⌥⌘F4): the image shown or selected,
 //!   opened in the editor Settings ▸ Editor ▸ Images names (else the
 //!   system's).
@@ -301,7 +302,7 @@ fn copy_one(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 impl Workbench {
-    /// Files from another app dropped on `dir` in the Project view: copied
+    /// Files from another app dropped or pasted on `dir` in the Project view: copied
     /// there (never moved: they're the other app's).
     pub(crate) fn copy_in(&mut self, files: Vec<PathBuf>, dir: PathBuf) {
         if self.copy_flow.is_some() {

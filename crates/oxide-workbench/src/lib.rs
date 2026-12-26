@@ -1358,18 +1358,27 @@ fn free_name(dir: &Path, name: &str) -> String {
         .unwrap()
 }
 
+/// Files copied in another app (the Finder), or none if the clipboard has
+/// something else: a file cut or copied here puts its path there as text,
+/// so what's found was copied since. Tests see only a stand-in's.
+fn copied_elsewhere() -> Vec<PathBuf> {
+    if cfg!(test) && !oxide_ui::clipboard::is_stand_in() {
+        return Vec::new();
+    }
+    oxide_ui::clipboard::files()
+}
+
 /// A cut or copied file's path on the system clipboard, as IntelliJ's;
-/// not from tests (they'd overwrite the real one).
+/// from tests only on a stand-in (they'd overwrite the real one).
 fn path_to_clipboard(paths: &[PathBuf]) {
     let text = paths
         .iter()
         .map(|p| p.display().to_string())
         .collect::<Vec<_>>()
         .join("\n");
-    #[cfg(not(test))]
-    oxide_ui::clipboard::set(&text);
-    #[cfg(test)]
-    let _ = text;
+    if !cfg!(test) || oxide_ui::clipboard::is_stand_in() {
+        oxide_ui::clipboard::set(&text);
+    }
 }
 
 /// A chat's title as its tab's (file) name: a slash in it ("src/main.rs")
@@ -8547,7 +8556,7 @@ impl Workbench {
         entries.push(
             MenuRow::new("Paste", acts.len() - 1)
                 .keys("⌘V")
-                .enabled(self.file_clipboard.is_some())
+                .enabled(self.file_clipboard.is_some() || !copied_elsewhere().is_empty())
                 .into(),
         );
         // Find Usages, Find in Files, Inspect Code, Refactor ▸, Bookmarks
@@ -10145,8 +10154,26 @@ impl Workbench {
     /// Paste the project tree's cut or copied files into `dir` (D-248,
     /// D-251): cut ones move there (as Rename does), copied ones are
     /// copied; one whose name is taken is asked a name for (several: each
-    /// gets a free one).
+    /// gets a free one). Files copied since in another app are copied in
+    /// instead, as if dropped there (D-1798286745).
     fn paste_file(&mut self, tree: &mut WidgetTree, dir: &Path) {
+        let theirs = copied_elsewhere();
+        if !theirs.is_empty() {
+            // What was cut or copied here before is off the clipboard.
+            self.file_clipboard = None;
+            let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+            let into = real(dir);
+            if !theirs
+                .iter()
+                .all(|p| p.parent().map(real).as_ref() == Some(&into))
+            {
+                self.copy_in(theirs, dir.to_path_buf());
+                return;
+            }
+            // Pasted where they are already: copies beside them, named as
+            // ones copied here are.
+            self.file_clipboard = Some((theirs, false));
+        }
         let Some((from, cut)) = self.file_clipboard.clone() else {
             return;
         };
@@ -53358,6 +53385,46 @@ but your token has only been granted the: ['repo'] scopes."
             );
         }
         assert!(out.join("a.txt").is_file() && out.join("pics/p.txt").is_file());
+        let _ = std::fs::remove_dir_all(&out);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files copied in another app, then Paste in the project tree
+    /// (D-1798286745): copied in, the originals left, over anything cut here
+    /// before; in their own folder a free name is asked for; and a file
+    /// copied here since is what's pasted.
+    #[test]
+    fn files_copied_in_another_app_paste_in_the_tree() {
+        let (mut tree, mut wb, dir) = bench();
+        let out = std::env::temp_dir().join(format!("oxide-pasted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(out.join("pics")).unwrap();
+        std::fs::write(out.join("pics/p.txt"), "p").unwrap();
+        std::fs::write(out.join("new.txt"), "n").unwrap();
+        std::fs::create_dir_all(dir.join("dest")).unwrap();
+        wb.run_ctx_act(&mut tree, CtxAct::CutFile(vec![dir.join("a.txt")]));
+        oxide_ui::clipboard::stand_in_files_for_tests(vec![out.join("pics"), out.join("new.txt")]);
+        wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.join("dest")));
+        let start = std::time::Instant::now();
+        while wb.copy_flow.is_some() {
+            assert!(start.elapsed().as_secs() < 20, "the copy never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            wb.run_git(&mut tree);
+        }
+        assert!(dir.join("dest/pics/p.txt").is_file() && dir.join("dest/new.txt").is_file());
+        assert!(out.join("pics/p.txt").is_file() && out.join("new.txt").is_file());
+        assert!(dir.join("a.txt").is_file(), "the cut one stays");
+        assert_eq!(wb.file_clipboard, None);
+        // Where it is already: a copy beside it, its name asked.
+        let c = dir.join("c.txt");
+        oxide_ui::clipboard::stand_in_files_for_tests(vec![c.clone()]);
+        wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.clone()));
+        assert_eq!(wb.file_prompt_for, Some(FilePrompt::CopyAs(c, dir.clone())));
+        // Copied here since: that one.
+        wb.run_ctx_act(&mut tree, CtxAct::CopyFile(vec![dir.join("b.txt")]));
+        wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.join("dest")));
+        assert!(dir.join("dest/b.txt").is_file());
+        assert!(!dir.join("dest/c.txt").exists());
         let _ = std::fs::remove_dir_all(&out);
         let _ = std::fs::remove_dir_all(&dir);
     }
