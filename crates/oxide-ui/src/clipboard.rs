@@ -17,12 +17,27 @@ thread_local! {
     /// for, so they never touch the real clipboard.
     static STAND_IN: std::cell::RefCell<Option<Option<String>>> =
         const { std::cell::RefCell::new(None) };
+    /// The files on that stand-in.
+    static STAND_IN_FILES: std::cell::RefCell<Vec<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// From now on this thread's clipboard is a stand-in (for other crates'
 /// tests, which share the real one with the user and run in parallel).
 pub fn stand_in_for_tests() {
     STAND_IN.with(|s| s.borrow_mut().get_or_insert(None).take());
+    STAND_IN_FILES.with(|f| f.borrow_mut().clear());
+}
+
+/// Whether this thread's clipboard is a stand-in.
+pub fn is_stand_in() -> bool {
+    STAND_IN.with(|s| s.borrow().is_some())
+}
+
+/// A stand-in holding `files`, as if they'd been copied in the Finder.
+pub fn stand_in_files_for_tests(files: Vec<std::path::PathBuf>) {
+    stand_in_for_tests();
+    STAND_IN_FILES.with(|f| *f.borrow_mut() = files);
 }
 
 /// The clipboard's text, if it holds any.
@@ -38,6 +53,9 @@ pub fn get() -> Option<String> {
 
 /// Files on the clipboard (copied in the Finder), if any (D-285).
 pub fn files() -> Vec<std::path::PathBuf> {
+    if is_stand_in() {
+        return STAND_IN_FILES.with(|f| f.borrow().clone());
+    }
     #[cfg(not(test))]
     return CLIPBOARD
         .with(|c| c.borrow_mut().as_mut()?.get().file_list().ok())
@@ -59,6 +77,7 @@ pub fn set(text: &str) {
         }
     });
     if stood_in {
+        STAND_IN_FILES.with(|f| f.borrow_mut().clear());
         return;
     }
     #[cfg(not(test))]

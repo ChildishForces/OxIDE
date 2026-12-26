@@ -128,6 +128,7 @@ A new file can include folders on the way: typing `src/handlers/new_file.txt` cr
 
 Where a language moves its files as modules, dragging and cutting and pasting them into another folder open the **Move** dialog with that folder filled in, and the code that names them follows.
 - **Copy and paste:** select, press {{keys:copy}}, select the destination and press {{keys:paste}}. Folders are copied whole. Where a name is taken, OxIDE asks for a new one and suggests a free one (such as `main_copy.txt`).
+- **Paste from another app:** copy files or folders in the Finder (or your system's file manager), select the destination in the tree and press {{keys:paste}}. They're copied in just as [dropped files](#dragging-files-between-apps) are.
 
 When you rename or move files:
 
