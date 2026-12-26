@@ -35261,7 +35261,7 @@ impl Workbench {
             running.push(profile::TaskProgress {
                 title: "Indexing files".into(),
                 detail: Some(format!("{done} of {total} files")),
-                fraction: (total > 0).then(|| done as f32 / total as f32),
+                fraction: (total > 0).then_some(done as f32 / total as f32),
             });
         }
         running.extend(self.copy_flow.as_ref().and_then(|f| f.progress()));
