@@ -21,6 +21,9 @@ use crate::kit::{
 };
 use crate::theme;
 
+/// The widest a dialog's title and message run before they wrap.
+const TEXT_WIDTH: f32 = 560.0;
+
 pub struct Dialog {
     choice: Rc<Cell<Option<usize>>>,
     buttons: Vec<WidgetId>,
@@ -37,7 +40,8 @@ pub type DialogContent<'a> = Box<dyn FnOnce(&mut WidgetTree, WidgetId) + 'a>;
 
 impl Dialog {
     /// Show a dialog: `title`, the `message` lines, and `buttons` left to
-    /// right. `default` is focused (Enter presses it); Escape picks
+    /// right. A title or a line too long for the dialog wraps. `default` is
+    /// focused (Enter presses it); Escape picks
     /// `cancel`. Returns the overlay and the cell the choice lands in.
     pub fn show(
         tree: &mut WidgetTree,
@@ -96,10 +100,16 @@ impl Dialog {
                         bottom: taffy::LengthPercentageAuto::length(10.0),
                     },
                     ..Default::default()
-                }),
+                })
+                .wrap(TEXT_WIDTH),
         );
         for line in message {
-            tree.add_child(body, Label::new(*line).color(theme::UI_TEXT_SECONDARY));
+            tree.add_child(
+                body,
+                Label::new(*line)
+                    .color(theme::UI_TEXT_SECONDARY)
+                    .wrap(TEXT_WIDTH),
+            );
         }
         let focused_before = tree.focused();
         if let Some(c) = content {
@@ -304,5 +314,127 @@ mod tests {
         assert_eq!(tree.focused(), b);
         tree.perform_action(&actions::INSERT_NEWLINE);
         assert_eq!(choice.take(), Some(1));
+    }
+
+    /// Every widget under `id` with its frame.
+    fn under(tree: &WidgetTree, id: WidgetId) -> Vec<WidgetId> {
+        let mut out = vec![id];
+        let mut i = 0;
+        while i < out.len() {
+            out.extend(tree.children(out[i]).iter().copied());
+            i += 1;
+        }
+        out
+    }
+
+    /// A long title, message, path and option stay in the box (they wrap),
+    /// and the box in the window; a short message stays one line.
+    #[test]
+    fn long_text_wraps_in_the_box() {
+        let path = "a/very/long/folder/".repeat(12) + &"name".repeat(60);
+        for window in [900.0, 420.0] {
+            let mut tree = WidgetTree::new();
+            let root = tree.add(Panel::new(Style::default()));
+            tree.set_root(root);
+            let long = path.clone();
+            let (overlay, _) = Dialog::show_with(
+                &mut tree,
+                &format!("Add {path}"),
+                &["Short.", &format!("Do you want to add {path} to Git?")],
+                Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                    tree.add_child(body, crate::kit::widgets::Toggle::new(long, false));
+                })),
+                &["Add", "Cancel"],
+                0,
+                1,
+            );
+            let mut text = oxide_render::TextSystem::new();
+            tree.layout((window, 900.0), 1.0, &mut text);
+            let body = tree.children(overlay)[0];
+            let b = tree.frame(body);
+            assert!(b.x >= 0.0 && b.x + b.w <= window, "{b:?} in {window}");
+            for id in under(&tree, body).into_iter().skip(1) {
+                let f = tree.frame(id);
+                assert!(
+                    f.x >= b.x + 19.0 && f.x + f.w <= b.x + b.w - 19.0,
+                    "{f:?} in {b:?}"
+                );
+            }
+            let kids = tree.children(body).to_vec();
+            let h = |i: usize| tree.frame(kids[i]).h;
+            assert!(h(1) < 20.0, "one line: {}", h(1));
+            assert!(h(0) > 40.0 && h(2) > 40.0 && h(3) > 40.0, "wrapped");
+            // What follows starts under the whole of it.
+            for w in kids.windows(2) {
+                let (a, b) = (tree.frame(w[0]), tree.frame(w[1]));
+                assert!(b.y >= a.y + a.h - 1.0, "{a:?} then {b:?}");
+            }
+        }
+    }
+
+    /// A form of a fixed width (`kit::view`): its wrapping labels stay in
+    /// it, in a column and beside a caption in a row, and what's under them
+    /// moves down.
+    #[test]
+    fn a_forms_labels_wrap_in_its_width() {
+        use crate::kit::view::{Component, View, ViewCx, ViewExt, hosting, label, toggle};
+        #[derive(Clone, PartialEq)]
+        struct Form(String);
+        impl Component for Form {
+            fn body(&self, cx: &mut ViewCx) -> impl View {
+                let on = cx.state(|| false);
+                crate::vstack![
+                    label(self.0.clone()).size(12.0).wrap(),
+                    crate::hstack![
+                        label("From:").frame(Some(44.0), None),
+                        label(self.0.clone()).wrap().frame(Some(350.0), None)
+                    ],
+                    toggle(self.0.clone(), on),
+                    label("under"),
+                ]
+                .padding(4.0)
+                .frame(Some(420.0), None)
+            }
+        }
+        let path = "services/a_long_folder_name/".repeat(8);
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let (overlay, _) = Dialog::show_with(
+            &mut tree,
+            "Add File to Git",
+            &[],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                hosting(
+                    tree,
+                    body,
+                    Form(format!("Do you want to add {path} to Git?")),
+                );
+            })),
+            &["Add", "Cancel"],
+            0,
+            1,
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1100.0, 700.0), 1.0, &mut text);
+        let b = tree.frame(tree.children(overlay)[0]);
+        assert_eq!(b.w, 460.0);
+        let mut bottom = 0.0f32;
+        for id in under(&tree, overlay).into_iter().skip(1) {
+            let f = tree.frame(id);
+            assert!(f.x >= b.x && f.x + f.w <= b.x + b.w, "{f:?} in {b:?}");
+            let shown = tree
+                .get_mut_quiet::<Label>(id)
+                .map(|l| l.text().to_string());
+            match shown.as_deref() {
+                Some("under") => assert!(f.y >= bottom, "{f:?} under {bottom}"),
+                Some(t) if t.starts_with("Do you") => {
+                    assert!(f.h > 40.0, "{f:?}");
+                    bottom = f.y + f.h;
+                }
+                _ => {}
+            }
+        }
+        assert!(bottom > 0.0);
     }
 }

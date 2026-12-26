@@ -29,6 +29,7 @@ pub struct LabelView {
     width: Option<f32>,
     bold: bool,
     mono: bool,
+    wrap: bool,
 }
 
 /// Static text.
@@ -40,6 +41,7 @@ pub fn label(text: impl Into<String>) -> LabelView {
         width: None,
         bold: false,
         mono: false,
+        wrap: false,
     }
 }
 
@@ -69,6 +71,24 @@ impl LabelView {
     pub fn mono(mut self) -> Self {
         self.mono = true;
         self
+    }
+
+    /// Wrap onto more lines where there isn't room for it on one
+    /// (`Label::wrap`): a sentence, an error, anything naming a file or a
+    /// branch in a form of a fixed width. In an `hstack`, which is as wide
+    /// as its content, give it a width too (`.wrap().frame(..)`).
+    pub fn wrap(mut self) -> Self {
+        self.wrap = true;
+        self
+    }
+
+    fn widget(&self) -> Label {
+        let l = Label::new(self.text.clone())
+            .color(self.color)
+            .size(self.size)
+            .with_style(label_style(self.width))
+            .text_style(self.text_style());
+        if self.wrap { l.wrap(f32::INFINITY) } else { l }
     }
 
     fn text_style(&self) -> oxide_render::TextStyle {
@@ -108,17 +128,15 @@ impl View for LabelView {
     type State = WidgetId;
 
     fn build(&self, cx: &mut BuildCx) -> WidgetId {
-        cx.insert(
-            Label::new(self.text.clone())
-                .color(self.color)
-                .size(self.size)
-                .with_style(label_style(self.width))
-                .text_style(self.text_style()),
-        )
+        cx.insert(self.widget())
     }
 
     fn rebuild(&self, prev: &Self, id: &mut WidgetId, cx: &mut BuildCx) {
-        if self != prev
+        if self.wrap != prev.wrap {
+            if let Some(l) = cx.tree.get_mut::<Label>(*id) {
+                *l = self.widget();
+            }
+        } else if self != prev
             && let Some(l) = cx.tree.get_mut::<Label>(*id)
         {
             l.set_text(self.text.clone());
@@ -126,7 +144,7 @@ impl View for LabelView {
             l.set_size(self.size);
             l.set_text_style(self.text_style());
             if self.width != prev.width {
-                l.style = label_style(self.width);
+                l.style = self.widget().style;
             }
         }
         cx.skip();

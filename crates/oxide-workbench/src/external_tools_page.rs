@@ -700,7 +700,7 @@ impl Component for ToolForm {
                     .secondary(),
             ]
             .spacing(2.0),
-            (!err.is_empty()).then(|| label(err).color(theme::ERROR_TEXT)),
+            (!err.is_empty()).then(|| label(err).color(theme::ERROR_TEXT).wrap()),
         ]
         .spacing(8.0)
         .padding(4.0)

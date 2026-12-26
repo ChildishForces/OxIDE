@@ -155,7 +155,7 @@ impl Component for Form {
         vstack![
             label("Import from:").size(12.0),
             picker(self.sources.clone(), source),
-            label(path).size(11.0).secondary(),
+            label(path).size(11.0).secondary().wrap(),
             label("What to import:").size(12.0),
             toggle(Part::Appearance.title(), parts[0]),
             toggle(Part::Font.title(), parts[1]),
@@ -163,7 +163,8 @@ impl Component for Form {
             toggle(Part::Keymap.title(), parts[3]),
             label("They replace OxIDE's settings of the same kind, for every project.")
                 .size(11.0)
-                .secondary(),
+                .secondary()
+                .wrap(),
         ]
         .spacing(8.0)
         .padding(4.0)

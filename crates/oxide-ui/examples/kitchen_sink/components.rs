@@ -727,7 +727,7 @@ pub fn stories() -> Vec<Story> {
             group: "Content",
             name: "Label",
             icon: icons::text,
-            lead: "One line of text in the UI font: titles, captions, values. It can elide to fit with \"…\".",
+            lead: "Text in the UI font: titles, captions, values. Where it may not fit, it can elide with \"…\" or wrap.",
             api: "kit::widgets::Label",
             refs: &["D-295"],
             knobs: &[
@@ -736,15 +736,17 @@ pub fn stories() -> Vec<Story> {
                 Knob::Toggle("Bold", false),
                 Knob::Choice("Color", &["Text", "Secondary", "Muted", "Link", "Error"], 0),
                 Knob::Toggle("Elide to 160 px", false),
+                Knob::Toggle("Wrap at 160 px", false),
             ],
             play: Some(play_label),
             code: code_label,
             gallery: Some(labels),
             dos: &[
-                "Use `elide()` for anything that may not fit, such as names and paths.",
+                "Use `elide()` for anything that may not fit on its one line, such as names and paths.",
+                "Use `wrap()` for a sentence in a dialog or a form, above all one that names a file or a branch.",
                 "Color with a text token: secondary, muted.",
             ],
-            donts: &["Use a label for more than a line; use Markdown or wrapped prose."],
+            donts: &["Use a label for paragraphs; use Markdown or prose."],
         },
         Story {
             group: "Content",
@@ -2871,6 +2873,8 @@ fn play_label(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _: &Ctx) {
             Panel::new(sized(160.0, size * 1.6)).border(1.0, theme::FOCUS_RING),
         );
         tree.add_child(holder, l.elide());
+    } else if k.on("Wrap at 160 px") {
+        tree.add_child(at, l.wrap(160.0));
     } else {
         tree.add_child(at, l);
     }
@@ -2889,6 +2893,8 @@ fn code_label(k: &Knobs) -> String {
     }
     if k.on("Elide to 160 px") {
         s += "\n    .elide()";
+    } else if k.on("Wrap at 160 px") {
+        s += "\n    .wrap(160.0)";
     }
     s
 }
@@ -2908,6 +2914,12 @@ fn labels(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
     tree.add_child(
         holder,
         Label::new("A label far too long to fit in the room it was given").elide(),
+    );
+    let b = section(tree, doc, "Wrapped at 160 px");
+    tree.add_child(
+        b,
+        Label::new("A sentence too long for one line, naming src/a/folder/with/a_long_name.rs")
+            .wrap(160.0),
     );
 }
 

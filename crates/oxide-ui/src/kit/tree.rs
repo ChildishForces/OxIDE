@@ -1468,6 +1468,7 @@ impl WidgetTree {
                 }
                 _ => None,
             };
+            let fills = options.placement == Placement::Fill;
             let slots = &mut self.slots;
             let _ = self.taffy.compute_layout_with_measure(
                 host,
@@ -1486,8 +1487,14 @@ impl WidgetTree {
                         return zero;
                     };
                     let known = input.known_dimensions;
+                    // One that fills the window (a dialog) has a width to
+                    // wrap text in; others are as wide as their content.
+                    let width = match input.available_space.width {
+                        AvailableSpace::Definite(w) if fills => Some(w),
+                        _ => room,
+                    };
                     let (w, h) =
-                        widget.measure(&mut MeasureCx { text, scale }, known.width.or(room));
+                        widget.measure(&mut MeasureCx { text, scale }, known.width.or(width));
                     taffy::LayoutOutput::from_outer_size(taffy::Size {
                         width: known.width.unwrap_or(w),
                         height: known.height.unwrap_or(h),

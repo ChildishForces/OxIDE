@@ -38,7 +38,7 @@ impl Component for Form {
             .map(|(t, s)| toggle(t.clone(), *s))
             .collect();
         vstack![
-            label(self.prompt).size(12.0).secondary(),
+            label(self.prompt).size(12.0).secondary().wrap(),
             oxide_ui::kit::view::vstack(rows).spacing(6.0),
         ]
         .spacing(10.0)

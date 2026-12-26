@@ -446,7 +446,8 @@ impl CreatePrDialog {
                 tree.add_child(
                     body,
                     Label::new(format!("Merge {head} into:"))
-                        .color(oxide_ui::theme::UI_TEXT_SECONDARY),
+                        .color(oxide_ui::theme::UI_TEXT_SECONDARY)
+                        .wrap(520.0),
                 );
                 tree.add_child(
                     body,

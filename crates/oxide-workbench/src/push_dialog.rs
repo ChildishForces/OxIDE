@@ -361,7 +361,12 @@ fn build(
             );
         }
         Some(b) => {
-            tree.add_child(target_row, Label::new(format!("{b} \u{2192}")).bold());
+            tree.add_child(
+                target_row,
+                Label::new(format!("{b} \u{2192}"))
+                    .bold()
+                    .wrap(f32::INFINITY),
+            );
             if info.remotes.is_empty() {
                 let f = form.clone();
                 tree.add_child(
@@ -396,11 +401,11 @@ fn build(
     }
     // The banner: the push would be rejected.
     if let Some(b) = banner(info, protected) {
-        tree.add_child(col, Label::new(b).color(theme::WARNING));
+        tree.add_child(col, Label::new(b).color(theme::WARNING).wrap(f32::INFINITY));
     }
     // The last commit's checks (IntelliJ's push dialog notification).
     if let Some(c) = checks {
-        tree.add_child(col, Label::new(c).color(theme::WARNING));
+        tree.add_child(col, Label::new(c).color(theme::WARNING).wrap(f32::INFINITY));
     }
     // The commits, and the selected one's files.
     let lists = tree.add_child(

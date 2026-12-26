@@ -78,7 +78,7 @@ impl Component for Form {
             toggle("Sign commits with GPG key", sign),
             label("Signing key:").size(12.0),
             picker(options, key).width(420.0),
-            label(note).size(11.0),
+            label(note).size(11.0).wrap(),
         ]
         .spacing(8.0)
         .padding(4.0)

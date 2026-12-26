@@ -201,7 +201,9 @@ impl RemotesDialog {
             if let Some(e) = &err {
                 tree.add_child(
                     body,
-                    Label::new(e.clone()).color(oxide_ui::theme::ERROR_TEXT),
+                    Label::new(e.clone())
+                        .color(oxide_ui::theme::ERROR_TEXT)
+                        .wrap(420.0),
                 );
             }
             tree.set_focus(Some(if name0.is_empty() {

@@ -117,10 +117,14 @@ impl Component for Form {
         vstack![
             label(prompt).size(12.0).secondary(),
             text_field("", name).width(392.0),
-            err.map(|e| label(e).size(12.0).color(oxide_ui::theme::ERROR_TEXT)),
+            err.map(|e| label(e)
+                .size(12.0)
+                .color(oxide_ui::theme::ERROR_TEXT)
+                .wrap()),
             (!hints.is_empty()).then(|| label(format!("Folders: {}", hints.join("  ")))
                 .size(12.0)
-                .secondary()),
+                .secondary()
+                .wrap()),
             new.then(|| toggle("Checkout branch", checkout)),
             (new && exists).then(|| toggle("Overwrite existing branch", overwrite)),
             has_upstream.then(|| toggle("Unset upstream branch", unset)),

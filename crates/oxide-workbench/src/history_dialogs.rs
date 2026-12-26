@@ -221,7 +221,7 @@ impl Component for TextForm {
         *self.text.borrow_mut() = Some(text);
         *self.on.borrow_mut() = Some(on);
         vstack![
-            label(self.prompt.clone()).size(12.0).secondary(),
+            label(self.prompt.clone()).size(12.0).secondary().wrap(),
             if self.secure {
                 oxide_ui::kit::view::text_field("", text)
                     .width(392.0)

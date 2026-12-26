@@ -54,7 +54,7 @@ impl Component for Form {
         let again = cx.state(|| false);
         self.again.set(Some(again));
         vstack![
-            label(self.message.clone()).size(12.0),
+            label(self.message.clone()).size(12.0).wrap(),
             toggle("Don't ask again", again),
         ]
         .spacing(10.0)
