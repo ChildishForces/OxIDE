@@ -568,8 +568,8 @@ mod tests {
 /// arrived (merge or rebase) and how to clean the working tree first
 /// (stash or shelve), both remembered; "Don't show again" updates at once
 /// next time (Settings brings the dialog back).
-/// The update type, the way to clean the tree, and Don't show again.
-type UpdateFields = (State<String>, State<String>, State<bool>);
+/// The update type and the way to clean the tree.
+type UpdateFields = (State<String>, State<String>);
 
 #[derive(Clone, Default)]
 struct UpdateForm {
@@ -588,8 +588,7 @@ impl Component for UpdateForm {
     fn body(&self, cx: &mut ViewCx) -> impl View {
         let method = cx.state(|| self.method.clone());
         let save = cx.state(|| self.save.clone());
-        let hide = cx.state(|| false);
-        *self.fields.borrow_mut() = Some((method, save, hide));
+        *self.fields.borrow_mut() = Some((method, save));
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
         vstack![
             label("Update type").size(12.0).secondary(),
@@ -612,7 +611,6 @@ impl Component for UpdateForm {
                 save
             )
             .width(420.0),
-            view::toggle("Don't show again", hide),
         ]
         .spacing(8.0)
         .padding(4.0)
@@ -632,6 +630,8 @@ pub struct UpdateChoice {
 pub struct UpdateDialog {
     pub overlay: WidgetId,
     choice: Rc<Cell<Option<usize>>>,
+    /// "Don't show again".
+    hide: Rc<Cell<bool>>,
     form: UpdateForm,
 }
 
@@ -654,9 +654,11 @@ impl UpdateDialog {
             0,
             1,
         );
+        let hide = Dialog::option(tree, overlay, "Don't show again");
         Self {
             overlay,
             choice,
+            hide,
             form,
         }
     }
@@ -668,21 +670,21 @@ impl UpdateDialog {
         if c != 0 {
             return Some(None);
         }
-        let (m, s, h) = (*self.form.fields.borrow())?;
+        let (m, s) = (*self.form.fields.borrow())?;
         Some(Some(UpdateChoice {
             method: m.get(),
             save: s.get(),
-            hide: h.get(),
+            hide: self.hide.get(),
         }))
     }
 
     #[cfg(test)]
     pub fn answer_for_tests(&self, method: &str, save: &str, hide: bool) {
-        if let Some((m, s, h)) = *self.form.fields.borrow() {
+        if let Some((m, s)) = *self.form.fields.borrow() {
             m.set(method.to_string());
             s.set(save.to_string());
-            h.set(hide);
         }
+        self.hide.set(hide);
         self.choice.set(Some(0));
     }
 }

@@ -14570,40 +14570,19 @@ impl Workbench {
             if let Some(a) = self.rerun_ask.take() {
                 tree.close_overlay(a.overlay);
             }
-            let dont_ask: Rc<std::cell::Cell<bool>> = Rc::default();
-            let d = dont_ask.clone();
-            let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
-                // A gap under the message, as IntelliJ's option row.
-                let row = tree.add_child(
-                    body,
-                    oxide_ui::kit::widgets::Panel::new(oxide_ui::kit::taffy::Style {
-                        padding: oxide_ui::kit::taffy::Rect {
-                            left: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
-                            right: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
-                            top: oxide_ui::kit::taffy::LengthPercentage::length(10.0),
-                            bottom: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
-                        },
-                        ..Default::default()
-                    }),
-                );
-                tree.add_child(
-                    row,
-                    oxide_ui::kit::widgets::Toggle::new(
-                        "Do not show this dialog in the future",
-                        false,
-                    )
-                    .on_change(move |_, on| d.set(on)),
-                );
-            });
             let message = format!("\u{2018}{name}\u{2019} is not allowed to run in parallel.");
-            let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+            let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
                 tree,
                 &format!("Process \u{2018}{name}\u{2019} Is Running"),
                 &[&message, "Would you like to stop the running one?"],
-                Some(content),
                 &["Stop and Rerun", "Cancel"],
                 0,
                 1,
+            );
+            let dont_ask = oxide_ui::kit::widgets::Dialog::option(
+                tree,
+                overlay,
+                "Do not show this dialog in the future",
             );
             self.rerun_ask = Some(RerunAsk {
                 overlay,
@@ -16345,34 +16324,18 @@ impl Workbench {
                     || path.display().to_string(),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                let remember = Rc::new(std::cell::Cell::new(false));
-                let r = remember.clone();
-                let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+                let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
                     tree,
                     "Open Project",
                     &[&format!("Open {name} in this window, or in a new one?")],
-                    Some(Box::new(move |tree, body| {
-                        let gap = tree.add_child(
-                            body,
-                            oxide_ui::kit::widgets::Panel::new(oxide_ui::kit::taffy::Style {
-                                padding: oxide_ui::kit::taffy::Rect {
-                                    left: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
-                                    right: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
-                                    top: oxide_ui::kit::taffy::LengthPercentage::length(12.0),
-                                    bottom: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
-                                },
-                                ..Default::default()
-                            }),
-                        );
-                        tree.add_child(
-                            gap,
-                            oxide_ui::kit::widgets::Toggle::new("Remember, don't ask again", false)
-                                .on_change(move |_, on| r.set(on)),
-                        );
-                    })),
                     &["Cancel", "This Window", "New Window"],
                     2,
                     0,
+                );
+                let remember = oxide_ui::kit::widgets::Dialog::option(
+                    tree,
+                    overlay,
+                    "Remember, don't ask again",
                 );
                 self.open_prompt = Some(OpenPrompt {
                     path,
@@ -25441,8 +25404,9 @@ impl Workbench {
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
-    /// Show one of S19's questions (Cancel is the last button), with "Do
-    /// not ask again".
+    /// Show one of S19's questions (Cancel is the last button), with its
+    /// checkbox if it has one: "Do not ask again" beside the buttons, or an
+    /// option of what it does under the message.
     fn show_sweep_ask(
         &mut self,
         tree: &mut WidgetTree,
@@ -25451,41 +25415,35 @@ impl Workbench {
         buttons: &[&str],
         kind: AskKind,
     ) {
-        self.show_sweep_ask_with(tree, title, lines, buttons, kind, "Do not ask again");
-    }
-
-    /// [`show_sweep_ask`](Self::show_sweep_ask) with its own toggle.
-    fn show_sweep_ask_with(
-        &mut self,
-        tree: &mut WidgetTree,
-        title: &str,
-        lines: &[&str],
-        buttons: &[&str],
-        kind: AskKind,
-        toggle: &str,
-    ) {
         if let Some(a) = self.sweep_ask.take() {
             tree.close_overlay(a.overlay);
         }
-        let dont_ask: Rc<std::cell::Cell<bool>> = Rc::default();
-        let d = dont_ask.clone();
-        let toggle = toggle.to_string();
-        let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
-            tree.add_child(
-                body,
-                oxide_ui::kit::widgets::Toggle::new(&toggle, false)
+        let mut dont_ask: Rc<std::cell::Cell<bool>> = Rc::default();
+        let content = matches!(kind, AskKind::Rollback(_)).then(|| {
+            let d = dont_ask.clone();
+            Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                tree.add_child(
+                    body,
+                    oxide_ui::kit::widgets::Toggle::new(
+                        "Delete local copies of added files",
+                        false,
+                    )
                     .on_change(move |_, on| d.set(on)),
-            );
+                );
+            }) as oxide_ui::kit::widgets::DialogContent
         });
         let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
             tree,
             title,
             lines,
-            Some(content),
+            content,
             buttons,
             0,
             buttons.len() - 1,
         );
+        if matches!(kind, AskKind::Exit | AskKind::CloseRunning(_)) {
+            dont_ask = oxide_ui::kit::widgets::Dialog::option(tree, overlay, "Do not ask again");
+        }
         self.sweep_ask = Some(SweepAsk {
             overlay,
             choice,
@@ -28798,13 +28756,12 @@ impl Workbench {
                         lines.push(format!("  and {} more", names.len() - shown));
                     }
                     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-                    self.show_sweep_ask_with(
+                    self.show_sweep_ask(
                         tree,
                         "Rollback Changes",
                         &lines,
                         &["Rollback", "Cancel"],
                         AskKind::Rollback(by_root),
-                        "Delete local copies of added files",
                     );
                 }
                 commit::Request::Amend(on) => {
@@ -29148,31 +29105,23 @@ impl Workbench {
                     request.branch
                 );
                 let msg2 = "Remote changes need to be merged before pushing.".to_string();
-                let remember = Rc::new(std::cell::Cell::new(false));
-                let r2 = remember.clone();
-                let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
-                    tree.add_child(
-                        body,
-                        oxide_ui::kit::widgets::Toggle::new(
-                            "Remember the update method and update silently in the future. Change this later in Settings | Version Control.",
-                            false,
-                        )
-                        .on_change(move |_, on| r2.set(on)),
-                    );
-                });
                 let buttons: &[&str] = if protected {
                     &["Merge", "Rebase", "Cancel"]
                 } else {
                     &["Merge", "Rebase", "Cancel", "Force Push"]
                 };
-                let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+                let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
                     tree,
                     "Push Rejected",
                     &[&msg1, &msg2],
-                    Some(content),
                     buttons,
                     0,
                     2,
+                );
+                let remember = oxide_ui::kit::widgets::Dialog::option(
+                    tree,
+                    overlay,
+                    "Update silently in the future",
                 );
                 self.push_flow = Some(PushFlow::Rejected {
                     overlay,
@@ -29287,30 +29236,21 @@ impl Workbench {
                         self.do_push(request);
                         return;
                     }
-                    let dont_warn = Rc::new(std::cell::Cell::new(false));
-                    let d2 = dont_warn.clone();
-                    let content: oxide_ui::kit::widgets::DialogContent =
-                        Box::new(move |tree, body| {
-                            tree.add_child(
-                                body,
-                                oxide_ui::kit::widgets::Toggle::new(
-                                    "Don't warn about this target",
-                                    false,
-                                )
-                                .on_change(move |_, on| d2.set(on)),
-                            );
-                        });
                     let msg = format!(
                         "You're going to force push to {target}. It may overwrite commits at the remote. Are you sure you want to proceed?"
                     );
-                    let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show_with(
+                    let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
                         tree,
                         "Force Push",
                         &[&msg],
-                        Some(content),
                         &["Force Push", "Cancel"],
                         1,
                         1,
+                    );
+                    let dont_warn = oxide_ui::kit::widgets::Dialog::option(
+                        tree,
+                        overlay,
+                        "Don't warn about this target",
                     );
                     self.push_flow = Some(PushFlow::ForceConfirm {
                         overlay,
