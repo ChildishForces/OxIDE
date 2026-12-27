@@ -1408,7 +1408,8 @@ impl Widget for OutlineTable {
             | Event::FilesOver { .. }
             | Event::FilesLeft
             | Event::FilesDropped { .. }
-            | Event::DragTaken => false,
+            | Event::DragTaken
+            | Event::KeyUp(_) => false,
             Event::Scroll { dx, dy, .. } => {
                 self.scroll_to(cx, (self.scroll.0 + dx, self.scroll.1 + dy));
                 true

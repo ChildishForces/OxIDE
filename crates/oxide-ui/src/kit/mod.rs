@@ -209,6 +209,10 @@ pub enum Event {
     /// the window): no `MouseUp` comes for it.
     DragTaken,
     KeyDown(KeyEvent),
+    /// A key let go, to the first responder only ([`WidgetTree::key_released`]):
+    /// for a control that acts on the release (a button's Space). None
+    /// comes if the focus or the window's focus went meanwhile.
+    KeyUp(winit::keyboard::Key),
     Ime(Ime),
     /// Became / stopped being first responder. Redraw whatever shows
     /// focus (focus ring, selection color); the tree doesn't do it for you.
