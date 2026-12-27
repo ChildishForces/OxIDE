@@ -383,23 +383,6 @@ impl Button {
     }
 }
 
-/// A ▾ chevron (8 × 4 px) centred on (`x`, `y`): round quads every 0.25 px
-/// along its two strokes, as the renderer has no lines.
-fn chevron(cx: &mut DrawCx, x: f32, y: f32, c: Color) {
-    const HALF_W: f32 = 3.5;
-    const HALF_H: f32 = 1.75;
-    const STROKE: f32 = 1.25;
-    let n = 16;
-    for k in 0..=n {
-        let u = k as f32 / n as f32;
-        let dy = -HALF_H + 2.0 * HALF_H * u;
-        for dx in [-HALF_W * (1.0 - u), HALF_W * (1.0 - u)] {
-            let d = Rect::new(x + dx - STROKE / 2.0, y + dy - STROKE / 2.0, STROKE, STROKE);
-            cx.scene.quad(Quad::fill(d, c).rounded(STROKE / 2.0));
-        }
-    }
-}
-
 fn inside(r: Rect, (x, y): (f32, f32)) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
@@ -515,10 +498,18 @@ impl Widget for Button {
         } else {
             0.0
         };
+        // An icon's own grey vanishes on the default's blue: there it's in
+        // the title's colour.
+        let on_blue = self.default && !self.outlined && self.enabled;
         let mut x = ((a.x + (a.w - line.width / s - icon_w) / 2.0) * s).round() / s;
         if let Some(icon) = &self.icon {
             let y = ((b.y + (b.h - ICON) / 2.0) * s).round() / s;
-            cx.text.paint_icon(cx.scene, icon, (x, y), ICON, opacity);
+            if on_blue {
+                let c = color.with_alpha(color.a * opacity);
+                cx.text.paint_icon_in(cx.scene, icon, (x, y), ICON, c);
+            } else {
+                cx.text.paint_icon(cx.scene, icon, (x, y), ICON, opacity);
+            }
             x += icon_w;
         }
         let y = ((b.y + (b.h - line.height / s) / 2.0) * s).round() / s;
@@ -533,7 +524,7 @@ impl Widget for Button {
                 SPINNER,
                 SPINNER,
             );
-            let c = if self.default && !self.outlined && self.enabled {
+            let c = if on_blue {
                 color
             } else {
                 theme::UI_TEXT_SECONDARY.get()
@@ -547,24 +538,15 @@ impl Widget for Button {
                 Rect::new(dx, b.y + (b.h - 16.0) / 2.0, 1.0 / s, 16.0),
                 divider,
             ));
-            if self.default && !self.outlined && self.enabled {
-                // Icons can't be tinted, and the grey one vanishes on the
-                // default's blue: draw it in the button's text colour.
-                let c = Color {
-                    a: 0.8 * (1.0 - fade),
-                    ..color
-                };
-                chevron(cx, m.x + m.w / 2.0, b.y + b.h / 2.0, c);
+            let cy = ((m.y + (m.h - CHEVRON) / 2.0) * s).round() / s;
+            let cx_ = ((m.x + (m.w - CHEVRON) / 2.0) * s).round() / s;
+            let down = crate::icons::chevron_down();
+            if on_blue {
+                let c = color.with_alpha(color.a * opacity);
+                cx.text.paint_icon_in(cx.scene, down, (cx_, cy), CHEVRON, c);
             } else {
-                let cy = ((m.y + (m.h - CHEVRON) / 2.0) * s).round() / s;
-                let cx_ = ((m.x + (m.w - CHEVRON) / 2.0) * s).round() / s;
-                cx.text.paint_icon(
-                    cx.scene,
-                    crate::icons::chevron_down(),
-                    (cx_, cy),
-                    CHEVRON,
-                    0.8 * opacity,
-                );
+                cx.text
+                    .paint_icon(cx.scene, down, (cx_, cy), CHEVRON, 0.8 * opacity);
             }
         }
         if grown {

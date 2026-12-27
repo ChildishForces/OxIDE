@@ -405,7 +405,7 @@ pub struct TextSystem {
     glyphs: HashMap<GlyphKey, Option<GlyphEntry>>,
     /// Rasterized icons (D-112) by (icon, device px), in the color atlas.
     /// Keyed by the icon palette's generation too (D-339).
-    pub(crate) icons: HashMap<(u64, u32, u64), Option<GlyphEntry>>,
+    pub(crate) icons: HashMap<(u64, u32, u64, Option<u32>), Option<GlyphEntry>>,
     pub(crate) mask_atlas: Atlas,
     pub(crate) color_atlas: Atlas,
     /// Families registered from font files by [`TextSystem::register_font`].

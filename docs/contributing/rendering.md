@@ -66,7 +66,7 @@ This guide covers `oxide-render`: the GPU setup, the scene and its primitives, c
 
 - **Blend in sRGB space:** the surface format is `Bgra8Unorm`, not `Bgra8UnormSrgb`. Linear-space blending makes light-on-dark code text look thin. Revisit with gamma-correct text (contrast and gamma tuning as Skia and DirectWrite do), which LCD antialiasing will force. (D-009, D-069)
 - **LCD subpixel antialiasing is deferred** to the Windows and low-DPI Linux work: macOS dropped it in 10.14 and grayscale looks right at 2×. Building Skia and Vello versions of the same scene for comparison was deferred at the same time, since the custom renderer cleared its budgets by a wide margin, and later dropped (D-1100). (D-016, D-069)
-- **Icons are recolored for themes in `oxide_render::set_icon_palette`**, which swaps `#rrggbb` values in the SVG source before parsing, cached per palette generation (D-339). The light theme's text weight hasn't been re-measured against Core Text: dilation doesn't depend on color, but dark-on-light reads differently from light-on-dark (D-339, D-069).
+- **Icons are recolored for themes in `oxide_render::set_icon_palette`**, which swaps `#rrggbb` values in the SVG source before parsing, cached per palette generation (D-339). `paint_icon_in` draws one all in a given color, for one on a colored fill (D-1798389895). The light theme's text weight hasn't been re-measured against Core Text: dilation doesn't depend on color, but dark-on-light reads differently from light-on-dark (D-339, D-069).
 
 ## Text
 

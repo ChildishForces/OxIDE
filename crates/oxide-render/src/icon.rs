@@ -108,8 +108,9 @@ impl Icon {
         (s.width(), s.height())
     }
 
-    /// Rasterize at `px` × `px` device pixels: straight-alpha RGBA.
-    pub(crate) fn rasterize(&self, px: u32) -> Option<Vec<u8>> {
+    /// Rasterize at `px` × `px` device pixels: straight-alpha RGBA. With
+    /// `mono` (`0xRRGGBB`), its shape all in that colour.
+    pub(crate) fn rasterize(&self, px: u32, mono: Option<u32>) -> Option<Vec<u8>> {
         let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px)?;
         let palette = PALETTE.read().unwrap_or_else(|e| e.into_inner()).clone();
         let recolored = (!palette.is_empty())
@@ -132,6 +133,9 @@ impl Icon {
                     *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
                 }
             }
+            if let Some(c) = mono {
+                p[..3].copy_from_slice(&c.to_be_bytes()[1..]);
+            }
         }
         Some(data)
     }
@@ -148,9 +152,40 @@ impl TextSystem {
         size: f32,
         opacity: f32,
     ) {
+        self.icon_sprite(scene, icon, origin, size, None, opacity);
+    }
+
+    /// `paint_icon` with all of the icon in `color` (its alpha the
+    /// opacity), whatever its own colours: on a fill they'd vanish on.
+    pub fn paint_icon_in(
+        &mut self,
+        scene: &mut Scene,
+        icon: &Icon,
+        origin: (f32, f32),
+        size: f32,
+        color: Color,
+    ) {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let rgb = byte(color.r) << 16 | byte(color.g) << 8 | byte(color.b);
+        self.icon_sprite(scene, icon, origin, size, Some(rgb), color.a);
+    }
+
+    fn icon_sprite(
+        &mut self,
+        scene: &mut Scene,
+        icon: &Icon,
+        origin: (f32, f32),
+        size: f32,
+        mono: Option<u32>,
+        opacity: f32,
+    ) {
+        // Faded out: nothing to draw.
+        if opacity <= 0.0 {
+            return;
+        }
         let scale = scene.scale;
         let px = (size * scale).round().max(1.0) as u32;
-        let key = (icon.id, px, icon_palette_generation());
+        let key = (icon.id, px, icon_palette_generation(), mono);
         let entry = match self.icons.get_mut(&key) {
             Some(e) => {
                 if let Some(e) = e {
@@ -159,7 +194,7 @@ impl TextSystem {
                 *e
             }
             None => {
-                let e = icon.rasterize(px).and_then(|data| {
+                let e = icon.rasterize(px, mono).and_then(|data| {
                     let (uv, alloc) = self.place(AtlasKind::Color, px, px, data)?;
                     Some(GlyphEntry {
                         kind: AtlasKind::Color,
@@ -204,11 +239,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_icon_in_one_color_keeps_its_shape() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="5" fill="#CED0D6"/><rect width="4" height="4" fill="#ff0000"/></svg>"##;
+        let icon = Icon::from_svg(svg).unwrap();
+        let own = icon.rasterize(16, None).unwrap();
+        let white = icon.rasterize(16, Some(0xfffffe)).unwrap();
+        assert_ne!(own, white);
+        for (o, w) in own.chunks(4).zip(white.chunks(4)) {
+            assert_eq!(o[3], w[3], "the same shape");
+            assert_eq!(w[..3], [0xff, 0xff, 0xfe]);
+        }
+    }
+
+    #[test]
     fn an_icon_never_reads_a_file_it_names() {
         // `/dev/zero` never ends: reading it would hang the parse.
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16" height="16"><image href="/dev/zero" width="16" height="16"/><image xlink:href="file:///dev/zero" width="16" height="16"/><rect width="4" height="4" fill="white"/></svg>"#;
         let icon = Icon::from_svg(svg).expect("still an icon");
-        assert!(icon.rasterize(16).is_some());
+        assert!(icon.rasterize(16, None).is_some());
     }
 
     #[test]
@@ -228,7 +276,7 @@ mod tests {
     fn rasterizes_at_device_size_in_straight_alpha() {
         let icon = Icon::from_svg(DOT).unwrap();
         assert_eq!(icon.size(), (16.0, 16.0));
-        let px = icon.rasterize(32).unwrap();
+        let px = icon.rasterize(32, None).unwrap();
         assert_eq!(px.len(), 32 * 32 * 4);
         // The centre: red at half alpha, un-premultiplied (not 128,0,0).
         let c = &px[(16 * 32 + 16) * 4..][..4];
