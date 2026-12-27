@@ -188,8 +188,8 @@ pub fn check_as(text: &str, markdown: bool, technical: &dyn Fn(&str) -> bool) ->
     // 3.2's `MultipleFrequencyAdverbs` asserts on "always Never"): that
     // text gets no grammar problems, and the linter, which may be left
     // half-way through a lint, is made again next time (D-1094).
-    let lints = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| linter.lint(&doc)));
-    let Ok(lints) = lints else {
+    // It's logged, not counted as an IDE error (D-1798401399).
+    let Some(lints) = crate::logs::contained(|| linter.lint(&doc)) else {
         *slot = None;
         return Vec::new();
     };
