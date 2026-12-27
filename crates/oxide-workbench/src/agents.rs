@@ -806,8 +806,40 @@ fn make_worktree(root: &Path, dir: &Path) -> Result<SessionWorktree, String> {
     Ok(SessionWorktree { tree, cwd, repo })
 }
 
+/// The folder a session's worktree on `branch` is in: the branch's name
+/// without OxIDE's `oxide/`, slashes as dashes.
+fn worktree_folder(branch: &str) -> String {
+    branch
+        .strip_prefix("oxide/")
+        .unwrap_or(branch)
+        .replace('/', "-")
+}
+
+/// A session's worktree renamed to `branch`, its folder with it; why the
+/// folder stayed, if it did.
+fn rename_worktree(
+    w: &SessionWorktree,
+    branch: &str,
+) -> Result<(SessionWorktree, Option<String>), String> {
+    let (tree, stayed) =
+        oxide_git::worktree::rename(&w.repo, &w.tree, branch, &worktree_folder(branch))?;
+    let cwd = match w.cwd.strip_prefix(&w.tree.path) {
+        Ok(rel) if !rel.as_os_str().is_empty() => tree.path.join(rel),
+        _ => tree.path.clone(),
+    };
+    let repo = w.repo.clone();
+    Ok((SessionWorktree { tree, cwd, repo }, stayed))
+}
+
 /// Work done off the UI thread for chats (by their tab's container).
 enum Job {
+    /// A new session's worktree renamed: what it was, and is now (with why
+    /// its folder stayed, if it did).
+    Renamed {
+        chat: WidgetId,
+        was: SessionWorktree,
+        now: Result<(SessionWorktree, Option<String>), String>,
+    },
     Worktree {
         chat: WidgetId,
         made: Result<SessionWorktree, String>,
@@ -1033,6 +1065,9 @@ pub enum Effect {
     /// A diff of a file against what it was (a worktree's at its start,
     /// D-267).
     ReviewText { path: PathBuf, before: String },
+    /// Ask for a new name for a new session's worktree, now on `branch`
+    /// (answered with [`Agents::rename_worktree`]).
+    RenameWorktree { chat: WidgetId, branch: String },
     /// A worktree's changes into your checkout (D-267), once confirmed:
     /// each file with its new text (`None`: deleted), and what's left out
     /// because you changed it since.
@@ -1222,6 +1257,8 @@ enum ChatClick {
     SendWith(String, Vec<Attachment>),
     /// Where the session works: the project (0) or a new worktree (1).
     Place(usize),
+    /// The new session's worktree renamed: its dialog asked for.
+    RenameWorktree,
     /// A worktree's changes into your checkout.
     Accept,
     /// A picture or a video in a message clicked: the session's gallery
@@ -1234,6 +1271,21 @@ enum ChatClick {
 }
 
 impl Chat {
+    /// Its mode and options, as a preset of agent `agent`.
+    fn setup(&self, name: String, agent: String) -> Preset {
+        Preset {
+            name,
+            agent,
+            mode: self.modes.as_ref().map(|m| m.current.clone()),
+            options: self
+                .config
+                .iter()
+                .filter(|o| !o.current.is_empty())
+                .map(|o| (o.id.clone(), o.current.clone()))
+                .collect(),
+        }
+    }
+
     /// A monitor started (listed once) or a task stopped (unlisted).
     fn task(&mut self, t: TaskEvent) {
         match t {
@@ -1491,10 +1543,14 @@ struct Chat {
     /// Its worktree, if it runs in one (D-267); being made; the picker.
     worktree: Option<SessionWorktree>,
     preparing: bool,
+    /// Preparing because its worktree is being renamed.
+    renaming: bool,
     /// A phone asked for this session in a worktree: until there is one
     /// it doesn't open, so it never works in the checkout instead.
     needs_worktree: bool,
     place: WidgetId,
+    /// Rename Worktree, beside the picker.
+    rename_place: WidgetId,
     /// The worktree's changes from git, the log's version they were asked
     /// at, whether an ask is under way, and the sidebar's rows' files.
     git: Option<oxide_git::worktree::Changes>,
@@ -2043,17 +2099,7 @@ impl Agents {
             .iter()
             .find(|c| Some(c.container) == self.last_chat)
             .or_else(|| self.last_with_tab().map(|i| &self.chats[i]))?;
-        Some(Preset {
-            name: name.trim().to_string(),
-            agent: self.agents[c.agent].id.to_string(),
-            mode: c.modes.as_ref().map(|m| m.current.clone()),
-            options: c
-                .config
-                .iter()
-                .filter(|o| !o.current.is_empty())
-                .map(|o| (o.id.clone(), o.current.clone()))
-                .collect(),
-        })
+        Some(c.setup(name.trim().to_string(), self.agents[c.agent].id.to_string()))
     }
 
     /// Open a remembered session by its id (S26: the toolbar's menu).
@@ -2523,7 +2569,9 @@ impl Agents {
     /// A job's result for its chat.
     fn job_done(&mut self, tree: &mut WidgetTree, job: Job) -> Vec<Effect> {
         let id = match &job {
-            Job::Worktree { chat, .. } | Job::Changes { chat, .. } => *chat,
+            Job::Worktree { chat, .. } | Job::Renamed { chat, .. } | Job::Changes { chat, .. } => {
+                *chat
+            }
             Job::Others {
                 saves,
                 others,
@@ -2569,8 +2617,12 @@ impl Agents {
         };
         let Some(i) = self.chats.iter().position(|c| c.container == id) else {
             // Its tab closed meanwhile: a worktree made for it goes.
-            if let Job::Worktree { made: Ok(w), .. } = job {
-                self.drop_worktree(w);
+            match job {
+                Job::Worktree { made: Ok(w), .. } => self.drop_worktree(w),
+                Job::Renamed { was, now, .. } => {
+                    self.drop_worktree(now.map_or(was, |(w, _)| w));
+                }
+                _ => {}
             }
             return Vec::new();
         };
@@ -2613,6 +2665,36 @@ impl Agents {
                         }
                         return vec![Effect::Notice(why)];
                     }
+                }
+            }
+            Job::Renamed { was, now, .. } => {
+                c.preparing = false;
+                c.renaming = false;
+                let (w, stayed) = match now {
+                    Ok(done) => done,
+                    Err(e) => {
+                        return vec![Effect::Notice(format!("Can't rename the worktree: {e}"))];
+                    }
+                };
+                // Moved: a session in the new folder instead, set up as
+                // this one was.
+                if w.cwd != was.cwd {
+                    if c.preset.is_none() {
+                        c.preset = Some(c.setup(String::new(), String::new()));
+                    }
+                    c.record.id.clear();
+                    c.session = None;
+                    c.opening = None;
+                    c.stopped = false;
+                }
+                c.record.worktree = Some(w.clone());
+                c.worktree = Some(w);
+                c.git_asked = u64::MAX;
+                c.shown_branch = None;
+                if let Some(e) = stayed {
+                    return vec![Effect::Notice(format!(
+                        "Renamed the worktree's branch, but its folder stays: {e}"
+                    ))];
                 }
             }
             Job::Changes { changes, .. } => {
@@ -3555,8 +3637,10 @@ impl Agents {
             log: Log::for_agent(&self.agents[agent].name),
             worktree,
             preparing: false,
+            renaming: false,
             needs_worktree: false,
             place: w.place,
+            rename_place: w.rename_place,
             git: None,
             git_rev: 0,
             git_asked: u64::MAX,
@@ -3904,6 +3988,7 @@ impl Agents {
                 && c.turn.is_none()
                 && c.opening.is_none()
                 && !c.stopped
+                && !c.preparing
                 && !c.queued.is_empty()
                 && self.folder_opens(i, &mut out)
             {
@@ -5204,6 +5289,60 @@ impl Agents {
         Vec::new()
     }
 
+    /// Whether chat `i`'s worktree can be renamed: it's a new session's,
+    /// with nothing sent, and no other session works in it.
+    fn can_rename_worktree(&self, i: usize) -> bool {
+        let c = &self.chats[i];
+        let Some(w) = &c.worktree else {
+            return false;
+        };
+        c.log.is_empty()
+            && c.queued.is_empty()
+            && !c.loading
+            && !c.preparing
+            && !self.records.iter().any(|r| sessions::works_in(r, w))
+            && !self.chats.iter().enumerate().any(|(k, o)| {
+                k != i
+                    && o.worktree
+                        .as_ref()
+                        .is_some_and(|x| x.tree.path == w.tree.path)
+            })
+    }
+
+    /// The keys to chat `chat`'s prompt (a dialog about it closed).
+    pub fn focus_prompt(&self, tree: &mut WidgetTree, chat: WidgetId) {
+        if let Some(c) = self.chats.iter().find(|c| c.container == chat) {
+            tree.set_focus(Some(c.composer));
+        }
+    }
+
+    /// A new session's worktree renamed off the UI thread: its branch to
+    /// `branch`, its folder after it. The session starts again in the new
+    /// folder; what's sent meanwhile waits for it.
+    pub fn rename_worktree(&mut self, chat: WidgetId, branch: &str) -> Vec<Effect> {
+        let Some(i) = self.chats.iter().position(|c| c.container == chat) else {
+            return Vec::new();
+        };
+        if !self.can_rename_worktree(i) {
+            return vec![Effect::Notice(
+                "A worktree can be renamed only before its session's first message".into(),
+            )];
+        }
+        let c = &mut self.chats[i];
+        let Some(was) = c.worktree.clone() else {
+            return Vec::new();
+        };
+        c.preparing = true;
+        c.renaming = true;
+        let branch = branch.to_string();
+        self.spawn_job(move || Job::Renamed {
+            chat,
+            now: rename_worktree(&was, &branch),
+            was,
+        });
+        Vec::new()
+    }
+
     /// A worktree's changes for your checkout (D-267): every file it
     /// changed since it started, with its text now (`None`: deleted),
     /// except files you changed in your checkout since then.
@@ -5247,7 +5386,8 @@ impl Agents {
         if !c.preparing && c.worktree.is_none() {
             c.needs_worktree = false;
         }
-        let free = c.session.is_some() && c.turn.is_none() && c.queued.is_empty();
+        // Its folder on the way: queued for the session there.
+        let free = c.session.is_some() && c.turn.is_none() && c.queued.is_empty() && !c.preparing;
         // (Nothing's asked of an open session's chat to give effects.)
         if free && self.folder_opens(i, &mut Vec::new()) {
             self.chats[i].stopped = false;
@@ -5583,6 +5723,16 @@ impl Agents {
                     });
                 }
                 ChatClick::Place(k) => out.extend(self.choose_place(i, k)),
+                ChatClick::RenameWorktree if self.can_rename_worktree(i) => {
+                    let c = &self.chats[i];
+                    if let Some(w) = &c.worktree {
+                        out.push(Effect::RenameWorktree {
+                            chat: c.container,
+                            branch: w.tree.branch.clone(),
+                        });
+                    }
+                }
+                ChatClick::RenameWorktree => {}
                 ChatClick::Accept => out.extend(self.accept(i)),
                 // A worktree's changes are git's: asked again. A session's
                 // are the agent's edits: those whose file is back as it was
@@ -5932,6 +6082,7 @@ impl Agents {
 
     /// A chat's pickers, button and status kept current.
     fn sync_chat(&mut self, tree: &mut WidgetTree, i: usize) {
+        let can_rename = self.can_rename_worktree(i);
         {
             let can_fork = self.runtimes[self.chats[i].slot]
                 .as_ref()
@@ -6003,7 +6154,9 @@ impl Agents {
             tree.set_needs_layout();
         }
         let working = c.working();
-        let status = if c.preparing {
+        let status = if c.renaming {
+            "Renaming worktree…"
+        } else if c.preparing {
             "Creating worktree…"
         } else if c.opening.is_some()
             || (c.session.is_none()
@@ -6143,6 +6296,10 @@ impl Agents {
         let no_place = self.branch.is_none() || c.home.is_some();
         if tree.is_hidden(c.place) != no_place {
             tree.set_hidden(c.place, no_place);
+            tree.set_needs_layout();
+        }
+        if tree.is_hidden(c.rename_place) == can_rename {
+            tree.set_hidden(c.rename_place, !can_rename);
             tree.set_needs_layout();
         }
         if c.shown_branch != branch {
@@ -7581,6 +7738,7 @@ struct ChatWidgets {
     dock: WidgetId,
     composer_box: WidgetId,
     place: WidgetId,
+    rename_place: WidgetId,
     below_branch: WidgetId,
     field: WidgetId,
 }
@@ -7776,6 +7934,18 @@ fn chat_widgets(
             .flat()
             .on_change(move |_, k| pc.borrow_mut().push(ChatClick::Place(k))),
     );
+    // Its worktree's new name, once it has one.
+    let rc = clicks.clone();
+    let rename_place = tree.add_child(
+        context_row,
+        IconBar::new(vec![(
+            oxide_ui::icons::edit().clone(),
+            "Rename Worktree…".into(),
+        )])
+        .small_hover()
+        .on_click(move |_, _| rc.borrow_mut().push(ChatClick::RenameWorktree)),
+    );
+    tree.set_hidden(rename_place, true);
     tree.add_child(context_row, IconView(oxide_ui::icons::folder().clone()));
     tree.add_child(
         context_row,
@@ -8106,6 +8276,7 @@ fn chat_widgets(
         dock,
         composer_box,
         place,
+        rename_place,
         below_branch,
         field,
     }
@@ -11308,7 +11479,7 @@ done"#,
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
     *'"initialize"'*) printf '%s\n' '{{"jsonrpc":"2.0","id":'$id',"result":{{"protocolVersion":1,"agentCapabilities":{{}},"agentInfo":{{"name":"fake"}}}}}}' ;;
-    *'"session/new"'*) printf '%s\n' '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s'$id'"}}}}' ;;
+    *'"session/new"'*) printf '%s\n' '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s'$id'","modes":{{"currentModeId":"default","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan"}}]}}}}}}' ;;
   esac
 done"#,
             log = calls.display()
@@ -11361,6 +11532,51 @@ done"#,
             "not in the project"
         );
         assert!(w.tree.branch.starts_with("oxide/agent-"));
+        // Renamed before its first message: Rename Worktree shows and asks;
+        // the branch and folder follow the name, the session starts again
+        // there with its mode, and what's sent meanwhile waits for it.
+        assert!(!tree.is_hidden(agents.chats[0].rename_place));
+        agents.chats[0]
+            .clicks
+            .borrow_mut()
+            .push(ChatClick::RenameWorktree);
+        let out = agents.poll(&mut tree, Some(wake.clone()));
+        let Some((chat, branch)) = out.iter().find_map(|e| match e {
+            Effect::RenameWorktree { chat, branch } => Some((*chat, branch.clone())),
+            _ => None,
+        }) else {
+            panic!("{out:?}");
+        };
+        assert_eq!(branch, w.tree.branch);
+        // A name that's taken: nothing changes, the session stays.
+        let before = agents.chats[0].session.clone();
+        agents.rename_worktree(chat, "main");
+        until(&mut agents, &mut tree, &|a| !a.chats[0].preparing);
+        assert_eq!(agents.chats[0].worktree.as_ref(), Some(&w));
+        assert_eq!(agents.chats[0].session, before);
+        agents.chats[0].modes.as_mut().unwrap().current = "plan".into();
+        agents.rename_worktree(chat, "oxide/fix/login");
+        agents.submit(0, "hello".into(), Vec::new());
+        assert_eq!(agents.chats[0].queued.len(), 1, "waits for the new folder");
+        until(&mut agents, &mut tree, &|a| {
+            let c = &a.chats[0];
+            !c.preparing && c.session.is_some() && c.session != before && c.queued.is_empty()
+        });
+        assert!(!w.tree.path.exists(), "moved");
+        let w = agents.chats[0].worktree.clone().unwrap();
+        assert_eq!(w.tree.branch, "oxide/fix/login");
+        assert_eq!(w.tree.path, dir.join("state/worktrees/fix-login"));
+        assert_eq!(agents.chats[0].record.worktree.as_ref(), Some(&w));
+        assert_eq!(agents.chats[0].modes.as_ref().unwrap().current, "plan");
+        agents.sync_chat(&mut tree, 0);
+        assert!(
+            tree.is_hidden(agents.chats[0].rename_place),
+            "not once it has a message"
+        );
+        assert!(matches!(
+            &agents.rename_worktree(chat, "late")[..],
+            [Effect::Notice(_)]
+        ));
         // Remembered as the worktree's session, not the one first started
         // in the project.
         let c = &agents.chats[0];
@@ -11420,12 +11636,12 @@ done"#,
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         // (Removed off the UI thread: the folder, then the branch, so wait
         // for both; D-306.)
-        let gone = || !w.tree.path.exists() && !git(&["branch"]).contains("oxide/agent-");
+        let gone = || !w.tree.path.exists() && !git(&["branch"]).contains("oxide/");
         while !gone() && std::time::Instant::now() < end {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(!w.tree.path.exists());
-        assert!(!git(&["branch"]).contains("oxide/agent-"));
+        assert!(!git(&["branch"]).contains("oxide/"));
         if let Some(rt) = agents.runtimes[0].take() {
             rt.client.shutdown();
         }

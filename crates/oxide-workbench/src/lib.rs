@@ -18764,6 +18764,17 @@ impl Workbench {
                     tree.set_focus(keep);
                 }
             }
+            agents::Effect::RenameWorktree { chat, branch } => {
+                use branches::dialogs::{NameDialog, NameKind};
+                self.name_dialog = Some(NameDialog::show(
+                    tree,
+                    NameKind::Worktree {
+                        chat: *chat,
+                        from: branch.clone(),
+                    },
+                    &self.git.branches,
+                ));
+            }
             agents::Effect::AddTab {
                 container,
                 title,
@@ -30849,7 +30860,11 @@ impl Workbench {
         if let Some(d) = self.name_dialog.as_mut()
             && let Some(answer) = d.sync(tree)
         {
+            let chat = d.chat();
             self.name_dialog = None;
+            if let Some(chat) = chat {
+                self.agents.focus_prompt(tree, chat);
+            }
             if let Some(a) = answer {
                 let name = a.name.clone();
                 match a.kind {
@@ -30892,6 +30907,11 @@ impl Workbench {
                             .run(&format!("Renamed branch {from} to {name}"), move |root| {
                                 ops::rename(root, &from, &name, unset)
                             });
+                    }
+                    NameKind::Worktree { chat, .. } => {
+                        for e in self.agents.rename_worktree(chat, &name) {
+                            self.agent_effect(tree, e);
+                        }
                     }
                     NameKind::Tag { at } => {
                         self.git.run(&format!("Created tag {name}"), move |root| {
