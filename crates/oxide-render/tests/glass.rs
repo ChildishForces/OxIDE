@@ -148,6 +148,28 @@ fn its_rim_is_a_faint_border_all_round() {
     assert!(rim.iter().all(|&e| lit > e + 30), "{lit} {rim:?}");
 }
 
+/// The outline darkens what's behind the glass, not its tint: a blue one
+/// has a grey hairline round it, not a dark blue one.
+#[test]
+fn its_outline_doesnt_take_its_tint() {
+    let (gpu, mut text, mut renderer) = setup();
+    let mut s = Scene::new(1.0);
+    s.quad(Quad::fill(
+        Rect::new(0.0, 0.0, W as f32, H as f32),
+        Color::rgba(0.9, 0.9, 0.9, 1.0),
+    ));
+    s.glass(Glass {
+        corner_radius: 8.0,
+        tint: Color::rgba(0.2, 0.45, 0.94, 0.9),
+        ..glass()
+    });
+    let img = renderer.snapshot(&gpu, &s, &mut text, (W, H), BLACK);
+    let [r, _, b, _] = px(&img, 100, 40);
+    assert!((b - r).abs() < 6 && r < 200, "a grey line: {r} {b}");
+    let [r, _, b, _] = px(&img, 100, 54);
+    assert!(b > r + 100, "round blue: {r} {b}");
+}
+
 /// A small square's light keeps to its corners too, its edges being too
 /// short for it to go as far along them as a wide one's, and tapers all
 /// along them: it has no end to see.

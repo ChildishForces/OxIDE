@@ -192,7 +192,7 @@ impl Theme {
                 MISSING
             }));
         }
-        glass_from_buttons(&mut colors, &entries, dark);
+        glass_from_buttons(&mut colors, &entries);
         let mut unknown: Vec<&String> = entries
             .keys()
             .filter(|k| !KEYS.contains(&k.as_str()))
@@ -246,13 +246,12 @@ impl Theme {
 
 /// Buttons are glass: a theme that colors them (`button.*`) but not
 /// the glass (`glass.*`) gets glass of its buttons' colors, not its base's.
-/// Pressed is lighter than hovered in a dark theme, darker in a light one,
-/// as glass's is, whichever way the theme's own goes.
-fn glass_from_buttons(colors: &mut [Color], entries: &HashMap<String, toml::Value>, dark: bool) {
+/// Pressed is lighter than hovered, in light themes too, as glass's is,
+/// whichever way the theme's own goes.
+fn glass_from_buttons(colors: &mut [Color], entries: &HashMap<String, toml::Value>) {
     const ALPHA: f32 = 0.7;
     let press = |c: Color, k: f32| {
-        let to = if dark { 1.0 } else { 0.0 };
-        let m = |a: f32| a + (to - a) * k;
+        let m = |a: f32| a + (1.0 - a) * k;
         Color::rgba(m(c.r), m(c.g), m(c.b), c.a)
     };
     for (key, from, k, alpha) in [
@@ -842,8 +841,12 @@ mod tests {
         let (glass, button) = (at(&t, "glass.background"), at(&t, "button.background"));
         assert_eq!((glass.r, glass.g, glass.b), (button.r, button.g, button.b));
         assert!(glass.a < 1.0);
-        let (hover, pressed) = (at(&t, "glass.hover"), at(&t, "glass.pressed"));
-        assert!(pressed.r > hover.r, "lighter pressed, in a dark theme");
+        let light =
+            parse("extends = \"Light\"\n[button]\nbackground = \"#804020\"\nhover = \"#905030\"");
+        for t in [&t, &light] {
+            let (hover, pressed) = (at(t, "glass.hover"), at(t, "glass.pressed"));
+            assert!(pressed.r > hover.r, "lighter pressed, in either");
+        }
         let key = "glass.default_pressed";
         assert_eq!(at(&t, key), at(&dark, key), "its base's where it set none");
         let own = parse(

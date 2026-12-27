@@ -140,8 +140,8 @@ fn over(c: vec4<f32>, top: vec4<f32>, a: f32) -> vec4<f32> {
 
 // How much of the highlight the rim shows where no light falls on it: a
 // faint border all round, so the glass's whole shape is distinct
-// (D-1798409108).
-const RIM_BASE: f32 = 0.35;
+// (D-1798414279).
+const RIM_BASE: f32 = 0.26;
 
 // How much light an edge facing it by `f` (-1 to 1) catches: most facing
 // it, less facing away (through the glass).
@@ -232,7 +232,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Straight edges face one way all along, and would be lit as evenly as
     // a border: with tight corners, the light gathers at the corners and
     // fades along the edges from them. A capsule's ends turn enough.
-    let tight = smoothstep(0.1, 0.5, 1.0 - radius / max(min(in.half_size.x, in.half_size.y), 1.0));
+    let tight = smoothstep(0.1, 0.3, 1.0 - radius / max(min(in.half_size.x, in.half_size.y), 1.0));
     let along = catches(facing);
     let caught = mix(along, min(0.2 * along + corners(in.local, in.half_size - radius, radius, in.light.xy, s), 1.0), tight);
     let lit = mix(caught, 1.0, 0.4 * up);
@@ -245,6 +245,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let rim = vec4<f32>(mix(in.highlight.rgb, hue, coloured), in.highlight.a);
     let shine = clamp(mix(RIM_BASE, 1.0, lit) * (0.6 + 0.8 * light + 0.4 * up) + 0.35 * light, 0.0, 1.0);
     var c = over(body, rim, in_rim * shine * strength);
-    c = over(c, in.outline, in_outline);
+    // The outline darkens what's behind the glass, not its tint: that would
+    // show through it as a line of the tint's colour.
+    c = mix(c, over(under, in.outline, 1.0), in_outline);
     return c * coverage;
 }
