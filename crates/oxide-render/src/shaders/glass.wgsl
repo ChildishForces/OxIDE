@@ -141,7 +141,7 @@ fn over(c: vec4<f32>, top: vec4<f32>, a: f32) -> vec4<f32> {
 // How much of the highlight the rim shows where no light falls on it: a
 // faint border all round, so the glass's whole shape is distinct
 // (D-1798409108).
-const RIM_BASE: f32 = 0.25;
+const RIM_BASE: f32 = 0.35;
 
 // How much light an edge facing it by `f` (-1 to 1) catches: most facing
 // it, less facing away (through the glass).
