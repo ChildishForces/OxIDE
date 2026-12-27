@@ -36,8 +36,6 @@ struct Details {
     place: WidgetId,
     times: WidgetId,
     trace: WidgetId,
-    /// The frames around the list and the trace, for their focus borders.
-    frames: [WidgetId; 2],
 }
 
 pub struct ErrorsDialog {
@@ -65,14 +63,24 @@ const AROUND: (f32, f32) = (88.0, 190.0);
 /// A message longer than this is cut over the backtrace, and whole in it.
 const MESSAGE_CHARS: usize = 240;
 
-/// Room for a focus frame's border at its widest: what's in it draws
-/// clear of it.
-const FRAME: Rect<LengthPercentage> = Rect {
-    left: LengthPercentage::length(2.0),
-    right: LengthPercentage::length(2.0),
-    top: LengthPercentage::length(2.0),
-    bottom: LengthPercentage::length(2.0),
-};
+/// The list's and the backtrace's corners.
+const CORNER: f32 = 8.0;
+
+/// A rounded, bordered box in the dialog for a view that scrolls: the view
+/// is clipped to its corners and clear of its border.
+fn boxed(mut style: Style, background: theme::Token) -> Panel {
+    let px = LengthPercentage::length(1.0);
+    style.padding = Rect {
+        left: px,
+        right: px,
+        top: px,
+        bottom: px,
+    };
+    Panel::new(style)
+        .island(CORNER, theme::POPUP)
+        .background(background)
+        .border(1.0, theme::CONTROL_BORDER)
+}
 
 /// "2026-12-16 07:58:59.201" to the minute.
 fn minute(time: &str) -> &str {
@@ -248,24 +256,8 @@ impl ErrorsDialog {
             shown: None,
             details,
         };
-        me.show_focus(tree);
         me.show_details(tree);
         me
-    }
-
-    /// The frame around what has the focus shows it.
-    fn show_focus(&self, tree: &mut WidgetTree) {
-        let focused = tree.focused();
-        for frame in self.details.iter().flat_map(|d| d.frames) {
-            let on = focused.is_some_and(|f| tree.is_descendant_or_self(f, frame));
-            if tree
-                .get_mut_quiet::<Panel>(frame)
-                .is_some_and(|p| p.set_focus_shown(on))
-            {
-                let r = tree.frame(frame);
-                tree.invalidate(r);
-            }
-        }
     }
 
     /// The selected error's details, when the selection moved.
@@ -300,7 +292,6 @@ impl ErrorsDialog {
 
     /// Each frame: what's asked.
     pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<ErrorsAsk> {
-        self.show_focus(tree);
         self.show_details(tree);
         let c = self.choice.take()?;
         let e = self
@@ -356,17 +347,18 @@ fn build(
     );
     let frame = tree.add_child(
         content,
-        Panel::new(Style {
-            flex_direction: FlexDirection::Column,
-            flex_shrink: 0.0,
-            size: Size {
-                width: Dimension::length(LIST_WIDTH),
-                height: Dimension::percent(1.0),
+        boxed(
+            Style {
+                flex_direction: FlexDirection::Column,
+                flex_shrink: 0.0,
+                size: Size {
+                    width: Dimension::length(LIST_WIDTH),
+                    height: Dimension::percent(1.0),
+                },
+                ..Default::default()
             },
-            padding: FRAME,
-            ..Default::default()
-        })
-        .focus_frame(),
+            theme::PANEL,
+        ),
     );
     let (rows, under) = (errors.clone(), errors.clone());
     let any = !errors.is_empty();
@@ -412,8 +404,7 @@ fn build(
         top: LengthPercentageAuto::length(8.0),
         bottom: LengthPercentageAuto::length(0.0),
     };
-    st.padding = FRAME;
-    let well = tree.add_child(side, Panel::new(st).focus_frame());
+    let well = tree.add_child(side, boxed(st, theme::BG));
     let trace = crate::run::console_editor(tree, well, Rc::new(TraceStyles));
     (
         list,
@@ -422,7 +413,6 @@ fn build(
             place,
             times: when,
             trace,
-            frames: [frame, well],
         },
     )
 }
