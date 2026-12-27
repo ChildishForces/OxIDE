@@ -125,7 +125,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let depth = min(9.0 * s, radius);
     let near = clamp(1.0 + d / max(depth, 1.0), 0.0, 1.0);
     let excess = max(light - luminance(body.rgb), 0.0);
-    let glow = near * near * clamp(chroma + excess, 0.0, 1.0) * 0.6 * strength;
+    let glow = near * near * clamp(chroma + excess, 0.0, 1.0) * 0.45 * strength;
     body = over(body, vec4<f32>(ambient, 1.0), glow);
 
     // The rim: a hairline outline, and just inside it the highlight,
@@ -138,7 +138,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let in_outline = clamp(d + hair + 0.5, 0.0, 1.0);
     let in_rim = clamp(d + hair + width + 0.5, 0.0, 1.0) * (1.0 - in_outline);
     let hue = ambient / max(brightest, 1e-3);
-    let coloured = 0.75 * smoothstep(0.04, 0.3, brightest * around.a);
+    let coloured = 0.6 * smoothstep(0.04, 0.3, brightest * around.a);
     let rim = vec4<f32>(mix(in.highlight.rgb, hue, coloured), in.highlight.a);
     let shine = clamp((0.12 + 0.88 * lit) * (0.6 + 0.8 * light) + 0.35 * light, 0.0, 1.0);
     var c = over(body, rim, in_rim * shine * strength);
