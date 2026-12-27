@@ -89,8 +89,9 @@ struct BackdropInstance {
 const GLASS_LIGHT: (f32, f32) = (-0.5547, -0.8321);
 
 /// One piece of glass, for `glass.wgsl`: its bounds (logical px), what its
-/// blur pyramid holds (physical px), its clip (logical px), colours, and
-/// `[corner radius, reach (logical px), strength, blur lod]` and the
+/// blur holds (physical px), its clip (logical px), colours, and
+/// `[corner radius, reach (logical px), strength, physical px per texel of the
+/// blur]` and the
 /// light's `[direction x, y, shine, 0]`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -138,6 +139,16 @@ struct BlurTarget {
     /// One view per level (render targets), and one of all levels.
     levels: Vec<wgpu::TextureView>,
     all: wgpu::TextureView,
+    /// Glass's: the copy (level 0, all it has) shrunk, and blurred.
+    frost: Option<Frost>,
+}
+
+/// Glass's blur: the strip shrunk, then blurred at half that size.
+struct Frost {
+    /// The blurred one's size.
+    size: (u32, u32),
+    shrunk: wgpu::TextureView,
+    blurred: wgpu::TextureView,
 }
 
 pub struct Renderer {
@@ -166,6 +177,9 @@ pub struct Renderer {
     blur_targets: Vec<BlurTarget>,
     // Glass: a backdrop drawn with a pipeline of its own.
     glass_pipeline: wgpu::RenderPipeline,
+    /// Glass's blur, two passes.
+    shrink_pipeline: wgpu::RenderPipeline,
+    frost_pipeline: wgpu::RenderPipeline,
     glass_instances: InstanceBuffer,
     glass_data: Vec<GlassInstance>,
     // Groups (D-266).
@@ -453,18 +467,48 @@ impl Renderer {
             0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
             4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4
         ];
+        const GLASS_BUFFER: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<GlassInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &GLASS_ATTRS,
+        };
         let glass_pipeline = create_pipeline(
             device,
             "glass",
             &blur_pipeline_layout,
             &glass_shader,
             format,
-            wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<GlassInstance>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &GLASS_ATTRS,
-            },
+            GLASS_BUFFER,
         );
+        let frost_pass = |entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&blur_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &glass_shader,
+                    entry_point: Some("vs_frost"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(GLASS_BUFFER)],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &glass_shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let shrink_pipeline = frost_pass("fs_shrink");
+        let frost_pipeline = frost_pass("fs_frost");
         let down_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("blur-down"),
             layout: Some(&blur_pipeline_layout),
@@ -566,6 +610,8 @@ impl Renderer {
             backdrop_data: Vec::new(),
             blur_targets: Vec::new(),
             glass_pipeline,
+            shrink_pipeline,
+            frost_pipeline,
             glass_instances: InstanceBuffer::new(device, "glass-instances"),
             glass_data: Vec::new(),
             format,
@@ -700,7 +746,8 @@ impl Renderer {
                             g.corner_radius * k,
                             g.reach,
                             g.strength.clamp(0.0, 1.0),
-                            lod,
+                            // Even: it's shrunk to half of it first.
+                            2.0 * (b.radius * s / 4.0).round().max(1.0),
                         ],
                         light: [
                             lx * cos - ly * sin,
@@ -874,7 +921,13 @@ impl Renderer {
                                 }
                                 _ => source.clone(),
                             };
-                            self.blur(gpu, &mut encoder, &within, [x, y, w, h], blur_index);
+                            let strip = [x, y, w, h];
+                            match glass_of[blur_index] {
+                                Some(g) => {
+                                    self.frost(gpu, &mut encoder, &within, strip, blur_index, g)
+                                }
+                                None => self.blur(gpu, &mut encoder, &within, strip, blur_index),
+                            }
                         }
                         blur_index += 1;
                     }
@@ -956,7 +1009,8 @@ impl Renderer {
                             let Some(t) = self.blur_targets.get(k) else {
                                 continue;
                             };
-                            let group = self.blur_group(gpu, &t.all);
+                            let view = t.frost.as_ref().map_or(&t.all, |f| &f.blurred);
+                            let group = self.blur_group(gpu, view);
                             pass.set_bind_group(1, &group, &[]);
                             pass.draw(0..4, i..i + 1);
                             stats.draw_calls += 1;
@@ -1259,17 +1313,105 @@ impl Renderer {
         })
     }
 
-    /// Copy strip `[x, y, w, h]` (physical px) of `source` into blur target
+    /// Copy `strip` (physical px) of `source` into blur target
     /// `index` and build its pyramid.
     fn blur(
         &mut self,
         gpu: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
         source: &wgpu::Texture,
-        [x, y, w, h]: [u32; 4],
+        strip: [u32; 4],
         index: usize,
     ) {
-        let levels = Self::blur_levels((w, h));
+        let levels = Self::blur_levels((strip[2], strip[3]));
+        self.copy_strip(gpu, encoder, source, strip, index, levels);
+        let t = &mut self.blur_targets[index];
+        t.frost = None;
+        let t = &self.blur_targets[index];
+        for level in 1..t.levels.len() {
+            let group = self.blur_group(gpu, &t.levels[level - 1]);
+            let mut pass = Self::blur_pass(encoder, "blur-down", &t.levels[level]);
+            pass.set_pipeline(&self.down_pipeline);
+            pass.set_bind_group(0, &self.globals_bind_group, &[]);
+            pass.set_bind_group(1, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
+    /// Copy glass `glass`'s strip of `source` into blur target `index`,
+    /// shrink it and blur it (`glass.wgsl`).
+    fn frost(
+        &mut self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Texture,
+        strip: [u32; 4],
+        index: usize,
+        glass: u32,
+    ) {
+        self.copy_strip(gpu, encoder, source, strip, index, 1);
+        let texel = self.glass_data[glass as usize].params[3] as u32;
+        let size = (strip[2].div_ceil(texel), strip[3].div_ceil(texel));
+        let t = &mut self.blur_targets[index];
+        if t.frost.as_ref().is_none_or(|f| f.size != size) {
+            let new = |size| Self::create_blur(gpu, self.format, size, 1).all;
+            t.frost = Some(Frost {
+                size,
+                shrunk: new((size.0 * 2, size.1 * 2)),
+                blurred: new(size),
+            });
+        }
+        let t = &self.blur_targets[index];
+        let Some(f) = &t.frost else { return };
+        for (pipeline, from, to) in [
+            (&self.shrink_pipeline, &t.all, &f.shrunk),
+            (&self.frost_pipeline, &f.shrunk, &f.blurred),
+        ] {
+            let group = self.blur_group(gpu, from);
+            let mut pass = Self::blur_pass(encoder, "frost", to);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &self.globals_bind_group, &[]);
+            pass.set_bind_group(1, &group, &[]);
+            pass.set_vertex_buffer(0, self.glass_instances.buffer.slice(..));
+            pass.draw(0..3, glass..glass + 1);
+        }
+    }
+
+    /// A pass that draws all of `view`, a blur's texture.
+    fn blur_pass<'e>(
+        encoder: &'e mut wgpu::CommandEncoder,
+        label: &str,
+        view: &wgpu::TextureView,
+    ) -> wgpu::RenderPass<'e> {
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+    }
+
+    /// Copy strip `[x, y, w, h]` (physical px) of `source` into blur target
+    /// `index`, made anew if it isn't of that size with `levels` levels.
+    fn copy_strip(
+        &mut self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Texture,
+        [x, y, w, h]: [u32; 4],
+        index: usize,
+        levels: u32,
+    ) {
         while self.blur_targets.len() <= index {
             self.blur_targets
                 .push(Self::create_blur(gpu, self.format, (1, 1), 1));
@@ -1299,42 +1441,6 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
-        for level in 1..t.levels.len() {
-            let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("blur-down"),
-                layout: &self.blur_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&t.levels[level - 1]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.blur_sampler),
-                    },
-                ],
-            });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("blur-down"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.levels[level],
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.down_pipeline);
-            pass.set_bind_group(0, &self.globals_bind_group, &[]);
-            pass.set_bind_group(1, &group, &[]);
-            pass.draw(0..3, 0..1);
-        }
     }
 
     fn create_blur(
@@ -1374,6 +1480,7 @@ impl Renderer {
             texture,
             levels,
             all,
+            frost: None,
         }
     }
 
