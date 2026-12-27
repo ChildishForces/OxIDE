@@ -144,6 +144,10 @@ fn catches(f: f32) -> f32 {
     return pow(max(f, 0.0), 2.2) + 0.7 * pow(max(-f, 0.0), 2.2);
 }
 
+// The least light a corner catches, whichever way it faces: without it the
+// two facing neither way are lost against what's behind (D-1798409108).
+const CORNER_LEAST: f32 = 0.2;
+
 // The light the four corners catch, at `p`: each by the way it faces, as
 // far along the edges as 10 logical px past its arc. On a glass near square
 // (an icon button) that would light its short edges from end to end: there it
@@ -159,7 +163,7 @@ fn corners(p: vec2<f32>, inner: vec2<f32>, radius: f32, light: vec2<f32>, s: f32
         let way = vec2<f32>(f32(i & 1u), f32(i >> 1u)) * 2.0 - 1.0;
         let past = max(length(p - way * inner) - radius, 0.0) / (10.0 * s);
         let taper = pow(max(dot(from_middle, normalize(way * size)), 0.0), 5.0);
-        sum += catches(dot(way, light) * 0.70711) * mix(taper, exp(-past * past), wide);
+        sum += max(catches(dot(way, light) * 0.70711), CORNER_LEAST) * mix(taper, exp(-past * past), wide);
     }
     return sum;
 }
@@ -229,7 +233,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // fades along the edges from them. A capsule's ends turn enough.
     let tight = smoothstep(0.1, 0.5, 1.0 - radius / max(min(in.half_size.x, in.half_size.y), 1.0));
     let along = catches(facing);
-    let caught = mix(along, min(0.2 * along + corners(in.local, in.half_size - radius, radius, in.light.xy, s), 1.0), tight);
+    // A capsule's corners are where its ends face diagonally.
+    let end = max(along, CORNER_LEAST * 2.0 * abs(n.x * n.y));
+    let caught = mix(end, min(0.2 * along + corners(in.local, in.half_size - radius, radius, in.light.xy, s), 1.0), tight);
     let lit = mix(caught, 1.0, 0.4 * up);
     let hair = max(0.5 * s, 1.0);
     let width = max(mix(0.6, 1.25, lit) * s, 1.0);
