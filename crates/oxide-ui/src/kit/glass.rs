@@ -17,17 +17,17 @@ pub(crate) const REACH: f32 = 20.0;
 const BLUR: f32 = 8.0;
 const DEFAULT_ALPHA: f32 = 0.9;
 /// How far its light goes round when hovered, and further when pressed
-/// (radians), how lit up its rim is when hovered (pressed: fully), and the
+/// (radians), how lit up its rim is, at rest and hovered (pressed: fully), and the
 /// most it grows across when pressed (logical px).
 const HOVER_TURN: f32 = 0.7;
 const PRESS_TURN: f32 = 0.5;
-const HOVER_SHINE: f32 = 0.35;
-const MAX_GROW: f32 = 4.0;
+const RIM_SHINE: f32 = 0.35;
+const MAX_GROW: f32 = 6.0;
 /// How far past its bounds it draws, pressed.
 pub const GLASS_OVERDRAW: f32 = MAX_GROW / 2.0;
 /// Its corners: rounder than a field's 4 px, as its rim makes them look
 /// tighter.
-pub const GLASS_RADIUS: f32 = 6.0;
+pub const GLASS_RADIUS: f32 = 8.0;
 
 /// A state coming on (1) or going (0), eased, turning back from wherever
 /// it had got to.
@@ -58,7 +58,7 @@ impl Ease {
         }
     }
 
-    fn progress(&self) -> f32 {
+    pub(crate) fn progress(&self) -> f32 {
         let to = if self.on { 1.0 } else { 0.0 };
         self.from + (to - self.from) * theme::motion::EASE_RESPOND.at(self.time())
     }
@@ -114,7 +114,7 @@ impl GlassLook {
             outline: theme::GLASS_OUTLINE.get(),
             strength: if enabled { 1.0 } else { 0.4 },
             turn: HOVER_TURN * h + PRESS_TURN * p,
-            shine: HOVER_SHINE * h * (1.0 - p) + p,
+            shine: RIM_SHINE * (1.0 - p) + p,
             // A wide one grows by no more across than a usual one.
             grow: theme::motion::PRESS_GROW.min(MAX_GROW / bounds.w.max(1.0)) * p,
         }

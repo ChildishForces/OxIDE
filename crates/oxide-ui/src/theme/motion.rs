@@ -27,8 +27,8 @@ pub const FOCUS: Duration = ms(120);
 pub const HOVER: Duration = ms(200);
 pub const PRESS: Duration = ms(120);
 pub const RELEASE: Duration = ms(320);
-/// How much larger a glass control is while pressed (0.04: 4 %).
-pub const PRESS_GROW: f32 = 0.04;
+/// How much larger a glass control is while pressed (0.055: 5.5 %).
+pub const PRESS_GROW: f32 = 0.055;
 /// Something showing or going by its opacity: scrollbars (D-429), a tool
 /// window's header controls (D-426).
 pub const FADE: Duration = ms(150);

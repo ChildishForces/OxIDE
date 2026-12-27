@@ -99,8 +99,14 @@ impl FocusBorder {
     /// at rest) to the focus blue; following the control's focus unless
     /// its owner sets it. Schedules the next frame while it changes.
     pub fn draw(&mut self, cx: &mut DrawCx, rect: Rect, radius: f32, rest: Color) {
+        self.draw_by(cx, rect, radius, rest, 1.0);
+    }
+
+    /// [`Self::draw`], only `shown` (0 to 1) of the way to focused at most:
+    /// a control that hides it for a while (a pressed button).
+    pub fn draw_by(&mut self, cx: &mut DrawCx, rect: Rect, radius: f32, rest: Color, shown: f32) {
         self.follow(cx);
-        let p = self.progress();
+        let p = self.progress() * shown;
         let (w, c) = border_at(p, rest);
         cx.scene.quad(
             Quad::fill(rect, Color::TRANSPARENT)

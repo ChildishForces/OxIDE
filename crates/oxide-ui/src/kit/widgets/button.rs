@@ -4,12 +4,12 @@
 //! It's frosted glass (D-1798329864): what's under it shows through,
 //! blurred, and its edge takes the colours around it (within
 //! `glass::REACH`); no refraction. Hovered, the light runs along its rim;
-//! pressed, the rim lights up, it grows a little, and its tint lightens
-//! (dark themes) or darkens (light ones), each eased.
+//! pressed, the rim lights up, it grows a little, and its tint lightens,
+//! each eased.
 //!
 //! Variants, which combine freely (D-421):
 //! - **plain** or **default** (`default_button`: blue, a dialog's OK);
-//! - **capsule** (`capsule`): round ends in place of 6 px corners, for a
+//! - **capsule** (`capsule`): round ends in place of 8 px corners, for a
 //!   control floating on its own over content;
 //! - **outlined** (`outlined`): no glass, a 1 px `POPUP_BORDER` outline
 //!   rounded 5 px, `UI_TEXT`, no fill, unchanged by hover and press
@@ -234,7 +234,7 @@ impl Button {
         self
     }
 
-    /// With round ends, as macOS's and iOS's, in place of 6 px corners: for
+    /// With round ends, as macOS's and iOS's, in place of 8 px corners: for
     /// a control floating on its own over content. Nothing on an outlined
     /// one.
     pub fn capsule(mut self) -> Self {
@@ -462,12 +462,19 @@ impl Widget for Button {
             cx.scene.glass(glass);
             // The focus border goes round the outside, against its edge, so
             // the rim's light is never covered; it comes out from under it.
+            // Pressed, it's hidden at once; let go, it comes back as the press
+            // goes.
             self.focus.follow(cx);
-            let out = FOCUSED_WIDTH * self.focus.progress();
+            let shown = if pressed {
+                0.0
+            } else {
+                1.0 - self.look.press.progress()
+            };
+            let out = FOCUSED_WIDTH * self.focus.progress() * shown;
             let (gx, gy) = (b.w * glass.grow / 2.0 + out, b.h * glass.grow / 2.0 + out);
             let ring = Rect::new(b.x - gx, b.y - gy, b.w + 2.0 * gx, b.h + 2.0 * gy);
             let rest = theme::FOCUS_RING.with_alpha(0.0);
-            self.focus.draw(cx, ring, radius + gy, rest);
+            self.focus.draw_by(cx, ring, radius + gy, rest, shown);
             // Its content grows with it, as one image (the glass itself
             // can't be in it: it reads what's under the button).
             if glass.grow > 0.0 {
@@ -845,8 +852,26 @@ mod tests {
         assert_eq!((ring.bounds.x, ring.bounds.w), (f.x - 2.0, f.w + 4.0));
         assert_eq!(ring.corner_radius, H / 2.0 + 2.0);
         assert_eq!(scene.glasses().next(), Some(&g));
+        // Pressed, it's gone at once; let go, it's back.
+        for (on, rings) in [(true, 0), (false, 1)] {
+            let b = tree.get_mut::<Button>(id).unwrap();
+            b.pressed = on;
+            for _ in 0..2 {
+                scene.clear(2.0);
+                tree.invalidate(f);
+                tree.paint(&mut scene, &mut ts);
+                let shown = scene.quads().filter(|q| q.border_color.a > 0.0).count();
+                if on {
+                    assert_eq!(shown, rings);
+                }
+                let b = tree.get_mut::<Button>(id).unwrap();
+                b.look.press.since = Some(Instant::now() - Duration::from_secs(1));
+            }
+            let shown = scene.quads().filter(|q| q.border_color.a == 1.0).count();
+            assert_eq!(shown, rings, "pressed: {on}");
+        }
 
-        // Not a capsule, it has 6 px corners and no wider sides.
+        // Not a capsule, it has 8 px corners and no wider sides.
         let compact = |b: Button| b.size(ButtonSize::Compact);
         let rounded = compact(Button::new("Glass"));
         assert_eq!(
