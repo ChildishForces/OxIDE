@@ -223,6 +223,97 @@ impl Default for WidgetTree {
 /// Beyond this many separate dirty rects, redraw their bounding box.
 const MAX_DAMAGE_RECTS: usize = 8;
 
+/// The same once backdrops' uncovered parts are added: a few around each
+/// rect that reaches one.
+const MAX_BACKDROP_RECTS: usize = 16;
+
+/// A rect in whole device pixels: `x0..x1` by `y0..y1`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PxRect {
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+}
+
+impl PxRect {
+    /// The pixels `r` (logical px) touches: what the host's scissors take.
+    fn around(r: &Rect, scale: f32) -> Self {
+        Self {
+            x0: (r.x * scale).floor() as i32,
+            y0: (r.y * scale).floor() as i32,
+            x1: ((r.x + r.w) * scale).ceil() as i32,
+            y1: ((r.y + r.h) * scale).ceil() as i32,
+        }
+    }
+
+    /// In logical px, such that [`PxRect::around`] gives it back: at a
+    /// scale like 1.1 an edge can land a hair past its pixel, and a
+    /// hundredth of a pixel inside it doesn't.
+    fn logical(self, scale: f32) -> Rect {
+        let make = |inset: f32| {
+            let at = |v: i32, by: f32| (v as f32 + by) / scale;
+            let (x, y) = (at(self.x0, inset), at(self.y0, inset));
+            Rect::new(x, y, at(self.x1, -inset) - x, at(self.y1, -inset) - y)
+        };
+        let exact = make(0.0);
+        if Self::around(&exact, scale) == self {
+            exact
+        } else {
+            make(0.01)
+        }
+    }
+
+    fn intersects(&self, o: &Self) -> bool {
+        self.x0 < o.x1 && o.x0 < self.x1 && self.y0 < o.y1 && o.y0 < self.y1
+    }
+
+    fn union(self, o: Self) -> Self {
+        Self {
+            x0: self.x0.min(o.x0),
+            y0: self.y0.min(o.y0),
+            x1: self.x1.max(o.x1),
+            y1: self.y1.max(o.y1),
+        }
+    }
+
+    /// What of it none of `others` covers, in rects that don't overlap.
+    fn minus(self, others: &[Self]) -> Vec<Self> {
+        let mut left = vec![self];
+        for o in others {
+            left = left
+                .into_iter()
+                .flat_map(|r| {
+                    if !r.intersects(o) {
+                        return vec![r];
+                    }
+                    let (y0, y1) = (r.y0.max(o.y0), r.y1.min(o.y1));
+                    [
+                        Self { y1: y0, ..r },
+                        Self { y0: y1, ..r },
+                        Self {
+                            y0,
+                            y1,
+                            x1: o.x0,
+                            ..r
+                        },
+                        Self {
+                            y0,
+                            y1,
+                            x0: o.x1,
+                            ..r
+                        },
+                    ]
+                    .into_iter()
+                    .filter(|p| p.x0 < p.x1 && p.y0 < p.y1)
+                    .collect()
+                })
+                .collect();
+        }
+        left
+    }
+}
+
 fn intersects(a: &Rect, b: &Rect) -> bool {
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
@@ -1260,20 +1351,42 @@ impl WidgetTree {
     /// A backdrop blurs everything under it, so damage anywhere under one
     /// repaints all of it (else the blur would read a mix of fresh and
     /// already-blurred pixels).
+    ///
+    /// Only the parts of it not damaged yet are added, never merged with
+    /// what they touch: a button's glass between a scrolled strip and its
+    /// scroll bar would otherwise make them one rect, the whole page
+    /// (D-1798335386). The rects stay apart to the device pixel, or what's
+    /// translucent would be drawn twice where they meet.
     fn widen_damage_for_backdrops(&mut self) {
-        let frames = self.backdrop_frames();
-        loop {
-            let hit = frames.iter().find(|f| {
-                let covered = self.damage.iter().any(|d| {
-                    d.x <= f.x && d.y <= f.y && d.x + d.w >= f.x + f.w && d.y + d.h >= f.y + f.h
-                });
-                !covered && self.damage.iter().any(|d| intersects(d, f))
-            });
-            match hit {
-                Some(f) => self.invalidate(*f),
-                None => break,
+        if self.damage.is_empty() {
+            return;
+        }
+        let frames: Vec<PxRect> = self
+            .backdrop_frames()
+            .iter()
+            .map(|f| PxRect::around(f, self.scale))
+            .collect();
+        let reached = |damage: &[PxRect], f: &PxRect| {
+            damage.iter().any(|d| d.intersects(f)) && !f.minus(damage).is_empty()
+        };
+        let mut damage: Vec<PxRect> = Vec::new();
+        for d in &self.damage {
+            let rest = PxRect::around(d, self.scale).minus(&damage);
+            damage.extend(rest);
+        }
+        if !frames.iter().any(|f| reached(&damage, f)) {
+            return;
+        }
+        while let Some(f) = frames.iter().find(|f| reached(&damage, f)) {
+            let rest = f.minus(&damage);
+            damage.extend(rest);
+            // Many small rects cost more in draw passes than they save.
+            if damage.len() > MAX_BACKDROP_RECTS {
+                let all = damage.drain(..).reduce(PxRect::union).unwrap();
+                damage.push(all);
             }
         }
+        self.damage = damage.iter().map(|d| d.logical(self.scale)).collect();
     }
 
     /// Neither it nor an ancestor is hidden.
@@ -4750,5 +4863,69 @@ mod absolute_layout {
         let mut text = oxide_render::TextSystem::new();
         tree.layout((1200.0, 760.0), 1.0, &mut text);
         assert_eq!(tree.frame(abs).w, tree.frame(pane).w - 10.0);
+    }
+
+    /// Blurs the whole of its frame.
+    struct Blurs(Style);
+    impl Widget for Blurs {
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn style(&self) -> Style {
+            self.0.clone()
+        }
+        fn backdrop(&self) -> bool {
+            true
+        }
+        fn draw(&mut self, _: &mut DrawCx) {}
+    }
+
+    #[test]
+    fn a_backdrop_joins_the_damage_without_merging_it() {
+        // A blur reaching over a scrolled strip and the scroll bar beside
+        // it: both and the blur repaint, not the page they bound.
+        for scale in [1.0, 1.1, 1.25, 1.5, 2.0] {
+            let mut tree = WidgetTree::new();
+            let root = tree.add(Panel::new(Style::default()));
+            tree.set_root(root);
+            let blur = tree.add_child(
+                root,
+                Blurs(Style {
+                    position: Position::Absolute,
+                    inset: taffy::Rect {
+                        left: length(300.3),
+                        right: auto(),
+                        top: length(480.7),
+                        bottom: auto(),
+                    },
+                    size: Size {
+                        width: length(120.0),
+                        height: length(40.0),
+                    },
+                    ..Default::default()
+                }),
+            );
+            let mut text = oxide_render::TextSystem::new();
+            let mut scene = oxide_render::Scene::new(scale);
+            tree.layout((600.0, 600.0), scale, &mut text);
+            scene.clear(scale);
+            tree.paint(&mut scene, &mut text);
+            let strip = oxide_render::Rect::new(0.0, 497.0, 390.0, 3.0);
+            let bar = oxide_render::Rect::new(390.0, 0.0, 10.0, 500.0);
+            tree.invalidate(strip);
+            tree.invalidate(bar);
+            scene.clear(scale);
+            let rects = tree.paint(&mut scene, &mut text).expect("a partial one");
+            let px: Vec<PxRect> = rects.iter().map(|r| PxRect::around(r, scale)).collect();
+            for (i, a) in px.iter().enumerate() {
+                assert!(px[i + 1..].iter().all(|b| !a.intersects(b)), "{px:?}");
+            }
+            for r in [strip, bar, tree.frame(blur)] {
+                let r = PxRect::around(&r, scale);
+                assert!(r.minus(&px).is_empty(), "{r:?} not in {px:?}");
+            }
+            let area: f32 = rects.iter().map(|r| r.w * r.h).sum();
+            assert!(area < 13_500.0, "{area} at {scale}: {rects:?}");
+        }
     }
 }

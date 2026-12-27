@@ -9,9 +9,9 @@ use oxide_ui::icons;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size, Style};
 use oxide_ui::kit::widgets::{
     Avatar, Button, ButtonSize, ColorPicker, ColorWell, ContextMenu, Disclosure, DocPopup,
-    DragHandle, FadeIn, GlassShape, Hairline, IconBar, Label, Link, ListEditor, ListItems,
-    ListView, MemoryOutline, MemoryTable, MenuEntry, MenuRow, NavItem, OutlineTable, Panel,
-    PopUpButton, PopupItem, PopupList, ProgressBar, Prose, RadioGroup, ReorderStack, SearchField,
+    DragHandle, FadeIn, Hairline, IconBar, Label, Link, ListEditor, ListItems, ListView,
+    MemoryOutline, MemoryTable, MenuEntry, MenuRow, NavItem, OutlineTable, Panel, PopUpButton,
+    PopupItem, PopupList, ProgressBar, Prose, RadioGroup, ReorderStack, SearchField,
     SegmentedControl, Shimmer, Slider, Spinner, TabBar, TabItem, TableView, TextField, Toast,
     ToastLevel, Toggle, Tooltip, scroll_view, split_view,
 };
@@ -49,9 +49,9 @@ pub fn stories() -> Vec<Story> {
             group: "Actions",
             name: "Button",
             icon: icons::general_add,
-            lead: "A push button starts an action right away. Use it in dialogs, forms and empty states; a toolbar uses an icon bar instead. Plain or default, filled or outlined, Regular or Compact, and any of them can be split with a ▾ menu.",
+            lead: "A push button starts an action right away. Use it in dialogs, forms and empty states; a toolbar uses an icon bar instead. It's frosted glass whose edge takes the colors around it; its light runs along its rim as you hover, and it swells a little as you press. Plain or default, outlined, Regular or Compact, and any of them can be split with a ▾ menu.",
             api: "kit::widgets::Button",
-            refs: &["D-276", "D-420", "D-421", "D-573"],
+            refs: &["D-276", "D-420", "D-421", "D-573", "D-1798335386"],
             knobs: &[
                 Knob::Text("Title", "Save Changes"),
                 Knob::Choice("Kind", &["Plain", "Default"], 1),
@@ -109,11 +109,11 @@ pub fn stories() -> Vec<Story> {
         },
         Story {
             group: "Actions",
-            name: "Glass button",
+            name: "Button over content",
             icon: icons::general_add,
-            lead: "A button over content: frosted glass, a capsule or with rounded corners, whose edge takes the colors around it, lit from the top left. The light runs along its rim as you hover, and it swells a little as you press. It's a `Button` with `.glass()`, so it can be the default, Compact, split and loading like any other.",
-            api: "kit::widgets::Button::glass",
-            refs: &["D-1798329864"],
+            lead: "How a button's glass looks over a picture, a canvas or a document: it frosts what's under it and its edge takes the colors around it, lit from the top left. With `.capsule()` it has round ends, for one floating on its own.",
+            api: "kit::widgets::Button::capsule",
+            refs: &["D-1798329864", "D-1798335386"],
             knobs: &[
                 Knob::Text("Title", "Ask Agent"),
                 Knob::Choice("Over", &["Picture", "Beside one", "Stripes", "Plain"], 0),
@@ -129,13 +129,12 @@ pub fn stories() -> Vec<Story> {
             code: code_button,
             gallery: Some(glass_buttons),
             dos: &[
-                "Use it for a few controls that float over content: a picture, a canvas, a document.",
-                "Use the rounded shape beside controls with square-ish corners, the capsule for one floating on its own.",
+                "Use a capsule for a control floating on its own, the usual corners beside other controls.",
                 "Leave 20 px or so of the content showing around it: that's where its color comes from.",
             ],
             donts: &[
-                "Use it in forms and dialogs, where there's nothing around it to pick up: use a plain button.",
-                "Put many in one view. Each is blurred on its own, and repaints with whatever moves near it.",
+                "Use capsules in forms and dialogs, beside fields with square-ish corners.",
+                "Float one over content that never stops moving: it repaints with whatever moves within 20 px of it.",
             ],
         },
         Story {
@@ -946,22 +945,21 @@ const SCENES: [(&str, Scene); 4] = [
 ];
 
 fn glass_buttons(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
-    let b = section(tree, doc, "Rounded: 6 px corners");
+    let b = section(tree, doc, "The usual shape: 6 px corners");
     let over = tree.add_child(b, Scenery::new(Scene::Picture, 110.0));
-    let rounded = |b: Button| b.glass_shaped(GlassShape::Rounded);
-    button_row(tree, over, cx, "Rounded", rounded);
-    tree.add_child(over, rounded(Button::new("Default").default_button()));
+    button_row(tree, over, cx, "Plain", |b| b);
+    tree.add_child(over, Button::new("Default").default_button());
     for (caption, scene) in SCENES {
         let b = section(tree, doc, caption);
         let over = tree.add_child(b, Scenery::new(scene, 110.0));
-        button_row(tree, over, cx, "Glass", Button::glass);
+        button_row(tree, over, cx, "Capsule", Button::capsule);
         let r = cx.requests.clone();
         tree.add_child(
             over,
             Button::new("Default")
                 .default_button()
-                .glass()
-                .on_click(move |_| log(&r, "Glass, Default: clicked")),
+                .capsule()
+                .on_click(move |_| log(&r, "Capsule, Default: clicked")),
         );
     }
 }
@@ -979,10 +977,9 @@ fn play_button(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
         b = b.size(ButtonSize::Compact);
     }
     if k.has("Shape") {
-        b = b.glass_shaped(match k.pick("Shape") {
-            1 => GlassShape::Rounded,
-            _ => GlassShape::Capsule,
-        });
+        if k.pick("Shape") == 0 {
+            b = b.capsule();
+        }
     } else if k.on("Outlined") {
         b = b.outlined();
     }
@@ -1021,10 +1018,9 @@ fn code_button(k: &Knobs) -> String {
         s += "\n    .size(ButtonSize::Compact)";
     }
     if k.has("Shape") {
-        s += match k.pick("Shape") {
-            1 => "\n    .glass_shaped(GlassShape::Rounded)",
-            _ => "\n    .glass()",
-        };
+        if k.pick("Shape") == 0 {
+            s += "\n    .capsule()";
+        }
     } else if k.on("Outlined") {
         s += "\n    .outlined()";
     }

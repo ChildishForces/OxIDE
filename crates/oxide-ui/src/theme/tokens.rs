@@ -189,6 +189,8 @@ tokens! {
     SHIMMER_GLOW = "ui.shimmer_glow";
 
     // ── Controls ──
+    /// Buttons are glass (below), of these colors where a theme sets them
+    /// and not the glass's own (`file::glass_from_buttons`).
     BUTTON = "button.background";
     BUTTON_HOVER = "button.hover";
     BUTTON_PRESSED = "button.pressed";

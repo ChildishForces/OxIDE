@@ -135,18 +135,15 @@ fn a_state_change_rerenders_once_and_repaints_only_what_changed() {
     assert_eq!(COUNTER_RUNS.get(), runs + 1);
     assert_eq!(h.label("Count: 1"), Some(count), "same widget, new text");
 
-    // Damage: the label (its text changed) and the button (pressed state):
-    // nothing else, in particular not the title or the window.
+    // Damage: the label (its text changed) and the button (pressed state)
+    // with the 20 px around it its glass reads: not the window.
     // (Nearby rects may be merged into their union.)
-    let title = h.label("A fixed title").unwrap();
-    let title = h.tree.frame(title);
     let damage = h.paint().expect("partial");
     // The label repaints its old and new frames (its width changed).
     let label_area = union(old_count, h.tree.frame(count));
-    let allowed = union(grow(label_area, 1.0), grow(h.tree.frame(button), 3.0));
+    let allowed = union(grow(label_area, 1.0), grow(h.tree.frame(button), 20.0));
     for r in &damage {
         assert!(inside(r, &allowed), "{r:?} outside {allowed:?}");
-        assert!(r.y >= title.y + title.h, "the title isn't repainted: {r:?}");
     }
 
     // Nothing changed: nothing runs.

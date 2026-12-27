@@ -35,7 +35,7 @@ This guide covers `oxide-render`: the GPU setup, the scene and its primitives, c
 
 - **`Backdrop` on a scene layer** (`scene.backdrop(..)`) is a progressive blur: the strip is copied out of the target, a dual-filter downsampled pyramid is built, and the composite samples a level rising toward the top edge with a tent filter and mixes in the tint; the layer's content then paints sharply over it. The mask fades as t² from the top edge, for blur and tint alike. `Backdrop::overlay` (`Panel::backdrop_overlay`) adds a color at its alpha at the top, fading linearly to nothing. (D-138, D-139, maintainer)
 - The main pass splits only at layers with backdrops, and blur textures are cached by size. Cost: 0.39 to 0.42 ms against 0.29 to 0.36 ms per 2400×1520 frame with one 2400×88 strip at 2×. (D-138)
-- **Partial redraws stay exact:** damage touching a backdrop widens to the whole strip, and `scroll_rect` repaints the strip and wherever a blit lays blurred pixels. (D-138)
+- **Partial redraws stay exact:** damage touching a backdrop widens to the whole strip (only its uncovered parts are added, unmerged, so a widget damages all it changes itself: D-1798335386), and `scroll_rect` repaints the strip and wherever a blit lays blurred pixels. (D-138)
 - The blur was first parked in the renderer and kit-spike with no use in the app (D-140, maintainer); its first use is the tool windows' blurred headers and feet, which added `Backdrop::from_bottom` and `Backdrop::strength` (D-223, D-224; see the UI framework guide).
 
 ### Glass

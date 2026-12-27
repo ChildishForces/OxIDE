@@ -192,6 +192,7 @@ impl Theme {
                 MISSING
             }));
         }
+        glass_from_buttons(&mut colors, &entries, dark);
         let mut unknown: Vec<&String> = entries
             .keys()
             .filter(|k| !KEYS.contains(&k.as_str()))
@@ -240,6 +241,34 @@ impl Theme {
             },
             warnings,
         ))
+    }
+}
+
+/// Buttons are glass: a theme that colors them (`button.*`) but not
+/// the glass (`glass.*`) gets glass of its buttons' colors, not its base's.
+/// Pressed is lighter than hovered in a dark theme, darker in a light one,
+/// as glass's is, whichever way the theme's own goes.
+fn glass_from_buttons(colors: &mut [Color], entries: &HashMap<String, toml::Value>, dark: bool) {
+    const ALPHA: f32 = 0.7;
+    let press = |c: Color, k: f32| {
+        let to = if dark { 1.0 } else { 0.0 };
+        let m = |a: f32| a + (to - a) * k;
+        Color::rgba(m(c.r), m(c.g), m(c.b), c.a)
+    };
+    for (key, from, k, alpha) in [
+        ("glass.background", "button.background", 0.0, ALPHA),
+        ("glass.hover", "button.hover", 0.0, ALPHA),
+        ("glass.pressed", "button.hover", 0.12, ALPHA),
+        ("glass.default_pressed", "button.default_hover", 0.12, 1.0),
+    ] {
+        if !entries.contains_key(from) || entries.contains_key(key) {
+            continue;
+        }
+        let at = |key: &str| super::Token::from_key(key).map(|t| t.0 as usize);
+        if let (Some(to), Some(from)) = (at(key), at(from)) {
+            let c = press(colors[from], k);
+            colors[to] = c.with_alpha(c.a * alpha);
+        }
     }
 }
 
@@ -799,6 +828,28 @@ mod tests {
         assert_eq!(t.syntax("markup.heading"), Some(None));
         assert_eq!(t.syntax("string"), dark.syntax("string"));
         assert!(t.icons.contains(&(0xced0d6, 0x000000)));
+    }
+
+    /// Buttons are glass: a theme's button colors tint it, unless it
+    /// sets the glass's own.
+    #[test]
+    fn a_themes_button_colors_tint_its_glass() {
+        let parse = |src: &str| Theme::parse(src, "x", builtin).unwrap().0;
+        let dark = parse("extends = \"Dark\"");
+        let t =
+            parse("extends = \"Dark\"\n[button]\nbackground = \"#804020\"\nhover = \"#905030\"");
+        let at = |t: &Theme, key: &str| t.color(key).unwrap();
+        let (glass, button) = (at(&t, "glass.background"), at(&t, "button.background"));
+        assert_eq!((glass.r, glass.g, glass.b), (button.r, button.g, button.b));
+        assert!(glass.a < 1.0);
+        let (hover, pressed) = (at(&t, "glass.hover"), at(&t, "glass.pressed"));
+        assert!(pressed.r > hover.r, "lighter pressed, in a dark theme");
+        let key = "glass.default_pressed";
+        assert_eq!(at(&t, key), at(&dark, key), "its base's where it set none");
+        let own = parse(
+            "extends = \"Dark\"\n[button]\nbackground = \"#804020\"\n[glass]\nbackground = \"#102030\"",
+        );
+        assert_eq!(at(&own, "glass.background"), Color::hex(0x102030));
     }
 
     #[test]
