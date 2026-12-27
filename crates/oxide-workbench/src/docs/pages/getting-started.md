@@ -19,7 +19,7 @@ OxIDE runs once: starting it again while it's running (`oxide <folder>` in a ter
 
 The first time you open a project OxIDE doesn't know, it asks whether to trust it, or to open it in Safe Mode, where none of its code runs: see [Project security and Safe Mode](doc:project-security).
 
-When a project opens again, OxIDE puts back what you had: the open tabs with each caret and scroll position, the selected tab, and which tool windows were showing and how big they were. Files that no longer exist are skipped.
+When a project opens again, OxIDE puts back what you had: the open tabs with each caret and scroll position, the selected tab, and which tool windows were showing and how big they were. Its window opens where it was when you last closed it, at the same size, and in full screen if it was; if the screen it was on isn't connected, it moves to one that is. Files that no longer exist are skipped.
 
 ## Opening a project from the command line
 

@@ -14,6 +14,7 @@ pub mod accessibility;
 pub mod anim;
 pub mod clipboard;
 pub mod color;
+mod frame;
 pub mod fuzzy;
 pub mod host;
 pub mod i18n;
@@ -28,6 +29,7 @@ pub mod theme;
 pub mod tree;
 pub mod zoom;
 
+pub use frame::TopFrame;
 pub use host::{
     App, Cx, HostOptions, OpenRequest, OpenSender, Opened, PaintCx, TopId, View, Waker, run,
     run_app,

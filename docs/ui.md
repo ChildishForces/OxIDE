@@ -10,7 +10,7 @@ This is the companion to [`rendering.md`](rendering.md), which covers how a `Sce
 
 ## 1. The host (`host.rs`)
 
-`oxide_ui::run_app(app, view, HostOptions)` owns everything platform-related and drives a `View` per top-level window (ADR 0022, D-577); `oxide_ui::run(view, HostOptions)` is an app of one window (the spikes, the kitchen sink):
+`oxide_ui::run_app(app, view, HostOptions)` owns everything platform-related and drives a `View` per top-level window (ADR 0022, D-577); `oxide_ui::run(view, HostOptions)` is an app of one window (the spikes, the kitchen sink). `HostOptions::frame` opens a window at a `TopFrame` the host gave the app when it closed (`App::framed`, D-1798330733):
 
 ```text
 EventLoop<UiEvent>

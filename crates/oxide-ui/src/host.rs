@@ -185,6 +185,9 @@ pub struct HostOptions {
     pub title: String,
     /// Logical px.
     pub size: (f64, f64),
+    /// Where it was when it last closed ([`App::framed`]), to open there
+    /// again; `None`: at `size`, centered. A snapshot takes no notice.
+    pub frame: Option<crate::TopFrame>,
     pub background: crate::theme::Paint,
     /// Render one frame offscreen to this PNG and exit, without showing the
     /// window.
@@ -379,6 +382,13 @@ pub trait App: 'static {
     /// Window `id` closed.
     fn closed(&mut self, id: TopId) {
         let _ = id;
+    }
+
+    /// Window `id` is closing (before [`closed`](Self::closed)), or the app
+    /// quitting (before [`quitting`](Self::quitting)), with its place and
+    /// size: remember them for [`HostOptions::frame`].
+    fn framed(&mut self, id: TopId, frame: crate::TopFrame) {
+        let _ = (id, frame);
     }
 
     /// The first window shows: more windows to open (the rest of the
@@ -736,6 +746,8 @@ struct Top {
     atlas_redraw: bool,
     /// Secondary windows (ADR 0013).
     windows: Vec<Secondary>,
+    /// Its place and size, for the app to remember when it closes.
+    frame: crate::TopFrame,
     /// The title bar's height as last made (D-188, D-190).
     title_bar: f32,
     last_frame: Instant,
@@ -839,11 +851,18 @@ pub fn run_app(app: impl App, view: Box<dyn View>, options: HostOptions) {
 }
 
 /// A top-level window's attributes, hidden until its first frame.
-fn top_attributes(options: &HostOptions) -> winit::window::WindowAttributes {
+fn top_attributes(
+    event_loop: &ActiveEventLoop,
+    options: &HostOptions,
+) -> winit::window::WindowAttributes {
     let attrs = Window::default_attributes()
         .with_title(options.title.clone())
         .with_inner_size(LogicalSize::new(options.size.0, options.size.1))
         .with_visible(false);
+    let attrs = match options.frame {
+        Some(f) if options.snapshot.is_none() => f.apply(attrs, event_loop),
+        _ => attrs,
+    };
     // A transparent title bar over the content (D-111): the app draws
     // under it and keeps `titlebar_height` clear for the traffic lights.
     #[cfg(target_os = "macos")]
@@ -869,7 +888,7 @@ impl Host {
         };
         let window = Arc::new(
             event_loop
-                .create_window(top_attributes(&options))
+                .create_window(top_attributes(event_loop, &options))
                 .expect("create window"),
         );
         if trace_stalls() {
@@ -934,7 +953,7 @@ impl Host {
         &mut self,
         event_loop: &ActiveEventLoop,
         view: Box<dyn View>,
-        options: HostOptions,
+        mut options: HostOptions,
         made: Option<(Arc<Window>, wgpu::Surface<'static>)>,
         like: Option<&Window>,
     ) -> Option<TopId> {
@@ -942,9 +961,10 @@ impl Host {
         let (window, surface) = match made {
             Some(m) => m,
             None => {
-                let mut attrs = top_attributes(&options);
+                let mut attrs = top_attributes(event_loop, &options);
                 // In another's place: its frame.
                 if let Some(w) = like {
+                    options.frame = None;
                     attrs = attrs.with_inner_size(w.inner_size());
                     if let Ok(p) = w.outer_position() {
                         attrs = attrs.with_position(p);
@@ -1011,8 +1031,13 @@ impl Host {
             focus: Default::default(),
         };
         let headless = options.snapshot.is_some() || headless();
+        let remembered = options.frame;
+        // One that opens full screen goes back to the frame remembered.
+        let mut frame = remembered.unwrap_or_default();
+        frame.note(&window);
         self.tops.push(Top {
             id,
+            frame,
             view,
             options,
             cx,
@@ -1048,6 +1073,9 @@ impl Host {
             window.focus_window();
             window.request_redraw();
             top.shown_at = Some(Instant::now());
+            if let Some(f) = remembered {
+                f.enter(&window);
+            }
         }
         Some(id)
     }
@@ -1120,6 +1148,8 @@ impl Host {
     fn close_top(&mut self, event_loop: &ActiveEventLoop, i: usize) {
         let mut top = self.tops.remove(i);
         top.view.will_exit();
+        top.frame.note(&top.cx.window);
+        self.app.framed(top.id, top.frame);
         for w in &top.windows {
             crate::platform::forget_title_bar(&w.window);
             crate::platform::forget_corner_radius(&w.window);
@@ -2590,6 +2620,10 @@ impl ApplicationHandler<UiEvent> for Host {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        for top in &mut self.tops {
+            top.frame.note(&top.cx.window);
+            self.app.framed(top.id, top.frame);
+        }
         self.app.quitting();
         for top in &mut self.tops {
             top.view.will_exit();
@@ -2649,6 +2683,9 @@ impl Host {
         let top = &mut self.tops[t];
         let cx = &mut top.cx;
         top.adapter.process_event(&cx.window, &event);
+        if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+            top.frame.note(&cx.window);
+        }
         match &event {
             // Closing a window closes it (its view saves); the app quits
             // after the last unless it shows another (ADR 0022).
