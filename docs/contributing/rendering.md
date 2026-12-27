@@ -38,6 +38,12 @@ This guide covers `oxide-render`: the GPU setup, the scene and its primitives, c
 - **Partial redraws stay exact:** damage touching a backdrop widens to the whole strip, and `scroll_rect` repaints the strip and wherever a blit lays blurred pixels. (D-138)
 - The blur was first parked in the renderer and kit-spike with no use in the app (D-140, maintainer); its first use is the tool windows' blurred headers and feet, which added `Backdrop::from_bottom` and `Backdrop::strength` (D-223, D-224; see the UI framework guide).
 
+### Glass
+
+- **`scene.glass(Glass { .. })` draws frosted glass lit by what's around it**: a backdrop with a rounded shape and its own shader (`glass.wgsl`), sharing the backdrops' blur pyramid. No refraction (maintainer). Its colors come from the theme's `glass.*` keys; the light's direction is the shader's. (D-1798329864)
+- **It reads `reach` px past its bounds**, so all of `Glass::area()` is repainted whenever any of it is. (D-1798329864)
+- **Use few.** About 0.5 ms each in a 2400×1520 frame on an M4 Max: 0.8 ms with none, 1.3 with one, 3 with four, 12 with twenty, over a 120 Hz frame. (D-1798329864)
+
 ### Groups (offscreen composites)
 
 - **`Scene::push_group(bounds, opacity, offset)` / `pop_group`** draw a subtree into an offscreen texture and composite it. Groups nest and are recorded as which group each layer belongs to (`Group`). The renderer draws a group's layers into a texture of the target's size and format (one per nesting depth, cleared to transparent), so primitives keep their positions, clips and scissors, and the quad and glyph shaders are unchanged. `group.wgsl` composites the texture into the parent within its bounds moved by its offset (whole device pixels), clipped, times its opacity, premultiplied. (D-266, maintainer)

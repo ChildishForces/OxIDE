@@ -277,6 +277,7 @@ impl Widget for Panel {
                 overlay: overlay.get(),
                 from_bottom: self.backdrop_from_bottom,
                 strength: 1.0,
+                glass: None,
             });
             return;
         }

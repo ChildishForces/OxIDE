@@ -9,7 +9,7 @@
 //! previews, images from other processes) aren't carried; they're counted.
 
 use crate::atlas::{Atlas, PendingUpload};
-use crate::scene::{Backdrop, Color, Group, Layer, Quad, Rect, Scene, Sprite};
+use crate::scene::{Backdrop, Color, Glass, Group, Layer, Quad, Rect, Scene, Sprite};
 use crate::text::TextSystem;
 
 fn put_u32(out: &mut Vec<u8>, v: u32) {
@@ -149,6 +149,17 @@ impl Scene {
                 put_color(out, b.overlay);
                 put_u32(out, u32::from(b.from_bottom));
                 put_f32(out, b.strength);
+                put_u32(out, u32::from(b.glass.is_some()));
+                if let Some(g) = &b.glass {
+                    put_rect(out, g.bounds);
+                    put_f32(out, g.corner_radius);
+                    put_f32(out, g.blur);
+                    put_f32(out, g.reach);
+                    put_color(out, g.tint);
+                    put_color(out, g.highlight);
+                    put_color(out, g.outline);
+                    put_f32(out, g.strength);
+                }
             }
         }
         put_u32(out, self.groups.len() as u32);
@@ -189,6 +200,19 @@ impl Scene {
                     overlay: read_color(r)?,
                     from_bottom: r.u32()? != 0,
                     strength: r.f32()?,
+                    glass: match r.u32()? {
+                        0 => None,
+                        _ => Some(Glass {
+                            bounds: r.rect()?,
+                            corner_radius: r.f32()?,
+                            blur: r.f32()?,
+                            reach: r.f32()?,
+                            tint: read_color(r)?,
+                            highlight: read_color(r)?,
+                            outline: read_color(r)?,
+                            strength: r.f32()?,
+                        }),
+                    },
                 });
             }
             layers.push(Layer {
@@ -302,6 +326,16 @@ mod tests {
             Color::hex(0xff0000),
         ));
         s.pop_group();
+        s.glass(Glass {
+            bounds: Rect::new(10.0, 10.0, 72.0, 28.0),
+            corner_radius: 14.0,
+            blur: 8.0,
+            reach: 20.0,
+            tint: Color::hex(0x112233),
+            highlight: Color::hex(0xffffff),
+            outline: Color::hex(0x445566),
+            strength: 0.5,
+        });
         let mut buf = Vec::new();
         s.encode(&mut buf);
         let mut back = Scene::new(1.0);
@@ -313,6 +347,7 @@ mod tests {
         assert_eq!(back.groups, s.groups);
         for (a, b) in back.layers.iter().zip(&s.layers) {
             assert_eq!(a.group, b.group);
+            assert_eq!(a.backdrops, b.backdrops);
             assert_eq!(
                 bytemuck::cast_slice::<Quad, u8>(&a.quads),
                 bytemuck::cast_slice::<Quad, u8>(&b.quads)

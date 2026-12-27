@@ -719,6 +719,104 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
     // Search Everywhere's popup (D-081): results, single-row moves,
     // scrolling by keys and wheel, typing, tabs, closing.
     let mut steps = steps;
+    // Glass buttons: one fixed over the scrolling form, two beside each
+    // other in it. Each reads 20 px past its frame, so what moves or changes
+    // near one, or near its neighbour, must repaint it.
+    {
+        use oxide_ui::kit::taffy::{LengthPercentageAuto, Position};
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let ids: Rc<Cell<Option<[WidgetId; 3]>>> = Rc::default();
+        let id = ids.clone();
+        steps.push((
+            "glass: added",
+            Box::new(move |t: &mut WidgetTree| {
+                let doc = t.children(detail_scroll)[0];
+                let row = t.add_child(
+                    doc,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Row,
+                        flex_shrink: 0.0,
+                        gap: gap(12.0),
+                        ..Default::default()
+                    }),
+                );
+                t.detach(row);
+                t.insert_at(doc, 0, row);
+                let a = t.add_child(row, Button::new("Glass").glass());
+                let b = t.add_child(row, Button::new("Glass 2").default_button().glass());
+                let pane = t.parent(detail_scroll).unwrap();
+                let fixed = t.add_child(
+                    pane,
+                    Panel::new(Style {
+                        position: Position::Absolute,
+                        inset: oxide_ui::kit::taffy::Rect {
+                            left: LengthPercentageAuto::length(150.0),
+                            right: LengthPercentageAuto::auto(),
+                            top: LengthPercentageAuto::length(260.0),
+                            bottom: LengthPercentageAuto::auto(),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                let over = t.add_child(fixed, Button::new("Over it").glass());
+                id.set(Some([a, b, over]));
+            }),
+        ));
+        for (name, dy) in [
+            ("glass: scroll 1 px", 1.0),
+            ("glass: scroll 7 px", 7.0),
+            ("glass: scroll 3 px back", -3.0),
+            ("glass: scroll 24.5 px", 24.5),
+            ("glass: scroll 120 px", 120.0),
+            ("glass: scroll back up", -10_000.0),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    t.scroll((sf.x + 300.0, sf.y + 400.0), 0.0, dy, true);
+                }),
+            ));
+        }
+        for (name, k, press) in [
+            ("glass: hover the first", 0, false),
+            ("glass: hover its neighbour", 1, false),
+            ("glass: press the one over the form", 2, true),
+        ] {
+            let ids = ids.clone();
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    let f = t.frame(ids.get().unwrap()[k]);
+                    let p = (f.x + 20.0, f.y + 10.0);
+                    t.mouse_moved(p);
+                    if press {
+                        t.mouse_down(p, MouseButton::Left, 1);
+                    }
+                }),
+            ));
+        }
+        let id = ids.clone();
+        steps.push((
+            "glass: focus, by the keyboard",
+            Box::new(move |t: &mut WidgetTree| {
+                let [a, _, over] = id.get().unwrap();
+                let f = t.frame(over);
+                t.mouse_up((f.x + 20.0, f.y + 10.0), MouseButton::Left);
+                t.set_focus(Some(a));
+            }),
+        ));
+        steps.push((
+            "glass: removed",
+            Box::new(move |t: &mut WidgetTree| {
+                let [a, _, over] = ids.get().unwrap();
+                for id in [a, over] {
+                    let holder = t.parent(id).unwrap();
+                    t.remove(holder);
+                }
+            }),
+        ));
+    }
     {
         use oxide_ui::kit::actions;
         use oxide_ui::kit::widgets::search_popup::{self, ROW, SearchPopup};

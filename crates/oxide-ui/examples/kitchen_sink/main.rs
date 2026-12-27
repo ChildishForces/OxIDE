@@ -166,6 +166,12 @@ impl Knobs {
         (&self.defs[i], &self.values[i])
     }
 
+    /// Whether the page has an option of this name (pages that share a
+    /// preview differ in theirs).
+    pub fn has(&self, name: &str) -> bool {
+        self.defs.iter().any(|k| k.name() == name)
+    }
+
     /// A toggle's value.
     pub fn on(&self, name: &str) -> bool {
         matches!(self.at(name).1, Value::On(true))

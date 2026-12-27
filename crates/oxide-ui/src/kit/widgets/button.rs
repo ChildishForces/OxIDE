@@ -4,13 +4,19 @@
 //! - **plain** or **default** (`default_button`: blue, a dialog's OK);
 //! - **outlined** (`outlined`): a 1 px `POPUP_BORDER` outline rounded
 //!   5 px, `UI_TEXT`, no fill, unchanged by hover and press (D-420);
+//! - **glass** (`glass`, D-1798329864): a capsule of frosted glass, in place of a
+//!   fill or an outline. What's under it shows through, blurred, and its
+//!   edge takes the colours around it (within `GLASS_REACH`); no
+//!   refraction. For a control over content: a picture, a canvas, a
+//!   document. The default one's tint is the default button's blue;
 //! - **split** (`menu`): past a thin divider, a ▾ that opens a menu of
 //!   alternatives (New Session, D-392). A press on the ▾ calls the menu
 //!   callback at once (the owner shows the menu under the frame); the
 //!   action still fires on release. ↓ opens the menu from the keyboard;
 //! - **sizes** (`size`): `Regular`, the dialog button (14 px sides, at
 //!   least 72 px wide), or `Compact`, a toolbar's (8 px sides, as wide as
-//!   its content). Both are 28 px tall.
+//!   its content; 12 px sides on glass, clear of its round ends). Both
+//!   are 28 px tall.
 //!
 //! **Loading** (`set_loading`, D-573): its content fades out and a spinner
 //! fades in at its centre; it keeps its size, its colours at rest and any
@@ -19,7 +25,7 @@
 
 use std::time::Instant;
 
-use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
+use oxide_render::{Color, Glass, Icon, Quad, Rect, ShapedLine};
 use taffy::{Dimension, Style};
 use winit::keyboard::{Key, NamedKey};
 
@@ -35,6 +41,11 @@ const MENU_W: f32 = 24.0;
 const CHEVRON: f32 = 12.0;
 /// A loading button's spinner.
 const SPINNER: f32 = 14.0;
+/// Glass: how far around it its edge takes colours from, how far what's
+/// under it is blurred, and how much of the default's blue covers that.
+const GLASS_REACH: f32 = 20.0;
+const GLASS_BLUR: f32 = 8.0;
+const GLASS_DEFAULT_ALPHA: f32 = 0.9;
 
 /// A button's size: its side padding and least width (D-421).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,6 +78,8 @@ pub struct Button {
     pub default: bool,
     /// Drawn as an outline: no fill, no hover or press (D-420).
     outlined: bool,
+    /// Drawn as glass; never with `outlined`.
+    glass: bool,
     size: ButtonSize,
     /// Before the title (16 px), e.g. a dialog's Run and Debug.
     icon: Option<Icon>,
@@ -99,6 +112,7 @@ impl Button {
             title: crate::i18n::tr_owned(title.into()),
             default: false,
             outlined: false,
+            glass: false,
             size: ButtonSize::Regular,
             icon: None,
             enabled: true,
@@ -208,7 +222,57 @@ impl Button {
     /// shows the focus border; disabled, a dimmed title.
     pub fn outlined(mut self) -> Self {
         self.outlined = true;
+        self.glass = false;
         self
+    }
+
+    /// Drawn as a capsule of glass (D-1798329864), in place of a fill or an outline
+    /// (the last of the two asked for wins). It repaints with anything
+    /// that changes within 20 px of it, and costs GPU passes of its own:
+    /// for a few controls over content, not a form's every button.
+    pub fn glass(mut self) -> Self {
+        self.glass = true;
+        self.outlined = false;
+        self
+    }
+
+    /// The padding at each side.
+    fn pad(&self) -> f32 {
+        if self.glass {
+            self.size.pad().max(12.0)
+        } else {
+            self.size.pad()
+        }
+    }
+
+    /// The glass it's drawn as, at `b`.
+    fn glass_at(&self, b: Rect, hovered: bool) -> Glass {
+        let tint = if self.default && self.enabled {
+            if self.pressed {
+                theme::BUTTON_DEFAULT_PRESSED
+            } else if hovered {
+                theme::BUTTON_DEFAULT_HOVER
+            } else {
+                theme::BUTTON_DEFAULT
+            }
+            .with_alpha(GLASS_DEFAULT_ALPHA)
+        } else if self.pressed {
+            theme::GLASS_PRESSED.get()
+        } else if hovered {
+            theme::GLASS_HOVER.get()
+        } else {
+            theme::GLASS.get()
+        };
+        Glass {
+            bounds: b,
+            corner_radius: b.h / 2.0,
+            blur: GLASS_BLUR,
+            reach: GLASS_REACH,
+            tint,
+            highlight: theme::GLASS_HIGHLIGHT.get(),
+            outline: theme::GLASS_OUTLINE.get(),
+            strength: if self.enabled { 1.0 } else { 0.4 },
+        }
     }
 
     /// Regular (the default) or Compact.
@@ -299,7 +363,13 @@ impl Button {
     }
 
     fn radius(&self) -> f32 {
-        if self.outlined { 5.0 } else { 4.0 }
+        if self.glass {
+            H / 2.0
+        } else if self.outlined {
+            5.0
+        } else {
+            4.0
+        }
     }
 
     fn text_color(&self) -> Color {
@@ -343,7 +413,7 @@ impl Widget for Button {
     }
 
     fn style(&self) -> Style {
-        let pad = taffy::LengthPercentage::length(self.size.pad());
+        let pad = taffy::LengthPercentage::length(self.pad());
         Style {
             size: taffy::Size {
                 width: Dimension::auto(),
@@ -379,10 +449,7 @@ impl Widget for Button {
             0.0
         };
         let menu = if self.menu.is_some() { MENU_W } else { 0.0 };
-        (
-            line.width / cx.scale + icon + 2.0 * self.size.pad() + menu,
-            H,
-        )
+        (line.width / cx.scale + icon + 2.0 * self.pad() + menu, H)
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
@@ -397,7 +464,14 @@ impl Widget for Button {
         }
         let radius = self.radius();
         // The outline, and the divider's colour.
-        let divider = if self.outlined {
+        let divider = if self.glass {
+            cx.scene.glass(self.glass_at(b, hovered));
+            // Its rim is its border: only the focus's is drawn over it.
+            self.focus
+                .draw(cx, b, radius, theme::FOCUS_RING.with_alpha(0.0));
+            let text = self.text_color();
+            text.with_alpha(text.a * 0.25)
+        } else if self.outlined {
             let edge = theme::POPUP_BORDER.get();
             self.focus.draw(cx, b, radius, edge);
             edge
@@ -492,6 +566,11 @@ impl Widget for Button {
                 );
             }
         }
+    }
+
+    /// Glass reads past its frame: anything changing there changes it.
+    fn backdrop_area(&self, frame: Rect) -> Option<Rect> {
+        self.glass.then(|| self.glass_at(frame, false).area())
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
@@ -692,6 +771,49 @@ mod tests {
                 assert_eq!((q.border_width, q.corner_radius), (1.0, 5.0));
             }
         }
+    }
+
+    /// Glass is one capsule and no quads of its own, in its state's tint;
+    /// it and an outline replace each other. A change near it repaints all
+    /// it reads, one further off doesn't.
+    #[test]
+    fn a_glass_button_repaints_with_what_is_around_it() {
+        let mut tree = WidgetTree::new();
+        let (id, mut ts) = one(&mut tree, Button::new("Glass").outlined().glass());
+        let f = tree.frame(id);
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.paint(&mut scene, &mut ts);
+        let g = *scene.glasses().next().expect("glass");
+        assert_eq!((g.bounds, g.corner_radius), (f, H / 2.0));
+        assert_eq!(g.tint, theme::GLASS.get());
+        assert!(scene.quads().all(|q| q.border_color.a == 0.0), "no outline");
+
+        let beside = Rect::new(f.x + f.w + GLASS_REACH - 2.0, f.y, 1.0, 1.0);
+        scene.clear(2.0);
+        tree.invalidate(beside);
+        let painted = tree.paint(&mut scene, &mut ts).unwrap();
+        let area = g.area();
+        assert!(
+            painted
+                .iter()
+                .any(|r| r.x <= area.x.max(0.0) && r.x + r.w >= area.x + area.w),
+            "{painted:?}"
+        );
+        assert_eq!(scene.glasses().count(), 1);
+
+        scene.clear(2.0);
+        let far = Rect::new(f.x + f.w + GLASS_REACH + 5.0, f.y, 1.0, 1.0);
+        tree.invalidate(far);
+        assert_eq!(tree.paint(&mut scene, &mut ts), Some(vec![far]));
+
+        scene.clear(2.0);
+        tree.get_mut::<Button>(id).unwrap().pressed = true;
+        tree.paint(&mut scene, &mut ts);
+        assert_eq!(
+            scene.glasses().next().unwrap().tint,
+            theme::GLASS_PRESSED.get()
+        );
+        assert!(!Button::new("Outlined").glass().outlined().glass);
     }
 
     /// Any variant can be split: a press on the ▾ opens the menu at once

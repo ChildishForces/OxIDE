@@ -85,6 +85,21 @@ struct BackdropInstance {
     overlay: Color,
 }
 
+/// One piece of glass, for `glass.wgsl`: its bounds (logical px), what its
+/// blur pyramid holds (physical px), its clip (logical px), colours, and
+/// `[corner radius, reach (logical px), strength, blur lod]`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GlassInstance {
+    bounds: Rect,
+    area: Rect,
+    clip: Rect,
+    tint: Color,
+    highlight: Color,
+    outline: Color,
+    params: [f32; 4],
+}
+
 /// One group's composite, for `group.wgsl` (D-266): where it shows
 /// (logical px, scaled and moved), its clip, `[opacity, offset x, offset
 /// y (physical px), scale]` and `[anchor x, anchor y (physical px), 0, 0]`
@@ -103,6 +118,8 @@ struct GroupInstance {
 /// stays the same).
 struct GroupTarget {
     size: (u32, u32),
+    /// Glass in the group reads it.
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
 }
@@ -142,6 +159,10 @@ pub struct Renderer {
     backdrop_instances: InstanceBuffer,
     backdrop_data: Vec<BackdropInstance>,
     blur_targets: Vec<BlurTarget>,
+    // Glass: a backdrop drawn with a pipeline of its own.
+    glass_pipeline: wgpu::RenderPipeline,
+    glass_instances: InstanceBuffer,
+    glass_data: Vec<GlassInstance>,
     // Groups (D-266).
     group_layout: wgpu::BindGroupLayout,
     group_pipeline: wgpu::RenderPipeline,
@@ -422,6 +443,23 @@ impl Renderer {
                 attributes: &BACKDROP_ATTRS,
             },
         );
+        let glass_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/glass.wgsl"));
+        const GLASS_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
+            4 => Float32x4, 5 => Float32x4, 6 => Float32x4
+        ];
+        let glass_pipeline = create_pipeline(
+            device,
+            "glass",
+            &blur_pipeline_layout,
+            &glass_shader,
+            format,
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<GlassInstance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &GLASS_ATTRS,
+            },
+        );
         let down_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("blur-down"),
             layout: Some(&blur_pipeline_layout),
@@ -522,6 +560,9 @@ impl Renderer {
             backdrop_instances: InstanceBuffer::new(device, "backdrop-instances"),
             backdrop_data: Vec::new(),
             blur_targets: Vec::new(),
+            glass_pipeline,
+            glass_instances: InstanceBuffer::new(device, "glass-instances"),
+            glass_data: Vec::new(),
             format,
             globals,
             globals_bind_group,
@@ -604,6 +645,9 @@ impl Renderer {
         self.sprite_data.clear();
         self.color_sprite_data.clear();
         self.backdrop_data.clear();
+        self.glass_data.clear();
+        // Each backdrop's glass, if it is one (its place in `glass_data`).
+        let mut glass_of: Vec<Option<u32>> = Vec::new();
         let s = scene.scale;
         // Each backdrop's strip in physical px (whole pixels, inside the
         // target): what's copied and blurred, and what's composited.
@@ -625,6 +669,22 @@ impl Renderer {
                 let [x, y, w, h] = strip(b);
                 let levels = Self::blur_levels((w, h));
                 let lod = (b.radius * s).max(1.0).log2().min(levels as f32 - 1.0);
+                glass_of.push(b.glass.map(|g| {
+                    self.glass_data.push(GlassInstance {
+                        bounds: g.bounds,
+                        area: Rect::new(x as f32, y as f32, w as f32, h as f32),
+                        clip: b.clip,
+                        tint: if source.is_some() {
+                            g.tint
+                        } else {
+                            g.tint.with_alpha(1.0)
+                        },
+                        highlight: g.highlight,
+                        outline: g.outline,
+                        params: [g.corner_radius, g.reach, g.strength.clamp(0.0, 1.0), lod],
+                    });
+                    self.glass_data.len() as u32 - 1
+                }));
                 self.backdrop_data.push(BackdropInstance {
                     bounds: Rect::new(x as f32 / s, y as f32 / s, w as f32 / s, h as f32 / s),
                     clip: b.clip,
@@ -647,6 +707,8 @@ impl Renderer {
         }
         self.backdrop_instances
             .write(gpu, bytemuck::cast_slice(&self.backdrop_data));
+        self.glass_instances
+            .write(gpu, bytemuck::cast_slice(&self.glass_data));
         let mut ranges = Vec::with_capacity(scene.layers.len());
         self.surface_data.clear();
         self.surface_ids.clear();
@@ -768,7 +830,9 @@ impl Renderer {
             }
             if li > 0 && !backdrops[li].is_empty() {
                 // Backdrops blur the target itself: in a group they get
-                // just what the target held before it.
+                // just what the target held before it. Glass reads what
+                // it's drawn on, the group's own content (a button in a
+                // dialog fading in).
                 if let Some(source) = source {
                     for b in &backdrops[li] {
                         let [x, y, w, h] = strip(b);
@@ -776,12 +840,28 @@ impl Renderer {
                             x < sx + sw && sx < x + w && y < sy + sh && sy < y + h
                         });
                         if w > 0 && h > 0 && touched {
-                            self.blur(gpu, &mut encoder, source, [x, y, w, h], blur_index);
+                            let within = match group {
+                                Some(g) if b.glass.is_some() => {
+                                    let d = scene.groups[g as usize].depth as usize - 1;
+                                    // Cheap: a texture is a handle.
+                                    self.group_targets[d].texture.clone()
+                                }
+                                _ => source.clone(),
+                            };
+                            self.blur(gpu, &mut encoder, &within, [x, y, w, h], blur_index);
                         }
                         blur_index += 1;
                     }
                 } else {
-                    blur_index += backdrops[li].len();
+                    // Nothing to read: an empty pyramid, so what's drawn
+                    // is the tint.
+                    for _ in &backdrops[li] {
+                        if self.blur_targets.len() <= blur_index {
+                            self.blur_targets
+                                .push(Self::create_blur(gpu, self.format, (1, 1), 1));
+                        }
+                        blur_index += 1;
+                    }
                 }
             }
             // Draw this layer and every following one without backdrops,
@@ -826,10 +906,27 @@ impl Renderer {
                     let (quads, sprites, color_sprites) = ranges[l].clone();
                     let composites = backdrop_ranges[l].clone();
                     if !composites.is_empty() {
-                        pass.set_pipeline(&self.backdrop_pipeline);
-                        pass.set_vertex_buffer(0, self.backdrop_instances.buffer.slice(..));
                         for i in composites {
                             let k = i as usize;
+                            // Glass has a pipeline and instances of its own.
+                            let i = match glass_of[k] {
+                                Some(g) => {
+                                    pass.set_pipeline(&self.glass_pipeline);
+                                    pass.set_vertex_buffer(
+                                        0,
+                                        self.glass_instances.buffer.slice(..),
+                                    );
+                                    g
+                                }
+                                None => {
+                                    pass.set_pipeline(&self.backdrop_pipeline);
+                                    pass.set_vertex_buffer(
+                                        0,
+                                        self.backdrop_instances.buffer.slice(..),
+                                    );
+                                    i
+                                }
+                            };
                             let Some(t) = self.blur_targets.get(k) else {
                                 continue;
                             };
@@ -1030,7 +1127,8 @@ impl Renderer {
                 dimension: wgpu::TextureDimension::D2,
                 format: self.format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1044,6 +1142,7 @@ impl Renderer {
             });
             self.group_targets.push(GroupTarget {
                 size,
+                texture,
                 view,
                 bind_group,
             });

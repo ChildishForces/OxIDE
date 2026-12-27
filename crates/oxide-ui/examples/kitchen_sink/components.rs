@@ -19,7 +19,7 @@ use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_ui::tree::{FileTree, FolderKind, Node, NodeState, ScanRules, TreeView};
 
-use crate::chrome::{column, pad, row, sized, wide};
+use crate::chrome::{Scene, Scenery, column, pad, row, sized, wide};
 use crate::{Ctx, Knob, Knobs, Request, Requests, Story, log};
 
 /// A captioned example in a page's gallery; returns its body (a wrapping
@@ -105,6 +105,35 @@ pub fn stories() -> Vec<Story> {
             donts: &[
                 "Hide the only way to do something in the ▾ menu.",
                 "Use it for a choice of state; that's a pop-up button.",
+            ],
+        },
+        Story {
+            group: "Actions",
+            name: "Glass button",
+            icon: icons::general_add,
+            lead: "A button over content: a capsule of frosted glass whose edge takes the colors around it, lit from the top left. It's a `Button` with `.glass()`, so it can be the default, Compact, split and loading like any other.",
+            api: "kit::widgets::Button::glass",
+            refs: &["D-1798329864"],
+            knobs: &[
+                Knob::Text("Title", "Ask Agent"),
+                Knob::Choice("Over", &["Picture", "Beside one", "Stripes", "Plain"], 0),
+                Knob::Choice("Kind", &["Plain", "Default"], 0),
+                Knob::Choice("Size", &["Regular", "Compact"], 0),
+                Knob::Toggle("Split (menu)", false),
+                Knob::Toggle("Icon", true),
+                Knob::Toggle("Disabled", false),
+                Knob::Toggle("Loading", false),
+            ],
+            play: Some(play_glass),
+            code: code_button,
+            gallery: Some(glass_buttons),
+            dos: &[
+                "Use it for a few controls that float over content: a picture, a canvas, a document.",
+                "Leave 20 px or so of the content showing around it: that's where its color comes from.",
+            ],
+            donts: &[
+                "Use it in forms and dialogs, where there's nothing around it to pick up: use a plain button.",
+                "Put many in one view. Each is blurred on its own, and repaints with whatever moves near it.",
             ],
         },
         Story {
@@ -894,6 +923,42 @@ pub fn stories() -> Vec<Story> {
 
 // ── Button ─────────────────────────────────────────────────────────────
 
+fn play_glass(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let scene = SCENES[k.pick("Over")].1;
+    let over = tree.add_child(at, Scenery::new(scene, 150.0));
+    play_button(tree, over, k, cx);
+}
+
+/// What a glass button is shown over: a caption, and the scene.
+const SCENES: [(&str, Scene); 4] = [
+    ("Over a picture: every edge its own color", Scene::Picture),
+    (
+        "Beside one: the top edge takes its color, the rest is plain",
+        Scene::Beside,
+    ),
+    (
+        "Over gray stripes: frosted, and brighter where they are",
+        Scene::Stripes,
+    ),
+    ("Over a plain surface: only its rim", Scene::Plain),
+];
+
+fn glass_buttons(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    for (caption, scene) in SCENES {
+        let b = section(tree, doc, caption);
+        let over = tree.add_child(b, Scenery::new(scene, 110.0));
+        button_row(tree, over, cx, "Glass", Button::glass);
+        let r = cx.requests.clone();
+        tree.add_child(
+            over,
+            Button::new("Default")
+                .default_button()
+                .glass()
+                .on_click(move |_| log(&r, "Glass, Default: clicked")),
+        );
+    }
+}
+
 fn play_button(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     let r = cx.requests.clone();
     let title = k.text("Title").to_string();
@@ -906,7 +971,9 @@ fn play_button(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     if k.pick("Size") == 1 {
         b = b.size(ButtonSize::Compact);
     }
-    if k.on("Outlined") {
+    if k.has("Over") {
+        b = b.glass();
+    } else if k.on("Outlined") {
         b = b.outlined();
     }
     if split {
@@ -943,7 +1010,9 @@ fn code_button(k: &Knobs) -> String {
     if k.pick("Size") == 1 {
         s += "\n    .size(ButtonSize::Compact)";
     }
-    if k.on("Outlined") {
+    if k.has("Over") {
+        s += "\n    .glass()";
+    } else if k.on("Outlined") {
         s += "\n    .outlined()";
     }
     if k.on("Icon") {
