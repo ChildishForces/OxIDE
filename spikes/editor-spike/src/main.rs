@@ -931,6 +931,7 @@ fn main() {
         HostOptions {
             title,
             size: (1280.0, 860.0),
+            frame: None,
             background: theme::BG.into(),
             snapshot,
             transparent_titlebar: false,

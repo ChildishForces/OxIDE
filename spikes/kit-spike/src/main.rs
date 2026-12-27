@@ -487,6 +487,7 @@ fn main() {
         HostOptions {
             title: "OxIDE kit demo".into(),
             size: (1200.0, 760.0),
+            frame: None,
             background: theme::BG.into(),
             snapshot,
             transparent_titlebar: false,

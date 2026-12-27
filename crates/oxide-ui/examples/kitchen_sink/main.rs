@@ -985,6 +985,7 @@ fn main() {
         HostOptions {
             title: "OxIDE Design System".into(),
             size: (1320.0, 860.0),
+            frame: None,
             background: theme::SHELL.into(),
             snapshot,
             transparent_titlebar: true,

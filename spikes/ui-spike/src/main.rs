@@ -232,6 +232,7 @@ fn main() {
         HostOptions {
             title: "OxIDE project tree".into(),
             size: (1280.0, 900.0),
+            frame: None,
             background: theme::BG.into(),
             snapshot,
             transparent_titlebar: false,

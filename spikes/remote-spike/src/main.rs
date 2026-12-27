@@ -523,6 +523,7 @@ fn main() {
         HostOptions {
             title: format!("OxIDE (remote: {addr})"),
             size: (1400.0, 900.0),
+            frame: None,
             background: oxide_ui::theme::BG.into(),
             // Headless (a locked screen): `--snapshot out.png`, with
             // `OXIDE_SNAPSHOT_WAIT` long enough for the script.

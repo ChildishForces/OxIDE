@@ -3,6 +3,7 @@
 //! - `projects/<hash>/workspace.json`: a project's open tabs (with each
 //!   caret and scroll position), the active tab, and the tool-window
 //!   layout (which is open in each area, and the areas' sizes);
+//! - `projects/<hash>/window.json`: where its window was, and its size;
 //! - `recent.json`: recently opened projects, newest first.
 //!
 //! Files are written whole to a temporary name and renamed into place, so
@@ -459,7 +460,43 @@ impl Workspace {
     }
 }
 
-/// Recent projects, newest first.
+/// Where `root`'s window was when it last closed.
+pub fn window_frame(root: &Path) -> Option<oxide_ui::TopFrame> {
+    let v = read(&project_dir_in(&data_dir()?, root).join("window.json"))?;
+    // Another project's with the same hash, or not a window's size.
+    if v["root"].as_str() != Some(&*root.to_string_lossy()) {
+        return None;
+    }
+    let size = (v["width"].as_f64()?, v["height"].as_f64()?);
+    if size.0 < 200.0 || size.1 < 200.0 {
+        return None;
+    }
+    Some(oxide_ui::TopFrame {
+        position: v["x"].as_f64().zip(v["y"].as_f64()),
+        size,
+        fullscreen: v["fullscreen"] == true,
+        maximized: v["maximized"] == true,
+    })
+}
+
+/// Remember where `root`'s window is as it closes.
+pub fn remember_window_frame(root: &Path, frame: oxide_ui::TopFrame) {
+    if let Some(d) = data_dir() {
+        let _ = write(
+            &project_dir_in(&d, root).join("window.json"),
+            &json!({
+                "root": root.to_string_lossy(),
+                "x": frame.position.map(|p| p.0),
+                "y": frame.position.map(|p| p.1),
+                "width": frame.size.0,
+                "height": frame.size.1,
+                "fullscreen": frame.fullscreen,
+                "maximized": frame.maximized,
+            }),
+        );
+    }
+}
+
 /// The projects open when the app last quit, in their windows' order
 /// (ADR 0022), to open again.
 pub fn open_projects() -> Vec<PathBuf> {
@@ -503,6 +540,7 @@ pub fn instance_socket() -> Option<PathBuf> {
     data_dir().map(|d| d.join(format!("instance-{h:016x}.sock")))
 }
 
+/// Recent projects, newest first.
 pub fn recent() -> Vec<PathBuf> {
     data_dir()
         .and_then(|d| read(&d.join("recent.json")))
@@ -643,6 +681,34 @@ mod tests {
             };
             ws.save(Path::new("/a")).unwrap();
             assert_eq!(Workspace::load(Path::new("/a")), Some(ws));
+        });
+    }
+
+    #[test]
+    fn a_windows_frame_is_kept_per_project() {
+        let dir = std::env::temp_dir().join(format!("oxide-frames-{}", std::process::id()));
+        with_test_data_dir(&dir, || {
+            let a = oxide_ui::TopFrame {
+                position: Some((-1200.5, 40.0)),
+                size: (1100.0, 700.0),
+                fullscreen: true,
+                maximized: false,
+            };
+            // Where the system doesn't say where windows are.
+            let b = oxide_ui::TopFrame {
+                position: None,
+                size: (900.0, 600.0),
+                ..Default::default()
+            };
+            assert_eq!(window_frame(Path::new("/a")), None);
+            remember_window_frame(Path::new("/a"), a);
+            remember_window_frame(Path::new("/b"), b);
+            assert_eq!(window_frame(Path::new("/a")), Some(a));
+            assert_eq!(window_frame(Path::new("/b")), Some(b));
+            // Not a window's size: as if there were none.
+            let none = oxide_ui::TopFrame::default();
+            remember_window_frame(Path::new("/b"), none);
+            assert_eq!(window_frame(Path::new("/b")), None);
         });
     }
 }

@@ -1032,6 +1032,17 @@ impl oxide_ui::App for OxideApp {
         oxide_ui::Opened::New(view, options)
     }
 
+    /// A project's window closing, or open as the app quits: where it is,
+    /// to open there again. LightEdit's remembers nothing.
+    fn framed(&mut self, id: oxide_ui::TopId, frame: oxide_ui::TopFrame) {
+        if !self.snapshot
+            && self.light != Some(id)
+            && let Some(root) = self.projects.get(&id)
+        {
+            oxide_workbench::state::remember_window_frame(root, frame);
+        }
+    }
+
     fn closed(&mut self, id: oxide_ui::TopId) {
         self.projects.remove(&id);
         if self.light == Some(id) {
@@ -1316,6 +1327,9 @@ fn project_window(
         HostOptions {
             title,
             size: window_size(snapshot.is_some(), (1400.0, 900.0)),
+            frame: persist
+                .then(|| oxide_workbench::state::window_frame(&root))
+                .flatten(),
             background: theme::SHELL.into(),
             snapshot,
             transparent_titlebar: true,
@@ -1368,6 +1382,7 @@ fn welcome_window(snapshot: Option<PathBuf>) -> (Box<dyn oxide_ui::View>, HostOp
         HostOptions {
             title,
             size: (820.0, 560.0),
+            frame: None,
             background: theme::BG.into(),
             snapshot,
             transparent_titlebar: true,
