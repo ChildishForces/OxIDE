@@ -107,7 +107,10 @@ struct SessionListView: View {
                 // second.
                 TranscriptView(ref: ref).id(ref)
             }
-            .scrollDismissesKeyboard(.immediately)
+            // Ours, as the system's (`.immediately`) takes the keyboard away
+            // in a single frame.
+            .scrollDismissesKeyboard(.never)
+            .gesture(ScrollStart { Keyboard.dismiss() })
             // At the bottom, where a thumb reaches it.
             .safeAreaBar(edge: .bottom) {
                 SessionSearchField(text: $search, covered: covered) { othersKeyboard = false }
@@ -272,7 +275,9 @@ struct SessionSearchField: View {
                 if focused || !text.isEmpty {
                     Button {
                         text = ""
-                        focused = false
+                        // Not `focused = false`: the field would jump to the
+                        // bottom at once, ahead of the keyboard.
+                        Keyboard.dismiss()
                     } label: {
                         OxideIcon("closeSmall", size: 20)
                             .frame(width: 44, height: 44)
@@ -294,6 +299,50 @@ struct SessionSearchField: View {
                 text: $text, searching: Binding { focused } set: { focused = $0 })
         }
         #endif
+    }
+}
+
+/// The keyboard, dismissed through UIKit: SwiftUI then hears of it from the
+/// keyboard itself, and moves what sits on it with the keyboard's animation.
+/// Clearing a `FocusState` lays out without one (D-1798327204).
+@MainActor
+private enum Keyboard {
+    static func dismiss() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}
+
+/// Says when a finger starts to scroll a list up or down, beside the list's
+/// own gestures and without taking anything from them. `onScrollPhaseChange`
+/// would, but a `List` never calls it as it's scrolled (iOS 27.2).
+private struct ScrollStart: UIGestureRecognizerRepresentable {
+    let action: () -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.cancelsTouchesInView = false
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        if pan.state == .began { action() }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        /// Not a swipe sideways.
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: pan.view)
+            return abs(velocity.y) > abs(velocity.x)
+        }
+
+        func gestureRecognizer(
+            _: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith _: UIGestureRecognizer
+        ) -> Bool { true }
     }
 }
 
