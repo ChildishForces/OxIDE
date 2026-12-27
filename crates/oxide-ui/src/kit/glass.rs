@@ -104,12 +104,31 @@ impl GlassLook {
                 theme::GLASS_PRESSED.get(),
             )
         };
+        self.tinted(
+            bounds,
+            radius,
+            mix(mix(rest, hover, h), pressed, p),
+            enabled,
+        )
+    }
+
+    /// Glass of the theme's colour `rest`, for a part of a control that has
+    /// one of its own (a segmented control's choice): lighter hovered, and
+    /// lighter still pressed.
+    pub fn of(&self, bounds: Rect, radius: f32, rest: Color) -> Glass {
+        let k = 0.06 * self.hover.progress() + 0.08 * self.press.progress();
+        let tint = mix(rest, Color::rgba(1.0, 1.0, 1.0, rest.a), k);
+        self.tinted(bounds, radius, tint, true)
+    }
+
+    fn tinted(&self, bounds: Rect, radius: f32, tint: Color, enabled: bool) -> Glass {
+        let (h, p) = (self.hover.progress(), self.press.progress());
         Glass {
             bounds,
             corner_radius: radius,
             blur: BLUR,
             reach: REACH,
-            tint: mix(mix(rest, hover, h), pressed, p),
+            tint,
             highlight: theme::GLASS_HIGHLIGHT.get(),
             outline: theme::GLASS_OUTLINE.get(),
             strength: if enabled { 1.0 } else { 0.4 },
