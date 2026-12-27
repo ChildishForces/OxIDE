@@ -129,6 +129,51 @@ pub fn add(repo: &Path, path: &Path, branch: &str) -> Result<Worktree, String> {
     })
 }
 
+/// The worktree renamed: its branch to `branch`, then its folder to
+/// `folder` beside where it is (`folder-2`… if that's taken). Git moves no
+/// worktree that's locked or has submodules: its folder then stays, and
+/// why comes with it. An error if the branch can't be renamed, with
+/// nothing changed.
+pub fn rename(
+    repo: &Path,
+    w: &Worktree,
+    branch: &str,
+    folder: &str,
+) -> Result<(Worktree, Option<String>), String> {
+    if branch != w.branch {
+        crate::branch_ops::rename(repo, &w.branch, branch, false)?;
+    }
+    let mut now = Worktree {
+        branch: branch.to_string(),
+        ..w.clone()
+    };
+    if w.path.file_name().is_some_and(|n| n == folder) {
+        return Ok((now, None));
+    }
+    // Never a folder that's there: git would move the worktree into it.
+    let to = std::iter::once(w.path.with_file_name(folder))
+        .chain((2..).map(|n| w.path.with_file_name(format!("{folder}-{n}"))))
+        .find(|p| p.symlink_metadata().is_err())
+        .expect("a free name");
+    let moved = git(
+        repo,
+        &[
+            "worktree",
+            "move",
+            "--",
+            &w.path.to_string_lossy(),
+            &to.to_string_lossy(),
+        ],
+    );
+    Ok(match moved {
+        Ok(_) => {
+            now.path = to;
+            (now, None)
+        }
+        Err(e) => (now, Some(e)),
+    })
+}
+
 /// The worktree and its branch gone (its changes with them).
 pub fn remove(repo: &Path, w: &Worktree) -> Result<(), String> {
     let p = w.path.to_string_lossy();
@@ -425,6 +470,51 @@ mod tests {
     }
 
     use super::*;
+
+    /// A worktree renamed: its branch and folder both, changes kept; a
+    /// folder that's taken is stepped past; a branch that exists changes
+    /// nothing; a locked one keeps its folder and says why.
+    #[test]
+    fn a_worktree_is_renamed() {
+        let dir = std::env::temp_dir().join(format!("oxide-wt-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = |args: &[&str]| git(&repo, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "t@example.com"]);
+        g(&["config", "user.name", "T"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "first"]);
+        let w = add(&repo, &dir.join("wt/agent-1"), "oxide/agent-1").unwrap();
+        std::fs::write(w.path.join("new.txt"), "x\n").unwrap();
+
+        assert!(rename(&repo, &w, "main", "main").is_err());
+        assert!(w.path.exists());
+
+        std::fs::create_dir_all(dir.join("wt/fix")).unwrap();
+        let (r, stayed) = rename(&repo, &w, "oxide/fix", "fix").unwrap();
+        assert_eq!(stayed, None);
+        assert_eq!(r.path, dir.join("wt/fix-2"));
+        assert!(!w.path.exists());
+        assert_eq!(
+            git(&r.path, &["branch", "--show-current"]).unwrap(),
+            "oxide/fix"
+        );
+        assert_eq!(changes(&r).unwrap().uncommitted.len(), 1);
+
+        lock(&repo, &r.path).unwrap();
+        let (l, stayed) = rename(&repo, &r, "other", "other").unwrap();
+        assert!(stayed.is_some());
+        assert_eq!((l.path.as_path(), &*l.branch), (&*r.path, "other"));
+        unlock(&repo, &r.path).unwrap();
+
+        remove(&repo, &l).unwrap();
+        assert!(!l.path.exists());
+        assert!(!g(&["branch"]).contains("other"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A repository with one commit, a worktree from it; changes in the
     /// worktree (an edit, a new file, a commit) seen, rolled back, and the

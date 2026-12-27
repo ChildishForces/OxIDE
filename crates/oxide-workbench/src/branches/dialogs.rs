@@ -26,6 +26,11 @@ pub enum NameKind {
         from: String,
         upstream: bool,
     },
+    /// A new agent session's worktree, by its branch (the chat's tab).
+    Worktree {
+        chat: WidgetId,
+        from: String,
+    },
     Revision,
     /// New Tag on a commit (D-658).
     Tag {
@@ -74,7 +79,9 @@ fn error(kind: &NameKind, name: &str, existing: &[String], overwrite: bool) -> O
         NameKind::Tag { .. } if existing.iter().any(|e| e == name) => {
             Some(format!("Tag '{name}' already exists"))
         }
-        NameKind::Rename { from, .. } if name == from => Some("Enter a new name".into()),
+        NameKind::Rename { from, .. } | NameKind::Worktree { from, .. } if name == from => {
+            Some("Enter a new name".into())
+        }
         _ => model::name_error(name, existing, overwrite),
     }
 }
@@ -103,7 +110,7 @@ impl Component for Form {
         };
         // The local branches' folders that start with what's typed.
         let hints: Vec<String> = match self.kind {
-            NameKind::New { .. } | NameKind::Rename { .. } => self
+            NameKind::New { .. } | NameKind::Rename { .. } | NameKind::Worktree { .. } => self
                 .prefixes
                 .iter()
                 .filter(|p| p.starts_with(&text) && p.len() > text.len())
@@ -194,6 +201,9 @@ impl NameDialog {
             NameKind::Rename { from, .. } => {
                 (format!("Rename Branch {from}"), "Rename", from.clone())
             }
+            NameKind::Worktree { from, .. } => {
+                ("Rename Worktree".to_string(), "Rename", from.clone())
+            }
             NameKind::Revision => ("Checkout Tag or Revision".into(), "Checkout", String::new()),
             NameKind::Tag { at } => (
                 format!("Create New Tag On {}", &at[..at.len().min(8)]),
@@ -236,6 +246,14 @@ impl NameDialog {
         };
         d.check(tree);
         d
+    }
+
+    /// The chat whose worktree it renames: its prompt gets the keys back.
+    pub fn chat(&self) -> Option<WidgetId> {
+        match self.kind {
+            NameKind::Worktree { chat, .. } => Some(chat),
+            _ => None,
+        }
     }
 
     /// Clean the name as typed; OK only while it's right.
