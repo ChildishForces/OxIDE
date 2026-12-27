@@ -1,29 +1,41 @@
-//! A push button (`NSButton`). Click, Space or Enter fires `on_click`.
+//! A push button (`NSButton`). Click, Space or Enter fires `on_click`; from
+//! the keyboard or accessibility it's drawn pressed for a moment too.
 //!
 //! Variants, which combine freely (D-421):
 //! - **plain** or **default** (`default_button`: blue, a dialog's OK);
 //! - **outlined** (`outlined`): a 1 px `POPUP_BORDER` outline rounded
 //!   5 px, `UI_TEXT`, no fill, unchanged by hover and press (D-420);
+//! - **glass** (`glass`, D-1798329864): frosted glass, in place of a
+//!   fill or an outline. What's under it shows through, blurred, and its
+//!   edge takes the colours around it (within `GLASS_REACH`); no
+//!   refraction. Hovered, the light runs along its rim; pressed, the rim
+//!   lights up, it grows a little, and its tint lightens (dark themes) or
+//!   darkens (light ones), each eased. For a control over content: a
+//!   picture, a canvas, a document. The default one's tint is the default
+//!   button's blue. A capsule, or with 6 px corners
+//!   (`glass_shaped(GlassShape::Rounded)`);
 //! - **split** (`menu`): past a thin divider, a ▾ that opens a menu of
 //!   alternatives (New Session, D-392). A press on the ▾ calls the menu
 //!   callback at once (the owner shows the menu under the frame); the
 //!   action still fires on release. ↓ opens the menu from the keyboard;
 //! - **sizes** (`size`): `Regular`, the dialog button (14 px sides, at
 //!   least 72 px wide), or `Compact`, a toolbar's (8 px sides, as wide as
-//!   its content). Both are 28 px tall.
+//!   its content; 12 px sides on a glass capsule, clear of its round ends). Both
+//!   are 28 px tall.
 //!
 //! **Loading** (`set_loading`, D-573): its content fades out and a spinner
 //! fades in at its centre; it keeps its size, its colours at rest and any
 //! focus it had, but can't be pressed or focused (no press, hover, click,
 //! keys or menu) until it's done.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
+use oxide_render::{Color, Glass, Icon, Quad, Rect, ShapedLine};
 use taffy::{Dimension, Style};
 use winit::keyboard::{Key, NamedKey};
 
 use super::basic::{Callback, ui_style};
+use crate::kit::focus::FOCUSED_WIDTH;
 use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, MouseButton, Widget};
 use crate::theme;
 
@@ -35,6 +47,61 @@ const MENU_W: f32 = 24.0;
 const CHEVRON: f32 = 12.0;
 /// A loading button's spinner.
 const SPINNER: f32 = 14.0;
+/// Glass: how far around it its edge takes colours from, how far what's
+/// under it is blurred, and how much of the default's blue covers that.
+const GLASS_REACH: f32 = 20.0;
+const GLASS_BLUR: f32 = 8.0;
+const GLASS_DEFAULT_ALPHA: f32 = 0.9;
+/// How far its light goes round when hovered, and further when pressed
+/// (radians), how lit up its rim is when hovered (pressed: fully), and the
+/// most it grows across when pressed (logical px).
+const GLASS_HOVER_TURN: f32 = 0.7;
+const GLASS_PRESS_TURN: f32 = 0.5;
+const GLASS_HOVER_SHINE: f32 = 0.35;
+const GLASS_MAX_GROW: f32 = 4.0;
+/// Rounded glass's corners: a little rounder than a filled button's, as
+/// its rim makes them look tighter.
+const GLASS_RADIUS: f32 = 6.0;
+
+/// A state coming on (1) or going (0), eased, turning back from wherever
+/// it had got to.
+#[derive(Default)]
+struct Ease {
+    on: bool,
+    from: f32,
+    since: Option<Instant>,
+    over: Duration,
+}
+
+impl Ease {
+    fn set(&mut self, on: bool, over: Duration) {
+        if on != self.on {
+            self.from = self.progress();
+            self.on = on;
+            self.over = over;
+            self.since = Some(Instant::now());
+        }
+    }
+
+    /// How far along its time it is, 1 when it's done.
+    fn time(&self) -> f32 {
+        let over = theme::motion::duration(self.over).as_secs_f32();
+        match self.since {
+            Some(since) if over > 0.0 => (since.elapsed().as_secs_f32() / over).min(1.0),
+            _ => 1.0,
+        }
+    }
+
+    fn progress(&self) -> f32 {
+        let to = if self.on { 1.0 } else { 0.0 };
+        self.from + (to - self.from) * theme::motion::EASE_RESPOND.at(self.time())
+    }
+}
+
+fn mix(a: Color, b: Color, k: f32) -> Color {
+    let m = |a: f32, b: f32| a + (b - a) * k;
+    Color::rgba(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b), m(a.a, b.a))
+}
 
 /// A button's size: its side padding and least width (D-421).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,11 +129,27 @@ impl ButtonSize {
     }
 }
 
+/// A glass button's outline (D-1798329864).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlassShape {
+    /// Round ends, as macOS's and iOS's: for a control floating on its own.
+    #[default]
+    Capsule,
+    /// 6 px corners, near other buttons': among other controls.
+    Rounded,
+}
+
 pub struct Button {
     title: String,
     pub default: bool,
     /// Drawn as an outline: no fill, no hover or press (D-420).
     outlined: bool,
+    /// Drawn as glass; never with `outlined`.
+    glass: bool,
+    shape: GlassShape,
+    /// Glass easing in and out of being hovered and pressed.
+    hover: Ease,
+    press: Ease,
     size: ButtonSize,
     /// Before the title (16 px), e.g. a dialog's Run and Debug.
     icon: Option<Icon>,
@@ -82,6 +165,8 @@ pub struct Button {
     pressed: bool,
     /// A press on the action is being tracked (it may leave and return).
     tracking: bool,
+    /// Clicked without the mouse: drawn pressed until then.
+    flash: Option<Instant>,
     shaped: Option<(f32, Color, ShapedLine)>,
     /// Its focus border (D-276).
     focus: crate::kit::focus::FocusBorder,
@@ -99,6 +184,10 @@ impl Button {
             title: crate::i18n::tr_owned(title.into()),
             default: false,
             outlined: false,
+            glass: false,
+            shape: GlassShape::Capsule,
+            hover: Ease::default(),
+            press: Ease::default(),
             size: ButtonSize::Regular,
             icon: None,
             enabled: true,
@@ -108,6 +197,7 @@ impl Button {
             menu_title: "More".into(),
             pressed: false,
             tracking: false,
+            flash: None,
             shaped: None,
             focus: Default::default(),
             loading: false,
@@ -144,6 +234,7 @@ impl Button {
         self.fade = (at, now);
         self.pressed = false;
         self.tracking = false;
+        self.flash = None;
         true
     }
 
@@ -187,6 +278,7 @@ impl Button {
         if !enabled {
             self.pressed = false;
             self.tracking = false;
+            self.flash = None;
         }
         changed
     }
@@ -208,7 +300,71 @@ impl Button {
     /// shows the focus border; disabled, a dimmed title.
     pub fn outlined(mut self) -> Self {
         self.outlined = true;
+        self.glass = false;
         self
+    }
+
+    /// Drawn as glass, a capsule (D-1798329864), in place of a fill or an outline
+    /// (the last of the two asked for wins). It repaints with anything
+    /// that changes within 20 px of it, and costs GPU passes of its own:
+    /// for a few controls over content, not a form's every button.
+    pub fn glass(mut self) -> Self {
+        self.glass = true;
+        self.outlined = false;
+        self
+    }
+
+    /// [`glass`](Self::glass) of this shape: a capsule, or with 6 px
+    /// corners.
+    pub fn glass_shaped(mut self, shape: GlassShape) -> Self {
+        self.shape = shape;
+        self.glass()
+    }
+
+    fn capsule(&self) -> bool {
+        self.glass && self.shape == GlassShape::Capsule
+    }
+
+    /// The padding at each side.
+    fn pad(&self) -> f32 {
+        if self.capsule() {
+            self.size.pad().max(12.0)
+        } else {
+            self.size.pad()
+        }
+    }
+
+    /// The glass it's drawn as, at `b`: hovered and pressed as far as
+    /// those have got.
+    fn glass_at(&self, b: Rect) -> Glass {
+        let (h, p) = (self.hover.progress(), self.press.progress());
+        let (rest, hover, pressed) = if self.default && self.enabled {
+            (
+                theme::BUTTON_DEFAULT.with_alpha(GLASS_DEFAULT_ALPHA),
+                theme::BUTTON_DEFAULT_HOVER.with_alpha(GLASS_DEFAULT_ALPHA),
+                theme::GLASS_DEFAULT_PRESSED.with_alpha(GLASS_DEFAULT_ALPHA),
+            )
+        } else {
+            (
+                theme::GLASS.get(),
+                theme::GLASS_HOVER.get(),
+                theme::GLASS_PRESSED.get(),
+            )
+        };
+        Glass {
+            bounds: b,
+            corner_radius: self.radius(),
+            blur: GLASS_BLUR,
+            reach: GLASS_REACH,
+            tint: mix(mix(rest, hover, h), pressed, p),
+            highlight: theme::GLASS_HIGHLIGHT.get(),
+            outline: theme::GLASS_OUTLINE.get(),
+            strength: if self.enabled { 1.0 } else { 0.4 },
+            turn: GLASS_HOVER_TURN * h + GLASS_PRESS_TURN * p,
+            shine: GLASS_HOVER_SHINE * h * (1.0 - p) + p,
+            // A wide one grows by no more across than a usual one.
+            grow: theme::motion::PRESS_GROW.min(GLASS_MAX_GROW / b.w.max(1.0)) * p,
+        }
     }
 
     /// Regular (the default) or Compact.
@@ -274,6 +430,17 @@ impl Button {
         }
     }
 
+    /// A click from the keyboard or accessibility: it acts at once, and is
+    /// drawn pressed for a moment, as `NSButton`'s `performClick:` does
+    /// (a held key's repeats keep it pressed).
+    fn key_click(&mut self, cx: &mut EventCx) {
+        if self.live() && !self.outlined && !theme::motion::instant() {
+            self.flash = Some(Instant::now() + theme::motion::PRESS);
+            cx.set_needs_display();
+        }
+        self.click(cx);
+    }
+
     fn open_menu(&mut self, cx: &mut EventCx) {
         if !self.live() {
             return;
@@ -299,7 +466,15 @@ impl Button {
     }
 
     fn radius(&self) -> f32 {
-        if self.outlined { 5.0 } else { 4.0 }
+        if self.capsule() {
+            H / 2.0
+        } else if self.glass {
+            GLASS_RADIUS
+        } else if self.outlined {
+            5.0
+        } else {
+            4.0
+        }
     }
 
     fn text_color(&self) -> Color {
@@ -343,7 +518,7 @@ impl Widget for Button {
     }
 
     fn style(&self) -> Style {
-        let pad = taffy::LengthPercentage::length(self.size.pad());
+        let pad = taffy::LengthPercentage::length(self.pad());
         Style {
             size: taffy::Size {
                 width: Dimension::auto(),
@@ -379,10 +554,7 @@ impl Widget for Button {
             0.0
         };
         let menu = if self.menu.is_some() { MENU_W } else { 0.0 };
-        (
-            line.width / cx.scale + icon + 2.0 * self.size.pad() + menu,
-            H,
-        )
+        (line.width / cx.scale + icon + 2.0 * self.pad() + menu, H)
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
@@ -395,14 +567,48 @@ impl Widget for Button {
         if !settled {
             cx.set_needs_display_at(now + theme::motion::FRAME);
         }
+        self.flash = self.flash.filter(|until| now < *until);
+        if let Some(until) = self.flash {
+            cx.set_needs_display_at(until);
+        }
+        let pressed = self.pressed || self.flash.is_some();
         let radius = self.radius();
         // The outline, and the divider's colour.
-        let divider = if self.outlined {
+        let mut grown = false;
+        let divider = if self.glass {
+            use theme::motion::{HOVER, PRESS, RELEASE};
+            self.hover.set(hovered, HOVER);
+            self.press
+                .set(pressed, if pressed { PRESS } else { RELEASE });
+            if self.hover.time() < 1.0 || self.press.time() < 1.0 {
+                cx.set_needs_display_at(now + theme::motion::FRAME);
+            }
+            let glass = self.glass_at(b);
+            cx.scene.glass(glass);
+            // The focus border goes round the outside, against its edge, so
+            // the rim's light is never covered; it comes out from under it.
+            self.focus.follow(cx);
+            let out = FOCUSED_WIDTH * self.focus.progress();
+            let (gx, gy) = (b.w * glass.grow / 2.0 + out, b.h * glass.grow / 2.0 + out);
+            let ring = Rect::new(b.x - gx, b.y - gy, b.w + 2.0 * gx, b.h + 2.0 * gy);
+            let rest = theme::FOCUS_RING.with_alpha(0.0);
+            self.focus.draw(cx, ring, radius + gy, rest);
+            // Its content grows with it, as one image (the glass itself
+            // can't be in it: it reads what's under the button).
+            if glass.grow > 0.0 {
+                let mid = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+                cx.scene
+                    .push_group_scaled(b, 1.0, (0.0, 0.0), 1.0 + glass.grow, mid);
+                grown = true;
+            }
+            let text = self.text_color();
+            text.with_alpha(text.a * 0.25)
+        } else if self.outlined {
             let edge = theme::POPUP_BORDER.get();
             self.focus.draw(cx, b, radius, edge);
             edge
         } else {
-            let (bg, border) = match (self.default, self.pressed, hovered) {
+            let (bg, border) = match (self.default, pressed, hovered) {
                 _ if !self.enabled => (theme::BUTTON_DISABLED, theme::BUTTON_DISABLED_BORDER),
                 (true, true, _) => (theme::BUTTON_DEFAULT_PRESSED, theme::BUTTON_DEFAULT_BORDER),
                 (true, false, true) => (theme::BUTTON_DEFAULT_HOVER, theme::BUTTON_DEFAULT_BORDER),
@@ -492,6 +698,23 @@ impl Widget for Button {
                 );
             }
         }
+        if grown {
+            cx.scene.pop_group();
+        }
+    }
+
+    /// Glass's focus border is outside its frame, and pressed it grows.
+    fn overdraw(&self) -> f32 {
+        if self.glass {
+            GLASS_MAX_GROW / 2.0 + FOCUSED_WIDTH
+        } else {
+            0.0
+        }
+    }
+
+    /// Glass reads past its frame: anything changing there changes it.
+    fn backdrop_area(&self, frame: Rect) -> Option<Rect> {
+        self.glass.then(|| self.glass_at(frame).area())
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
@@ -546,7 +769,7 @@ impl Widget for Button {
             // Space is not a command (it's unmapped), so it arrives raw.
             Event::KeyDown(k) if matches!(k.logical_key, Key::Named(NamedKey::Space)) => {
                 // Taken while loading too, so it doesn't reach the window.
-                self.click(cx);
+                self.key_click(cx);
                 true
             }
             Event::FocusGained | Event::FocusLost => {
@@ -564,7 +787,7 @@ impl Widget for Button {
     fn perform(&mut self, cx: &mut EventCx, action: &crate::kit::Action) -> bool {
         use crate::kit::actions::*;
         if *action == INSERT_NEWLINE {
-            self.click(cx);
+            self.key_click(cx);
             return true;
         }
         if *action == MOVE_DOWN && self.menu.is_some() {
@@ -635,7 +858,7 @@ impl Widget for Button {
         }
         match virtual_child {
             Some(1) => self.open_menu(cx),
-            _ => self.click(cx),
+            _ => self.key_click(cx),
         }
         true
     }
@@ -691,6 +914,133 @@ mod tests {
                 assert_eq!(q.border_color, theme::POPUP_BORDER.get());
                 assert_eq!((q.border_width, q.corner_radius), (1.0, 5.0));
             }
+        }
+    }
+
+    /// Glass is one capsule and no quads of its own, in its state's tint;
+    /// it and an outline replace each other. A change near it repaints all
+    /// it reads, one further off doesn't.
+    #[test]
+    fn a_glass_button_repaints_with_what_is_around_it() {
+        let mut tree = WidgetTree::new();
+        let (id, mut ts) = one(&mut tree, Button::new("Glass").outlined().glass());
+        let f = tree.frame(id);
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.paint(&mut scene, &mut ts);
+        let g = *scene.glasses().next().expect("glass");
+        assert_eq!((g.bounds, g.corner_radius), (f, H / 2.0));
+        assert_eq!(g.tint, theme::GLASS.get());
+        assert!(scene.quads().all(|q| q.border_color.a == 0.0), "no outline");
+
+        let beside = Rect::new(f.x + f.w + GLASS_REACH - 2.0, f.y, 1.0, 1.0);
+        scene.clear(2.0);
+        tree.invalidate(beside);
+        let painted = tree.paint(&mut scene, &mut ts).unwrap();
+        let area = g.area();
+        assert!(
+            painted
+                .iter()
+                .any(|r| r.x <= area.x.max(0.0) && r.x + r.w >= area.x + area.w),
+            "{painted:?}"
+        );
+        assert_eq!(scene.glasses().count(), 1);
+
+        scene.clear(2.0);
+        let far = Rect::new(f.x + f.w + GLASS_REACH + 5.0, f.y, 1.0, 1.0);
+        tree.invalidate(far);
+        assert_eq!(tree.paint(&mut scene, &mut ts), Some(vec![far]));
+
+        // Pressed, it starts from where it was, then grows, its light gone
+        // round and its content with it; let go, it turns back from there.
+        let mut press = |on: bool, elapsed: Duration| {
+            tree.get_mut::<Button>(id).unwrap().pressed = on;
+            tree.layout((400.0, 100.0), 2.0, &mut ts);
+            scene.clear(2.0);
+            tree.paint(&mut scene, &mut ts);
+            let b = tree.get_mut::<Button>(id).unwrap();
+            b.press.since = Some(Instant::now() - elapsed);
+            scene.clear(2.0);
+            tree.paint(&mut scene, &mut ts);
+            (*scene.glasses().next().unwrap(), scene.group_count())
+        };
+        let (begun, _) = press(true, Duration::ZERO);
+        assert!(begun.grow < 0.01, "{begun:?}");
+        let (pressed, groups) = press(true, Duration::from_secs(1));
+        assert_eq!(pressed.tint, theme::GLASS_PRESSED.get());
+        assert!(pressed.grow > 0.03 && pressed.shine == 1.0 && pressed.turn > 0.0);
+        assert_eq!((pressed.area(), groups), (g.area(), 1));
+        let (leaving, _) = press(false, Duration::from_millis(40));
+        assert!(leaving.grow > 0.0 && leaving.grow < pressed.grow);
+        let (rest, groups) = press(false, Duration::from_secs(1));
+        assert_eq!((rest, groups), (g, 0));
+        assert!(!Button::new("Outlined").glass().outlined().glass);
+
+        // Focused, its border is round the outside, against its edge, and
+        // within what it may draw on.
+        tree.set_focus(Some(id));
+        tree.paint(&mut scene, &mut ts);
+        std::thread::sleep(crate::kit::focus::DURATION + Duration::from_millis(20));
+        scene.clear(2.0);
+        tree.invalidate(f);
+        tree.paint(&mut scene, &mut ts);
+        let ring = scene.quads().find(|q| q.border_color.a == 1.0).unwrap();
+        assert_eq!((ring.bounds.x, ring.bounds.w), (f.x - 2.0, f.w + 4.0));
+        assert_eq!(ring.corner_radius, H / 2.0 + 2.0);
+        assert_eq!(scene.glasses().next(), Some(&g));
+
+        // Rounded, it has a filled button's sides.
+        let compact = |b: Button| b.size(ButtonSize::Compact);
+        let rounded = compact(Button::new("Glass").glass_shaped(GlassShape::Rounded));
+        assert_eq!(
+            (rounded.radius(), rounded.pad()),
+            (GLASS_RADIUS, ButtonSize::Compact.pad())
+        );
+        assert_eq!(rounded.glass_at(f).corner_radius, GLASS_RADIUS);
+        assert_eq!(compact(Button::new("Glass").glass()).pad(), 12.0);
+    }
+
+    /// Clicked from the keyboard, it acts at once and is drawn pressed for
+    /// a moment, then lets go on its own; disabled, neither.
+    #[test]
+    fn a_key_click_shows_as_a_press() {
+        for glass in [false, true] {
+            let hits = Rc::new(RefCell::new(0));
+            let h = hits.clone();
+            let mut b = Button::new("Run").on_click(move |_| *h.borrow_mut() += 1);
+            if glass {
+                b = b.glass();
+            }
+            let mut tree = WidgetTree::new();
+            let (id, mut ts) = one(&mut tree, b);
+            let mut scene = oxide_render::Scene::new(2.0);
+            let mut fill = |tree: &mut WidgetTree| {
+                scene.clear(2.0);
+                tree.invalidate(tree.frame(id));
+                tree.paint(&mut scene, &mut ts);
+                scene.quads().next().map(|q| q.background)
+            };
+            fill(&mut tree);
+            tree.set_focus(Some(id));
+            tree.perform_action(&actions::INSERT_NEWLINE);
+            assert_eq!(*hits.borrow(), 1);
+            let color = fill(&mut tree);
+            if glass {
+                assert!(tree.get_mut::<Button>(id).unwrap().press.on);
+            } else {
+                assert_eq!(color, Some(theme::BUTTON_PRESSED.get()));
+            }
+            std::thread::sleep(theme::motion::PRESS + Duration::from_millis(20));
+            let color = fill(&mut tree);
+            if glass {
+                assert!(!tree.get_mut::<Button>(id).unwrap().press.on);
+            } else {
+                assert_eq!(color, Some(theme::BUTTON.get()));
+            }
+
+            tree.get_mut::<Button>(id).unwrap().set_enabled(false);
+            tree.perform_action(&actions::INSERT_NEWLINE);
+            assert_eq!(*hits.borrow(), 1);
+            assert!(tree.get_mut::<Button>(id).unwrap().flash.is_none());
         }
     }
 

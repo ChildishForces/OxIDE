@@ -115,6 +115,14 @@ default_text = "white"
 disabled = "#f7f8fa"
 disabled_border = "#ebecf0"
 
+[glass]
+background = "#ffffff9e"
+hover = "#eceef2b8"
+pressed = "#d0d4dcc8"
+default_pressed = "#2a55ad"
+highlight = "#fffffff2"
+outline = "#0000002e"
+
 [field]
 background = "tabs.selected"
 border = "#c9ccd6"

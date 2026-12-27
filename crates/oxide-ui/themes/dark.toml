@@ -117,6 +117,14 @@ default_text = "white"
 disabled = "#1a1b1e"
 disabled_border = "#2e3034"
 
+[glass]
+background = "#1c1d20b3"
+hover = "#303238b3"
+pressed = "#484b53b8"
+default_pressed = "#5e95ff"
+highlight = "#ffffffcc"
+outline = "#00000059"
+
 [field]
 background = "#1b1c20"
 border = "#45484e"

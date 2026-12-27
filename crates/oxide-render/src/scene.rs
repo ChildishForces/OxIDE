@@ -173,6 +173,52 @@ pub struct Backdrop {
     /// How much of the effect shows, 0 to 1 (D-224): blur, tint and
     /// overlay scale with it, for fading it in and out.
     pub strength: f32,
+    /// Glass instead of a strip: `bounds` is what it reads, and `tint`,
+    /// `overlay` and `from_bottom` are unused (see [`Scene::glass`]).
+    pub glass: Option<Glass>,
+}
+
+/// A piece of glass (D-1798329864), as macOS 26's controls without
+/// the refraction: what's already drawn under `bounds` is frosted and
+/// tinted, and its edge picks up the colours around it (within `reach`)
+/// as a glow just inside and in its rim's highlight, which is brightest
+/// facing a light from the top left and, less so, opposite; with tight
+/// corners it gathers at those corners, not along the edges. Like a
+/// [`Backdrop`], it starts a new layer: draw its content after it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Glass {
+    pub bounds: Rect,
+    /// Half its height for a capsule.
+    pub corner_radius: f32,
+    /// How far what's under it is blurred (logical px).
+    pub blur: f32,
+    /// How far past its bounds it reads the colours around it (logical
+    /// px). Everything in [`Glass::area`] must be repainted with it.
+    pub reach: f32,
+    /// Over what's under it, straight alpha.
+    pub tint: Color,
+    /// The rim's highlight, where nothing around it colours it.
+    pub highlight: Color,
+    /// A hairline around it, which sets it off from a surface like itself.
+    pub outline: Color,
+    /// How much of the glow and highlight shows, 0 to 1 (less: disabled).
+    pub strength: f32,
+    /// How far round the light has gone from the top left, clockwise
+    /// (radians): moved as it's hovered, the highlight runs along the rim.
+    pub turn: f32,
+    /// How lit up the whole rim is besides, 0 (at rest) to 1 (pressed).
+    pub shine: f32,
+    /// Drawn this much larger about its centre (0.04: 4 %). What it reads
+    /// stays the same, so animating it is cheap and steady.
+    pub grow: f32,
+}
+
+impl Glass {
+    /// What it reads: its bounds grown by its reach.
+    pub fn area(&self) -> Rect {
+        let (b, r) = (self.bounds, self.reach);
+        Rect::new(b.x - r, b.y - r, b.w + 2.0 * r, b.h + 2.0 * r)
+    }
 }
 
 /// A group (D-266): what's drawn between [`Scene::push_group`] and
@@ -369,6 +415,29 @@ impl Scene {
         b.clip = self.current_clip();
         self.push_layer();
         self.layers.last_mut().unwrap().backdrops.push(b);
+    }
+
+    /// Draw a piece of glass over what's been drawn (see [`Glass`]); what's
+    /// drawn next goes on a new layer above it.
+    pub fn glass(&mut self, mut g: Glass) {
+        g.bounds = self.moved(g.bounds);
+        let clip = self.current_clip();
+        self.push_layer();
+        self.layers.last_mut().unwrap().backdrops.push(Backdrop {
+            bounds: g.area(),
+            clip,
+            radius: g.blur,
+            strength: g.strength,
+            glass: Some(g),
+            ..Default::default()
+        });
+    }
+
+    /// Every piece of glass, back to front (for tests).
+    pub fn glasses(&self) -> impl Iterator<Item = &Glass> {
+        self.layers
+            .iter()
+            .flat_map(|l| l.backdrops.iter().filter_map(|b| b.glass.as_ref()))
     }
 
     pub fn backdrop_count(&self) -> usize {

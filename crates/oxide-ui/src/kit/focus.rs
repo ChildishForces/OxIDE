@@ -68,6 +68,14 @@ impl FocusBorder {
         true
     }
 
+    /// Take up its control's focus, unless its owner sets it. `draw` does;
+    /// first where the border goes depends on its progress.
+    pub fn follow(&mut self, cx: &DrawCx) {
+        if !self.owned {
+            self.retarget(cx.is_focused() && cx.is_window_focused());
+        }
+    }
+
     /// 0 at rest, 1 focused, eased out in between.
     pub fn progress(&self) -> f32 {
         let target = if self.focused { 1.0 } else { 0.0 };
@@ -91,9 +99,7 @@ impl FocusBorder {
     /// at rest) to the focus blue; following the control's focus unless
     /// its owner sets it. Schedules the next frame while it changes.
     pub fn draw(&mut self, cx: &mut DrawCx, rect: Rect, radius: f32, rest: Color) {
-        if !self.owned {
-            self.retarget(cx.is_focused() && cx.is_window_focused());
-        }
+        self.follow(cx);
         let p = self.progress();
         let (w, c) = border_at(p, rest);
         cx.scene.quad(

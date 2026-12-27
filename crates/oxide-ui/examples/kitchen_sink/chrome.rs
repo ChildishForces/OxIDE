@@ -238,6 +238,99 @@ impl Widget for Stage {
     oxide_ui::impl_as_any!();
 }
 
+// ── Scenery ────────────────────────────────────────────────────────────
+
+/// What a glass control is shown over.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Scene {
+    /// Soft patches of colour.
+    Picture,
+    /// A plain surface, the picture ending just above the controls.
+    Beside,
+    /// Fine grey stripes, brighter at one end: only light, no colour.
+    Stripes,
+    /// A plain surface.
+    Plain,
+}
+
+/// A stand-in for content with controls over it, in the theme's colours.
+pub struct Scenery {
+    scene: Scene,
+    height: f32,
+}
+
+impl Scenery {
+    pub fn new(scene: Scene, height: f32) -> Self {
+        Self { scene, height }
+    }
+
+    /// The picture, within `r`.
+    fn picture(cx: &mut DrawCx, r: Area) {
+        cx.scene.push_clip(r);
+        cx.scene.quad(Quad::fill(r, theme::WELL.get()));
+        // Where across and down, how wide (of the width), and the colour.
+        for (x, y, w, color) in [
+            (0.02, 0.2, 0.34, theme::ACCENT),
+            (0.30, 0.9, 0.30, theme::POSITIVE),
+            (0.52, 0.1, 0.30, theme::WARNING),
+            (0.76, 0.8, 0.30, theme::ERROR),
+            (0.98, 0.1, 0.26, theme::ACCENT),
+        ] {
+            let d = r.w * w;
+            let at = Area::new(r.x + r.w * x - d / 2.0, r.y + r.h * y - d / 2.0, d, d);
+            cx.scene
+                .quad(Quad::fill(at, color.get()).rounded(d / 2.0).blur(d * 0.45));
+        }
+        cx.scene.pop_clip();
+    }
+}
+
+impl Widget for Scenery {
+    fn style(&self) -> Style {
+        Style {
+            justify_content: JustifyContent::CENTER,
+            flex_shrink: 0.0,
+            padding: pad(16.0, 24.0, 16.0, 24.0),
+            size: Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(self.height),
+            },
+            ..row(14.0)
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        cx.scene.quad(Quad::fill(b, theme::BG.get()));
+        match self.scene {
+            Scene::Picture => Self::picture(cx, b),
+            Scene::Beside => {
+                // Ends 6 px above a 28 px control in the middle.
+                let h = ((b.h - 28.0) / 2.0 - 6.0).max(0.0);
+                Self::picture(cx, Area::new(b.x, b.y, b.w, h));
+            }
+            Scene::Stripes => {
+                let line = theme::UI_TEXT.get();
+                let n = (b.w / 5.0) as usize;
+                for i in 0..n {
+                    let u = i as f32 / n as f32;
+                    let a = 0.5 * (1.0 - u).powi(2) + 0.04;
+                    let at = Area::new(b.x + i as f32 * 5.0, b.y, 2.0, b.h);
+                    cx.scene.quad(Quad::fill(at, line.with_alpha(a)));
+                }
+            }
+            Scene::Plain => {}
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Group);
+        cx.node.set_label("Content");
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
 /// A colour as `#rrggbb`, with its opacity when it has one.
 pub fn hex(c: Color) -> String {
     let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;

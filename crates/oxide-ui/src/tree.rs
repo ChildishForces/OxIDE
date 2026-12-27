@@ -3735,6 +3735,7 @@ impl Widget for TreeView {
                 overlay: f.overlay.get(),
                 from_bottom: true,
                 strength,
+                glass: None,
             });
         }
         let g = self.geometry();

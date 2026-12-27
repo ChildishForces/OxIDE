@@ -14,7 +14,7 @@ use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
 
 use super::{AnyView, BuildCx, State, View, ViewSeq};
 use crate::kit::widgets::{
-    Button, Label, ListEditor, ListItems, Panel, PopUpButton, TextField, Toggle,
+    Button, GlassShape, Label, ListEditor, ListItems, Panel, PopUpButton, TextField, Toggle,
 };
 use crate::kit::{Action, Widget, WidgetId};
 use crate::theme::{self, Paint};
@@ -159,6 +159,7 @@ pub struct ButtonView {
     title: String,
     default: bool,
     compact: bool,
+    glass: Option<GlassShape>,
     on_click: Option<Rc<dyn Fn()>>,
     action: Option<Action>,
 }
@@ -170,6 +171,7 @@ pub fn button(title: impl Into<String>) -> ButtonView {
         title: crate::i18n::tr_owned(title.into()),
         default: false,
         compact: false,
+        glass: None,
         on_click: None,
         action: None,
     }
@@ -199,6 +201,18 @@ impl ButtonView {
         self
     }
 
+    /// A capsule of glass (`Button::glass`), for a button over content.
+    /// Set when built.
+    pub fn glass(self) -> Self {
+        self.glass_shaped(GlassShape::Capsule)
+    }
+
+    /// Glass of this shape (`Button::glass_shaped`). Set when built.
+    pub fn glass_shaped(mut self, shape: GlassShape) -> Self {
+        self.glass = Some(shape);
+        self
+    }
+
     fn install(&self, b: &mut Button) {
         let (f, action) = (self.on_click.clone(), self.action.clone());
         b.set_on_click(move |cx| {
@@ -219,6 +233,9 @@ impl View for ButtonView {
         let mut b = Button::new(self.title.clone());
         if self.compact {
             b = b.size(crate::kit::widgets::ButtonSize::Compact);
+        }
+        if let Some(shape) = self.glass {
+            b = b.glass_shaped(shape);
         }
         b.default = self.default;
         self.install(&mut b);

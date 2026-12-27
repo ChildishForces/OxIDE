@@ -28,6 +28,7 @@ fn scene(scale: f32) -> Scene {
         overlay: Color::TRANSPARENT,
         from_bottom: false,
         strength: 1.0,
+        glass: None,
     });
     s.quad(Quad::fill(
         Rect::new(10.0, 5.0, 20.0, 4.0),
@@ -122,6 +123,7 @@ fn the_overlay_is_a_linear_gradient_to_transparent() {
         overlay: Color::rgba(1.0, 0.0, 0.0, 0.25),
         from_bottom: false,
         strength: 1.0,
+        glass: None,
     });
     let img = renderer.snapshot(&gpu, &s, &mut text, (W, H), Color::rgba(0.0, 0.0, 0.0, 1.0));
     // Top row: a quarter of the way to red (the blur of flat grey is grey).
@@ -160,6 +162,7 @@ fn from_the_bottom_it_is_strongest_at_the_bottom() {
         overlay: Color::rgba(1.0, 0.0, 0.0, 0.25),
         from_bottom: true,
         strength: 1.0,
+        glass: None,
     });
     let img = renderer.snapshot(&gpu, &s, &mut text, (W, H), Color::rgba(0.0, 0.0, 0.0, 1.0));
     let bottom = px(&img, 100, 39);
@@ -191,6 +194,7 @@ fn at_strength_zero_nothing_shows() {
         overlay: Color::rgba(1.0, 0.0, 0.0, 0.25),
         from_bottom: false,
         strength: 0.0,
+        glass: None,
     });
     let img = renderer.snapshot(&gpu, &s, &mut text, (W, H), Color::rgba(0.0, 0.0, 0.0, 1.0));
     for x in [100, 101] {
@@ -233,6 +237,7 @@ fn measure_backdrop_cost() {
                 overlay: Color::rgba(0.1, 0.1, 0.1, 0.25),
                 from_bottom: false,
                 strength: 1.0,
+                glass: None,
             });
         }
         s

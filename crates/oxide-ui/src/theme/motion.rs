@@ -22,6 +22,13 @@ const fn ms(n: u64) -> Duration {
 
 /// A control's focus border easing to the focused one (D-276).
 pub const FOCUS: Duration = ms(120);
+/// A glass control answering the mouse (D-1798329864): its tint and its rim's
+/// light as it's hovered, and pressed (quick, so a click shows), and let go.
+pub const HOVER: Duration = ms(200);
+pub const PRESS: Duration = ms(120);
+pub const RELEASE: Duration = ms(320);
+/// How much larger a glass control is while pressed (0.04: 4 %).
+pub const PRESS_GROW: f32 = 0.04;
 /// Something showing or going by its opacity: scrollbars (D-429), a tool
 /// window's header controls (D-426).
 pub const FADE: Duration = ms(150);
@@ -278,6 +285,27 @@ pub const CATALOGUE: &[Token] = &[
         value: FOCUS,
         group: "Transitions",
         use_: "A control's focus border",
+        easing: Some(EASE_RESPOND),
+    },
+    Token {
+        name: "HOVER",
+        value: HOVER,
+        group: "Transitions",
+        use_: "A glass control's tint and light, hovered",
+        easing: Some(EASE_RESPOND),
+    },
+    Token {
+        name: "PRESS",
+        value: PRESS,
+        group: "Transitions",
+        use_: "A glass control growing and lighting up, pressed",
+        easing: Some(EASE_RESPOND),
+    },
+    Token {
+        name: "RELEASE",
+        value: RELEASE,
+        group: "Transitions",
+        use_: "A glass control let go",
         easing: Some(EASE_RESPOND),
     },
     Token {

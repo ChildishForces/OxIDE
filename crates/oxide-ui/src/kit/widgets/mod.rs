@@ -45,7 +45,7 @@ pub use avatar::Avatar;
 pub use basic::{
     Callback, Hairline, Label, Panel, PanelDrag, PanelDragCallback, Spinner, ui_style,
 };
-pub use button::{Button, ButtonSize};
+pub use button::{Button, ButtonSize, GlassShape};
 pub use color_picker::{ColorPicker, ColorWell, OnColor};
 pub use context_menu::{ContextMenu, MenuEntry, MenuRow};
 pub use dialog::{Dialog, DialogContent};
