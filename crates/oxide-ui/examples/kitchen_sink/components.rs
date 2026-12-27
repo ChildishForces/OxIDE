@@ -1081,6 +1081,17 @@ fn buttons(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
     button_row(tree, b, cx, "Outlined", Button::outlined);
     let b = section(tree, doc, "Compact: 8 px sides, no least width");
     button_row(tree, b, cx, "Compact", |b| b.size(ButtonSize::Compact));
+    let b = section(tree, doc, "Compact with one symbol: near square");
+    for (title, default) in [("+", false), ("−", false), ("…", false), ("+", true)] {
+        let r = cx.requests.clone();
+        let mut b1 = Button::new(title)
+            .size(ButtonSize::Compact)
+            .on_click(move |_| log(&r, format!("{title}: clicked")));
+        if default {
+            b1 = b1.default_button();
+        }
+        tree.add_child(b, b1);
+    }
     let b = section(tree, doc, "The Agents panel's: outlined, Compact, split");
     let r = cx.requests.clone();
     let m = cx.requests.clone();
