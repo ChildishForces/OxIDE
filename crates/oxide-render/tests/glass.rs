@@ -26,6 +26,7 @@ fn glass() -> Glass {
         highlight: Color::rgba(1.0, 1.0, 1.0, 0.8),
         outline: Color::rgba(0.0, 0.0, 0.0, 0.3),
         strength: 1.0,
+        ..Default::default()
     }
 }
 
@@ -93,6 +94,75 @@ fn its_rim_is_lit_from_the_top_left_and_opposite() {
     let (tl, br) = (brightest(-1, -1), brightest(1, 1));
     let (tr, bl) = (brightest(1, -1), brightest(-1, 1));
     assert!(tl > br && br > tr.max(bl) + 20, "{tl} {br} / {tr} {bl}");
+}
+
+/// With tight corners the light gathers at them, and fades along the
+/// straight edges: evenly lit, they'd look like a border's.
+#[test]
+fn tight_corners_hold_the_light() {
+    let (gpu, mut text, mut renderer) = setup();
+    let mut top = |corner_radius: f32| {
+        let mut s = Scene::new(1.0);
+        s.quad(Quad::fill(
+            Rect::new(0.0, 0.0, W as f32, H as f32),
+            Color::rgba(0.1, 0.1, 0.1, 1.0),
+        ));
+        s.glass(Glass {
+            corner_radius,
+            ..glass()
+        });
+        let img = renderer.snapshot(&gpu, &s, &mut text, (W, H), BLACK);
+        // The top edge's rim, by the corner's arc and in the middle; and
+        // the bottom's, opposite.
+        [(58, 41), (100, 41), (100, 66), (142, 66)].map(|(x, y)| px(&img, x, y)[1])
+    };
+    let [near, middle, below, opposite] = top(6.0);
+    assert!(near > middle + 40, "{near} {middle}");
+    assert!(opposite > below + 20, "{opposite} {below}");
+    // A capsule's top is lit all along.
+    let capsule = top(14.0)[1];
+    assert!(capsule > middle + 40, "{capsule} {middle}");
+}
+
+/// Turned, the light leaves the top left for the top right; lit up, the
+/// rim is brighter where it was dark; grown, it reaches past its bounds.
+#[test]
+fn its_light_turns_and_its_rim_lights_up_as_it_grows() {
+    let (gpu, mut text, mut renderer) = setup();
+    let mut shot = |g: Glass| {
+        let mut s = Scene::new(1.0);
+        s.quad(Quad::fill(
+            Rect::new(0.0, 0.0, W as f32, H as f32),
+            Color::rgba(0.1, 0.1, 0.1, 1.0),
+        ));
+        s.glass(g);
+        renderer.snapshot(&gpu, &s, &mut text, (W, H), BLACK)
+    };
+    let corner = |img: &[u8], right: bool| {
+        (8..15)
+            .flat_map(|k| (8..15).map(move |j| (k, j)))
+            .map(|(k, j)| px(img, if right { 135 + k } else { 64 - k }, 54 - j)[1])
+            .max()
+            .unwrap()
+    };
+    let rest = shot(glass());
+    let turned = shot(Glass {
+        turn: 1.2,
+        ..glass()
+    });
+    assert!(corner(&rest, false) > corner(&rest, true) + 20);
+    assert!(corner(&turned, true) > corner(&turned, false) + 20);
+    let lit = shot(Glass {
+        shine: 1.0,
+        ..glass()
+    });
+    assert!(corner(&lit, true) > corner(&rest, true) + 20);
+    let grown = shot(Glass {
+        grow: 0.08,
+        ..glass()
+    });
+    let same = |img: &[u8], x| px(img, x, 54) == [26, 26, 26, 255];
+    assert!(same(&rest, 48) && !same(&grown, 48) && same(&grown, 44));
 }
 
 #[test]

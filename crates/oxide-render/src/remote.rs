@@ -159,6 +159,9 @@ impl Scene {
                     put_color(out, g.highlight);
                     put_color(out, g.outline);
                     put_f32(out, g.strength);
+                    put_f32(out, g.turn);
+                    put_f32(out, g.shine);
+                    put_f32(out, g.grow);
                 }
             }
         }
@@ -211,6 +214,9 @@ impl Scene {
                             highlight: read_color(r)?,
                             outline: read_color(r)?,
                             strength: r.f32()?,
+                            turn: r.f32()?,
+                            shine: r.f32()?,
+                            grow: r.f32()?,
                         }),
                     },
                 });
@@ -335,6 +341,9 @@ mod tests {
             highlight: Color::hex(0xffffff),
             outline: Color::hex(0x445566),
             strength: 0.5,
+            turn: 0.1,
+            shine: 0.2,
+            grow: 0.03,
         });
         let mut buf = Vec::new();
         s.encode(&mut buf);

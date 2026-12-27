@@ -203,10 +203,12 @@ tokens! {
     BUTTON_DISABLED = "button.disabled";
     BUTTON_DISABLED_BORDER = "button.disabled_border";
     /// Glass (D-1798329864): its tint at rest, hovered and pressed (see-through),
-    /// its rim's highlight, and the hairline around it.
+    /// the default one's pressed, its rim's highlight, and the hairline
+    /// around it. Pressed is lighter in a dark theme, darker in a light one.
     GLASS = "glass.background";
     GLASS_HOVER = "glass.hover";
     GLASS_PRESSED = "glass.pressed";
+    GLASS_DEFAULT_PRESSED = "glass.default_pressed";
     GLASS_HIGHLIGHT = "glass.highlight";
     GLASS_OUTLINE = "glass.outline";
     /// Text fields.

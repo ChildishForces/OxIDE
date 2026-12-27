@@ -120,7 +120,8 @@ disabled_border = "#2e3034"
 [glass]
 background = "#1c1d20b3"
 hover = "#303238b3"
-pressed = "#121314cc"
+pressed = "#484b53b8"
+default_pressed = "#5e95ff"
 highlight = "#ffffffcc"
 outline = "#00000059"
 

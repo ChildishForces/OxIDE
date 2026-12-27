@@ -80,6 +80,7 @@ disabled_border = "#808080"
 background = "#000000e6"
 hover = "#262626e6"
 pressed = "#404040e6"
+default_pressed = "#2b55ff"
 highlight = "#ffffff"
 outline = "#ffffff"
 

@@ -85,9 +85,13 @@ struct BackdropInstance {
     overlay: Color,
 }
 
+/// Where glass's light comes from at rest: above, a little to the left.
+const GLASS_LIGHT: (f32, f32) = (-0.5547, -0.8321);
+
 /// One piece of glass, for `glass.wgsl`: its bounds (logical px), what its
 /// blur pyramid holds (physical px), its clip (logical px), colours, and
-/// `[corner radius, reach (logical px), strength, blur lod]`.
+/// `[corner radius, reach (logical px), strength, blur lod]` and the
+/// light's `[direction x, y, shine, 0]`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct GlassInstance {
@@ -98,6 +102,7 @@ struct GlassInstance {
     highlight: Color,
     outline: Color,
     params: [f32; 4],
+    light: [f32; 4],
 }
 
 /// One group's composite, for `group.wgsl` (D-266): where it shows
@@ -444,9 +449,9 @@ impl Renderer {
             },
         );
         let glass_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/glass.wgsl"));
-        const GLASS_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+        const GLASS_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
             0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
-            4 => Float32x4, 5 => Float32x4, 6 => Float32x4
+            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4
         ];
         let glass_pipeline = create_pipeline(
             device,
@@ -670,8 +675,18 @@ impl Renderer {
                 let levels = Self::blur_levels((w, h));
                 let lod = (b.radius * s).max(1.0).log2().min(levels as f32 - 1.0);
                 glass_of.push(b.glass.map(|g| {
+                    // Grown about its centre; the area it reads isn't.
+                    let k = 1.0 + g.grow;
+                    let (dw, dh) = (g.bounds.w * g.grow, g.bounds.h * g.grow);
+                    let (sin, cos) = g.turn.sin_cos();
+                    let (lx, ly) = GLASS_LIGHT;
                     self.glass_data.push(GlassInstance {
-                        bounds: g.bounds,
+                        bounds: Rect::new(
+                            g.bounds.x - dw / 2.0,
+                            g.bounds.y - dh / 2.0,
+                            g.bounds.w + dw,
+                            g.bounds.h + dh,
+                        ),
                         area: Rect::new(x as f32, y as f32, w as f32, h as f32),
                         clip: b.clip,
                         tint: if source.is_some() {
@@ -681,7 +696,18 @@ impl Renderer {
                         },
                         highlight: g.highlight,
                         outline: g.outline,
-                        params: [g.corner_radius, g.reach, g.strength.clamp(0.0, 1.0), lod],
+                        params: [
+                            g.corner_radius * k,
+                            g.reach,
+                            g.strength.clamp(0.0, 1.0),
+                            lod,
+                        ],
+                        light: [
+                            lx * cos - ly * sin,
+                            lx * sin + ly * cos,
+                            g.shine.clamp(0.0, 1.0),
+                            0.0,
+                        ],
                     });
                     self.glass_data.len() as u32 - 1
                 }));

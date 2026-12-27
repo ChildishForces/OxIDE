@@ -744,7 +744,12 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
                 t.detach(row);
                 t.insert_at(doc, 0, row);
                 let a = t.add_child(row, Button::new("Glass").glass());
-                let b = t.add_child(row, Button::new("Glass 2").default_button().glass());
+                let b = t.add_child(
+                    row,
+                    Button::new("Glass 2")
+                        .default_button()
+                        .glass_shaped(oxide_ui::kit::widgets::GlassShape::Rounded),
+                );
                 let pane = t.parent(detail_scroll).unwrap();
                 let fixed = t.add_child(
                     pane,

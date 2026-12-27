@@ -182,12 +182,13 @@ pub struct Backdrop {
 /// the refraction: what's already drawn under `bounds` is frosted and
 /// tinted, and its edge picks up the colours around it (within `reach`)
 /// as a glow just inside and in its rim's highlight, which is brightest
-/// facing a light from the top left and, less so, opposite. Like a
+/// facing a light from the top left and, less so, opposite; with tight
+/// corners it gathers at those corners, not along the edges. Like a
 /// [`Backdrop`], it starts a new layer: draw its content after it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Glass {
     pub bounds: Rect,
-    /// Half its height for a capsule. The glow reaches no deeper than this.
+    /// Half its height for a capsule.
     pub corner_radius: f32,
     /// How far what's under it is blurred (logical px).
     pub blur: f32,
@@ -202,6 +203,14 @@ pub struct Glass {
     pub outline: Color,
     /// How much of the glow and highlight shows, 0 to 1 (less: disabled).
     pub strength: f32,
+    /// How far round the light has gone from the top left, clockwise
+    /// (radians): moved as it's hovered, the highlight runs along the rim.
+    pub turn: f32,
+    /// How lit up the whole rim is besides, 0 (at rest) to 1 (pressed).
+    pub shine: f32,
+    /// Drawn this much larger about its centre (0.04: 4 %). What it reads
+    /// stays the same, so animating it is cheap and steady.
+    pub grow: f32,
 }
 
 impl Glass {
