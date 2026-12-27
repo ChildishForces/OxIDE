@@ -2,8 +2,11 @@
 // its edge lit by the colours around it. No refraction: nothing under it is
 // displaced.
 //
-// `src` is a blur pyramid (`backdrop.wgsl`'s `fs_down`) of the glass's
-// bounds grown by its reach, so the colours just outside it can be read.
+// Three passes: `fs_shrink` shrinks a copy of what's under the glass's
+// bounds grown by its reach (so the colours just outside it can be read),
+// `fs_frost` blurs that into a texture half its size again, a texel for
+// every `params.w` px, and `fs_main` draws the glass from it. `src` is what
+// the pass before made.
 // All colours here are premultiplied until they're named otherwise.
 
 struct Globals {
@@ -23,7 +26,7 @@ struct GlassIn {
     @location(3) tint: vec4<f32>,      // straight alpha
     @location(4) highlight: vec4<f32>, // straight alpha
     @location(5) outline: vec4<f32>,   // straight alpha
-    @location(6) params: vec4<f32>,    // corner radius, reach (logical px), strength, blur lod
+    @location(6) params: vec4<f32>,    // corner radius, reach (logical px), strength, px per texel of the blur
     @location(7) light: vec4<f32>,     // the way to the light, how lit up the rim is, _
 };
 
@@ -62,15 +65,66 @@ fn vs_main(@builtin(vertex_index) vi: u32, g: GlassIn) -> VsOut {
     return out;
 }
 
-// The pyramid at `p` (physical px in the target), a 4-tap tent at the
-// level's texel size so coarse levels don't show their blocks.
-fn blurred(p: vec2<f32>, area: vec4<f32>, lod: f32) -> vec4<f32> {
-    let uv = (p - area.xy) / area.zw;
-    let h = 0.5 * exp2(floor(lod)) / area.zw;
-    var c = textureSampleLevel(src, samp, uv + vec2<f32>(-h.x, -h.y), lod);
-    c += textureSampleLevel(src, samp, uv + vec2<f32>(h.x, -h.y), lod);
-    c += textureSampleLevel(src, samp, uv + vec2<f32>(-h.x, h.y), lod);
-    c += textureSampleLevel(src, samp, uv + vec2<f32>(h.x, h.y), lod);
+struct FrostOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) texel: f32,
+};
+
+@vertex
+fn vs_frost(@builtin(vertex_index) vi: u32, g: GlassIn) -> FrostOut {
+    // One triangle covering the target.
+    let p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    var out: FrostOut;
+    out.position = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+    out.texel = g.params.w;
+    return out;
+}
+
+// The copy at half `params.w` px a texel: each the mean of the pixels it
+// covers, by four bilinear taps.
+@fragment
+fn fs_shrink(in: FrostOut) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(src, 0));
+    let half = in.texel * 0.5;
+    let at = in.position.xy * half;
+    let h = half * 0.25;
+    var c = textureSampleLevel(src, samp, (at + vec2<f32>(-h, -h)) / size, 0.0);
+    c += textureSampleLevel(src, samp, (at + vec2<f32>(h, -h)) / size, 0.0);
+    c += textureSampleLevel(src, samp, (at + vec2<f32>(-h, h)) / size, 0.0);
+    c += textureSampleLevel(src, samp, (at + vec2<f32>(h, h)) / size, 0.0);
+    return c / 4.0;
+}
+
+// A Gaussian of the shrunk copy, sigma 3 of its texels, out to 8: taps
+// between texels, each the mean of four. Two passes and few texels: far
+// cheaper than a pyramid, whose every level is a pass.
+@fragment
+fn fs_frost(in: FrostOut) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(src, 0));
+    let at = in.position.xy * 2.0;
+    // exp(-d * d / 18) for d = 1, 3, 5, 7, to sum to a half.
+    let weights = vec4<f32>(0.253259, 0.162385, 0.066758, 0.017597);
+    var sum = vec4<f32>(0.0);
+    for (var j = 0; j < 8; j++) {
+        for (var i = 0; i < 8; i++) {
+            let o = vec2<f32>(f32(i), f32(j)) * 2.0 - 7.0;
+            let w = weights[(i32(abs(o.x)) - 1) / 2] * weights[(i32(abs(o.y)) - 1) / 2];
+            sum += w * textureSampleLevel(src, samp, (at + o) / size, 0.0);
+        }
+    }
+    return sum;
+}
+
+// The blur at `p` (physical px in the target), by four taps `spread`
+// texels off it: no blocks show, and it's softer the wider they are.
+fn blurred(p: vec2<f32>, area: vec4<f32>, texel: f32, spread: f32) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(src, 0));
+    let uv = (p - area.xy) / (size * texel);
+    let h = spread / size;
+    var c = textureSampleLevel(src, samp, uv + vec2<f32>(-h.x, -h.y), 0.0);
+    c += textureSampleLevel(src, samp, uv + vec2<f32>(h.x, -h.y), 0.0);
+    c += textureSampleLevel(src, samp, uv + vec2<f32>(-h.x, h.y), 0.0);
+    c += textureSampleLevel(src, samp, uv + vec2<f32>(h.x, h.y), 0.0);
     return c / 4.0;
 }
 
@@ -126,7 +180,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     // The body: what's under it, frosted, its colours a little richer, and
     // the tint that keeps a title on it readable.
-    var under = blurred(p, in.area, in.params.w);
+    var under = blurred(p, in.area, in.params.w, 0.5);
     under = vec4<f32>(
         clamp(mix(vec3<f32>(luminance(under.rgb)), under.rgb, 1.3), vec3<f32>(0.0), vec3<f32>(under.a)),
         under.a,
@@ -144,7 +198,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let so = max(sq, vec2<f32>(0.0));
     let sd = length(so) + min(max(sq.x, sq.y), 0.0) - soft;
     let toward = so / max(length(so), 1e-4) * sign(in.local);
-    let around = blurred(p + toward * (in.params.y * 0.5 - min(sd, 0.0)), in.area, in.params.w + 0.5);
+    let around = blurred(p + toward * (in.params.y * 0.5 - min(sd, 0.0)), in.area, in.params.w, 1.6);
     let ambient = around.rgb / max(around.a, 1e-3);
     let light = luminance(ambient) * around.a;
     let brightest = max(ambient.r, max(ambient.g, ambient.b));

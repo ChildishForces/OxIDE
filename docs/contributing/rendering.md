@@ -40,7 +40,7 @@ This guide covers `oxide-render`: the GPU setup, the scene and its primitives, c
 
 ### Glass
 
-- **`scene.glass(Glass { .. })` draws frosted glass lit by what's around it**: a backdrop with a rounded shape and its own shader (`glass.wgsl`), sharing the backdrops' blur pyramid. No refraction (maintainer). Its colors come from the theme's `glass.*` keys; the light's direction is the shader's. (D-1798329864)
+- **`scene.glass(Glass { .. })` draws frosted glass lit by what's around it**: a backdrop with a rounded shape and its own shader (`glass.wgsl`), blurring what's under it in two small passes rather than the backdrops' pyramid, as a pass costs more than its pixels (D-1798334873). No refraction (maintainer). Its colors come from the theme's `glass.*` keys; the light's direction is the shader's. (D-1798329864)
 - **It reads `reach` px past its bounds**, so all of `Glass::area()` is repainted whenever any of it is. (D-1798329864)
 - **Use few.** About 0.5 ms each in a 2400×1520 frame on an M4 Max: 0.8 ms with none, 1.3 with one, 3 with four, 12 with twenty, over a 120 Hz frame. (D-1798329864)
 
