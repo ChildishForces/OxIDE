@@ -3,7 +3,7 @@
 //!
 //! It's frosted glass (D-1798329864): what's under it shows through,
 //! blurred, and its edge takes the colours around it (within
-//! `GLASS_REACH`); no refraction. Hovered, the light runs along its rim;
+//! `glass::REACH`); no refraction. Hovered, the light runs along its rim;
 //! pressed, the rim lights up, it grows a little, and its tint lightens
 //! (dark themes) or darkens (light ones), each eased.
 //!
@@ -28,7 +28,7 @@
 //! focus it had, but can't be pressed or focused (no press, hover, click,
 //! keys or menu) until it's done.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use oxide_render::{Color, Glass, Icon, Quad, Rect, ShapedLine};
 use taffy::{Dimension, Style};
@@ -36,6 +36,7 @@ use winit::keyboard::{Key, NamedKey};
 
 use super::basic::{Callback, ui_style};
 use crate::kit::focus::FOCUSED_WIDTH;
+use crate::kit::glass::{GLASS_OVERDRAW, GLASS_RADIUS, GlassLook};
 use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, MouseButton, Widget};
 use crate::theme;
 
@@ -47,62 +48,6 @@ const MENU_W: f32 = 24.0;
 const CHEVRON: f32 = 12.0;
 /// A loading button's spinner.
 const SPINNER: f32 = 14.0;
-/// Glass: how far around it its edge takes colours from, how far what's
-/// under it is blurred, and how much of the default's blue covers that.
-const GLASS_REACH: f32 = 20.0;
-const GLASS_BLUR: f32 = 8.0;
-const GLASS_DEFAULT_ALPHA: f32 = 0.9;
-/// How far its light goes round when hovered, and further when pressed
-/// (radians), how lit up its rim is when hovered (pressed: fully), and the
-/// most it grows across when pressed (logical px).
-const GLASS_HOVER_TURN: f32 = 0.7;
-const GLASS_PRESS_TURN: f32 = 0.5;
-const GLASS_HOVER_SHINE: f32 = 0.35;
-const GLASS_MAX_GROW: f32 = 4.0;
-/// Its corners: rounder than a field's 4 px, as its rim makes them look
-/// tighter.
-const GLASS_RADIUS: f32 = 6.0;
-
-/// A state coming on (1) or going (0), eased, turning back from wherever
-/// it had got to.
-#[derive(Default)]
-struct Ease {
-    on: bool,
-    from: f32,
-    since: Option<Instant>,
-    over: Duration,
-}
-
-impl Ease {
-    fn set(&mut self, on: bool, over: Duration) {
-        if on != self.on {
-            self.from = self.progress();
-            self.on = on;
-            self.over = over;
-            self.since = Some(Instant::now());
-        }
-    }
-
-    /// How far along its time it is, 1 when it's done.
-    fn time(&self) -> f32 {
-        let over = theme::motion::duration(self.over).as_secs_f32();
-        match self.since {
-            Some(since) if over > 0.0 => (since.elapsed().as_secs_f32() / over).min(1.0),
-            _ => 1.0,
-        }
-    }
-
-    fn progress(&self) -> f32 {
-        let to = if self.on { 1.0 } else { 0.0 };
-        self.from + (to - self.from) * theme::motion::EASE_RESPOND.at(self.time())
-    }
-}
-
-fn mix(a: Color, b: Color, k: f32) -> Color {
-    let m = |a: f32, b: f32| a + (b - a) * k;
-    Color::rgba(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b), m(a.a, b.a))
-}
-
 /// A button's size: its side padding and least width (D-421).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonSize {
@@ -137,8 +82,7 @@ pub struct Button {
     /// Round ends, not `GLASS_RADIUS` corners.
     capsule: bool,
     /// Glass easing in and out of being hovered and pressed.
-    hover: Ease,
-    press: Ease,
+    look: GlassLook,
     size: ButtonSize,
     /// Before the title (16 px), e.g. a dialog's Run and Debug.
     icon: Option<Icon>,
@@ -174,8 +118,7 @@ impl Button {
             default: false,
             outlined: false,
             capsule: false,
-            hover: Ease::default(),
-            press: Ease::default(),
+            look: GlassLook::default(),
             size: ButtonSize::Regular,
             icon: None,
             enabled: true,
@@ -315,34 +258,7 @@ impl Button {
     /// The glass it's drawn as, at `b`: hovered and pressed as far as
     /// those have got.
     fn glass_at(&self, b: Rect) -> Glass {
-        let (h, p) = (self.hover.progress(), self.press.progress());
-        let (rest, hover, pressed) = if self.default && self.enabled {
-            (
-                theme::BUTTON_DEFAULT.with_alpha(GLASS_DEFAULT_ALPHA),
-                theme::BUTTON_DEFAULT_HOVER.with_alpha(GLASS_DEFAULT_ALPHA),
-                theme::GLASS_DEFAULT_PRESSED.with_alpha(GLASS_DEFAULT_ALPHA),
-            )
-        } else {
-            (
-                theme::GLASS.get(),
-                theme::GLASS_HOVER.get(),
-                theme::GLASS_PRESSED.get(),
-            )
-        };
-        Glass {
-            bounds: b,
-            corner_radius: self.radius(),
-            blur: GLASS_BLUR,
-            reach: GLASS_REACH,
-            tint: mix(mix(rest, hover, h), pressed, p),
-            highlight: theme::GLASS_HIGHLIGHT.get(),
-            outline: theme::GLASS_OUTLINE.get(),
-            strength: if self.enabled { 1.0 } else { 0.4 },
-            turn: GLASS_HOVER_TURN * h + GLASS_PRESS_TURN * p,
-            shine: GLASS_HOVER_SHINE * h * (1.0 - p) + p,
-            // A wide one grows by no more across than a usual one.
-            grow: theme::motion::PRESS_GROW.min(GLASS_MAX_GROW / b.w.max(1.0)) * p,
-        }
+        self.look.at(b, self.radius(), self.default, self.enabled)
     }
 
     /// Regular (the default) or Compact.
@@ -556,11 +472,7 @@ impl Widget for Button {
             self.focus.draw(cx, b, radius, edge);
             edge
         } else {
-            use theme::motion::{HOVER, PRESS, RELEASE};
-            self.hover.set(hovered, HOVER);
-            self.press
-                .set(pressed, if pressed { PRESS } else { RELEASE });
-            if self.hover.time() < 1.0 || self.press.time() < 1.0 {
+            if self.look.follow(hovered, pressed) {
                 cx.set_needs_display_at(now + theme::motion::FRAME);
             }
             let glass = self.glass_at(b);
@@ -665,7 +577,7 @@ impl Widget for Button {
         if self.outlined {
             0.0
         } else {
-            GLASS_MAX_GROW / 2.0 + FOCUSED_WIDTH
+            GLASS_OVERDRAW + FOCUSED_WIDTH
         }
     }
 
@@ -825,6 +737,8 @@ impl Widget for Button {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -889,7 +803,7 @@ mod tests {
         assert_eq!(g.tint, theme::GLASS.get());
         assert!(scene.quads().all(|q| q.border_color.a == 0.0), "no outline");
 
-        let beside = Rect::new(f.x + f.w + GLASS_REACH - 2.0, f.y, 1.0, 1.0);
+        let beside = Rect::new(f.x + f.w + crate::kit::glass::REACH - 2.0, f.y, 1.0, 1.0);
         scene.clear(2.0);
         tree.invalidate(beside);
         let painted = tree.paint(&mut scene, &mut ts).unwrap();
@@ -903,7 +817,7 @@ mod tests {
         assert_eq!(scene.glasses().count(), 1);
 
         scene.clear(2.0);
-        let far = Rect::new(f.x + f.w + GLASS_REACH + 5.0, f.y, 1.0, 1.0);
+        let far = Rect::new(f.x + f.w + crate::kit::glass::REACH + 5.0, f.y, 1.0, 1.0);
         tree.invalidate(far);
         assert_eq!(tree.paint(&mut scene, &mut ts), Some(vec![far]));
 
@@ -915,7 +829,7 @@ mod tests {
             scene.clear(2.0);
             tree.paint(&mut scene, &mut ts);
             let b = tree.get_mut::<Button>(id).unwrap();
-            b.press.since = Some(Instant::now() - elapsed);
+            b.look.press.since = Some(Instant::now() - elapsed);
             scene.clear(2.0);
             tree.paint(&mut scene, &mut ts);
             (*scene.glasses().next().unwrap(), scene.group_count())
@@ -975,7 +889,7 @@ mod tests {
             scene.clear(2.0);
             tree.invalidate(tree.frame(id));
             tree.paint(&mut scene, &mut ts);
-            tree.get_mut::<Button>(id).unwrap().press.on
+            tree.get_mut::<Button>(id).unwrap().look.press.on
         };
         assert!(!pressed(&mut tree));
         tree.set_focus(Some(id));
@@ -1049,7 +963,7 @@ mod tests {
         // Its fades, done: as if they'd begun a second ago.
         let settle = |tree: &mut WidgetTree| {
             let b = tree.get_mut_quiet::<Button>(id).unwrap();
-            b.fade.1 = Instant::now() - std::time::Duration::from_secs(1);
+            b.fade.1 = Instant::now() - Duration::from_secs(1);
         };
         tree.get_mut::<Button>(id).unwrap().set_loading(true);
         settle(&mut tree);
