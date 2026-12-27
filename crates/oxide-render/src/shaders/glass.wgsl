@@ -138,6 +138,11 @@ fn over(c: vec4<f32>, top: vec4<f32>, a: f32) -> vec4<f32> {
     return vec4<f32>(top.rgb * k, k) + c * (1.0 - k);
 }
 
+// How much of the highlight the rim shows where no light falls on it: a
+// faint border all round, so the glass's whole shape is distinct
+// (D-1798409108).
+const RIM_BASE: f32 = 0.35;
+
 // How much light an edge facing it by `f` (-1 to 1) catches: most facing
 // it, less facing away (through the glass).
 fn catches(f: f32) -> f32 {
@@ -238,7 +243,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let hue = ambient / max(brightest, 1e-3);
     let coloured = 0.6 * smoothstep(0.04, 0.3, brightest * around.a);
     let rim = vec4<f32>(mix(in.highlight.rgb, hue, coloured), in.highlight.a);
-    let shine = clamp((0.12 + 0.88 * lit) * (0.6 + 0.8 * light + 0.4 * up) + 0.35 * light, 0.0, 1.0);
+    let shine = clamp(mix(RIM_BASE, 1.0, lit) * (0.6 + 0.8 * light + 0.4 * up) + 0.35 * light, 0.0, 1.0);
     var c = over(body, rim, in_rim * shine * strength);
     c = over(c, in.outline, in_outline);
     return c * coverage;

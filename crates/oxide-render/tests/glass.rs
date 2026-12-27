@@ -124,6 +124,30 @@ fn tight_corners_hold_the_light() {
     assert!(capsule > middle + 40, "{capsule} {middle}");
 }
 
+/// Where no light falls the rim is still a faint border, so the glass's whole
+/// shape is distinct: along the straight edges and round the dark corners.
+#[test]
+fn its_rim_is_a_faint_border_all_round() {
+    let (gpu, mut text, mut renderer) = setup();
+    let mut s = Scene::new(1.0);
+    s.quad(Quad::fill(
+        Rect::new(0.0, 0.0, W as f32, H as f32),
+        Color::rgba(0.1, 0.1, 0.1, 1.0),
+    ));
+    s.glass(Glass {
+        corner_radius: 6.0,
+        ..glass()
+    });
+    let img = renderer.snapshot(&gpu, &s, &mut text, (W, H), BLACK);
+    let body = px(&img, 100, 54)[1];
+    let lit = px(&img, 58, 41)[1];
+    // The middles of the top and bottom edges, and by the dark corners'
+    // arcs (about 30 over the glass without the border).
+    let rim = [(100, 41), (100, 66), (142, 41), (58, 66)].map(|(x, y)| px(&img, x, y)[1]);
+    assert!(rim.iter().all(|&e| e > body + 38), "{rim:?} {body}");
+    assert!(rim.iter().all(|&e| lit > e + 30), "{lit} {rim:?}");
+}
+
 /// A small square's light keeps to its corners too, its edges being too
 /// short for it to go as far along them as a wide one's, and tapers all
 /// along them: it has no end to see.
