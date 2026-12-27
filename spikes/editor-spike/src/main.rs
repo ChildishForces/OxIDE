@@ -2313,6 +2313,26 @@ mod verify {
                 }),
             ));
         }
+        // Its glass: hovered, pressed, let go, each in place.
+        for (name, k) in [
+            ("the floating button hovered", 0),
+            ("and pressed", 1),
+            ("and let go", 2),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                    let r = e.floating_button_rect().expect("shown");
+                    let p = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+                    match k {
+                        0 => t.mouse_moved(p),
+                        1 => t.mouse_down(p, MouseButton::Left, 1),
+                        _ => t.mouse_up(p, MouseButton::Left),
+                    };
+                }),
+            ));
+        }
         steps.push((
             "the floating button goes",
             Box::new(move |t: &mut WidgetTree| {

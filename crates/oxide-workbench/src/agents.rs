@@ -24,7 +24,8 @@ use oxide_acp::{
     SessionUpdate, SlashCommand, ToolCall, ToolContent,
 };
 use oxide_editor::EditorView;
-use oxide_render::{Color, Icon, Rect};
+use oxide_render::{Icon, Rect};
+use oxide_ui::kit::glass::{GLASS_OVERDRAW, GLASS_RADIUS, GlassLook};
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
 };
@@ -6040,7 +6041,7 @@ impl Agents {
                 tree.set_needs_layout();
             }
         }
-        // ↑ sends, outlined and dimmed with nothing to send (D-273).
+        // ↑ sends, dimmed with nothing to send (D-273).
         let nothing = c.attachments.is_empty()
             && tree
                 .get_mut_quiet::<EditorView>(c.composer)
@@ -7859,7 +7860,7 @@ fn chat_widgets(
             vec![("Jump to Latest".into(), theme::UI_TEXT.into())],
             move || jc.borrow_mut().push(ChatClick::JumpToLatest),
         )
-        .backed(),
+        .glass(false),
     );
     tree.set_hidden(jump, true);
     // The agent's question, when it asks one (D-322).
@@ -7992,7 +7993,7 @@ fn chat_widgets(
             Vec::new(),
             move || tc.borrow_mut().push(ChatClick::Stop),
         )
-        .filled(oxide_ui::theme::FILL_STRONG.get())
+        .glass(false)
         .titled("Stop")
         .tip("Stop"),
     );
@@ -8005,7 +8006,7 @@ fn chat_widgets(
             Vec::new(),
             move || sc.borrow_mut().push(ChatClick::Send),
         )
-        .filled(oxide_ui::theme::CHECKED.get())
+        .glass(true)
         .titled("Send")
         .tip("Send (Enter)"),
     );
@@ -8117,13 +8118,13 @@ struct FlatButton {
     pub icon: Option<Icon>,
     /// A ▾ after the text (a pill that opens a menu, D-272).
     trailing: Option<Icon>,
-    /// Always filled with this (the send button), else tinted on hover.
-    fill: Option<Color>,
-    /// On the island's colour when not filled, so what's under it doesn't
-    /// show through (Jump to Latest over the log's foot, D-535).
-    backed: bool,
-    /// Nothing to do yet (send with nothing typed, D-273): outlined, its
-    /// icon dimmed, clicks ignored.
+    /// Glass (Send, Stop, Jump to Latest over the log's foot), as
+    /// `Button` is, else tinted on hover; `Some(true)`: the default's blue.
+    glass: Option<bool>,
+    look: GlassLook,
+    pressed: bool,
+    /// Nothing to do yet (send with nothing typed, D-273): dimmed, clicks
+    /// ignored.
     disabled: bool,
     runs: Vec<(String, oxide_ui::theme::Paint)>,
     on_click: Box<dyn FnMut()>,
@@ -8152,8 +8153,9 @@ impl FlatButton {
         Self {
             icon,
             trailing: None,
-            fill: None,
-            backed: false,
+            glass: None,
+            look: GlassLook::default(),
+            pressed: false,
             disabled: false,
             runs,
             on_click: Box::new(f),
@@ -8183,16 +8185,15 @@ impl FlatButton {
         std::mem::replace(&mut self.disabled, disabled) != disabled
     }
 
-    /// On the island's colour (see [`FlatButton::backed`]).
-    fn backed(mut self) -> Self {
-        self.backed = true;
+    /// Glass, the default button's blue or plain.
+    fn glass(mut self, default: bool) -> Self {
+        self.glass = Some(default);
         self
     }
 
-    /// Filled with `color` (rounded), whether hovered or not.
-    fn filled(mut self, color: Color) -> Self {
-        self.fill = Some(color);
-        self
+    fn glass_at(&self, b: Rect) -> Option<oxide_render::Glass> {
+        let default = self.glass?;
+        Some(self.look.at(b, GLASS_RADIUS, default, !self.disabled))
     }
 
     fn titled(mut self, title: &str) -> Self {
@@ -8263,47 +8264,28 @@ impl Widget for FlatButton {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
-        match self.fill {
-            // Disabled: only an outline (Air's send with nothing typed).
-            Some(_) if self.disabled => {
-                cx.scene.quad(
-                    oxide_render::Quad::fill(b, Color::TRANSPARENT)
-                        .rounded(5.0)
-                        .border(1.0, oxide_ui::theme::FILL.get()),
-                );
+        let mut grown = false;
+        if self.glass.is_some() {
+            let live = !self.disabled;
+            if self
+                .look
+                .follow(cx.is_hovered() && live, self.pressed && live)
+            {
+                cx.set_needs_display_at(std::time::Instant::now() + theme::motion::FRAME);
             }
-            Some(c) => {
-                let c = if cx.is_hovered() {
-                    Color::rgba(c.r * 1.12, c.g * 1.12, c.b * 1.12, c.a)
-                } else {
-                    c
-                };
-                cx.scene.quad(oxide_render::Quad::fill(b, c).rounded(5.0));
-            }
-            None => {
-                if self.backed {
-                    // Outlined as the pills beside it are (D-536).
-                    let edge = if cx.is_hovered() {
-                        oxide_ui::theme::FILL
-                    } else {
-                        oxide_ui::theme::POPUP
-                    };
-                    cx.scene.quad(
-                        oxide_render::Quad::fill(b, oxide_ui::theme::BG.get())
-                            .rounded(6.0)
-                            .border(1.0, edge.get()),
-                    );
-                    if cx.is_hovered() {
-                        cx.scene.quad(
-                            oxide_render::Quad::fill(b, oxide_ui::theme::FILL.get()).rounded(6.0),
-                        );
-                    }
-                } else if cx.is_hovered() {
-                    cx.scene.quad(
-                        oxide_render::Quad::fill(b, oxide_ui::theme::FILL.get()).rounded(4.0),
-                    );
+            if let Some(glass) = self.glass_at(b) {
+                cx.scene.glass(glass);
+                // Its content grows with it, as one image (as `Button`'s).
+                if glass.grow > 0.0 {
+                    let mid = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+                    cx.scene
+                        .push_group_scaled(b, 1.0, (0.0, 0.0), 1.0 + glass.grow, mid);
+                    grown = true;
                 }
             }
+        } else if cx.is_hovered() {
+            cx.scene
+                .quad(oxide_render::Quad::fill(b, oxide_ui::theme::FILL.get()).rounded(4.0));
         }
         let mut x = b.x
             + if self.runs.is_empty() {
@@ -8327,6 +8309,19 @@ impl Widget for FlatButton {
             cx.text
                 .paint_icon(cx.scene, icon, (x, b.y + (b.h - 12.0) / 2.0), 12.0, 0.8);
         }
+        if grown {
+            cx.scene.pop_group();
+        }
+    }
+
+    /// Pressed, glass grows.
+    fn overdraw(&self) -> f32 {
+        self.glass.map_or(0.0, |_| GLASS_OVERDRAW)
+    }
+
+    /// Glass reads past its frame: anything changing there changes it.
+    fn backdrop_area(&self, frame: Rect) -> Option<Rect> {
+        self.glass_at(frame).map(|g| g.area())
     }
 
     fn event(&mut self, cx: &mut oxide_ui::kit::EventCx, event: &oxide_ui::kit::Event) -> bool {
@@ -8338,11 +8333,20 @@ impl Widget for FlatButton {
             }
             Event::MouseDown { .. } => {
                 if !self.disabled {
+                    if self.glass.is_some() {
+                        self.pressed = true;
+                        cx.set_needs_display();
+                    }
                     (self.on_click)();
                 }
                 true
             }
-            Event::MouseUp { .. } => true,
+            Event::MouseUp { .. } => {
+                if std::mem::take(&mut self.pressed) {
+                    cx.set_needs_display();
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -8656,6 +8660,22 @@ impl Widget for DiffView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Send is glass: the default's blue, plain and dimmed with nothing to
+    /// send; a flat button without `glass` has none to repaint with what's
+    /// around it.
+    #[test]
+    fn send_is_glass() {
+        let f = Rect::new(40.0, 40.0, 26.0, FLAT_H);
+        let mut send = FlatButton::new(None, Vec::new(), || {}).glass(true);
+        let ready = send.glass_at(f).unwrap();
+        assert_eq!(send.backdrop_area(f), Some(ready.area()));
+        assert!(send.set_disabled(true));
+        let idle = send.glass_at(f).unwrap();
+        assert!(idle.tint != ready.tint && idle.strength < ready.strength);
+        let flat = FlatButton::new(None, Vec::new(), || {});
+        assert_eq!((flat.backdrop_area(f), flat.overdraw()), (None, 0.0));
+    }
 
     /// A project in Agent Sessions shows its tile, as the title bar's
     /// project picker does: its initials on its colour, the same for the

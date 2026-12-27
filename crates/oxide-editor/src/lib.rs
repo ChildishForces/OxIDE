@@ -92,6 +92,12 @@ struct TextDrag {
     drop: Option<usize>,
 }
 
+/// What the floating button draws in: pressed, its glass grows.
+fn floating_drawn(r: Rect) -> Rect {
+    let m = GLASS_OVERDRAW;
+    Rect::new(r.x - m, r.y - m, r.w + 2.0 * m, r.h + 2.0 * m)
+}
+
 /// A button floating at the top right of an editor's text, under the
 /// problems widget (S22: IntelliJ's Load Cargo Changes): its icon, the
 /// tip shown beside it on hover, and the action a click performs.
@@ -129,6 +135,7 @@ const SNIPPET_STOP: theme::Token = theme::SNIPPET_STOP;
 use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
 use oxide_text::{Buffer, Motion, Selection};
 use oxide_ui::anim::Momentum;
+use oxide_ui::kit::glass::{GLASS_OVERDRAW, GLASS_RADIUS, GlassLook};
 use oxide_ui::kit::widgets::scrollbars::{self, Geometry, Scrollbars};
 use oxide_ui::kit::widgets::{DocRow, DocRowKind};
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget};
@@ -825,6 +832,8 @@ pub struct EditorView {
     /// Load Cargo Changes), and whether the mouse is on it.
     floating: Option<FloatingButton>,
     floating_hover: bool,
+    floating_pressed: bool,
+    floating_look: GlassLook,
     highlight: Highlighter,
     /// Styles for rows, pulled from `styles` when drawing (D-077),
     /// overriding `highlight`.
@@ -3027,6 +3036,8 @@ impl EditorView {
             lens: None,
             floating: None,
             floating_hover: false,
+            floating_pressed: false,
+            floating_look: GlassLook::default(),
             highlight,
             line_spans: HashMap::new(),
             restyle_all: false,
@@ -3554,7 +3565,7 @@ impl EditorView {
         }
         // What the level shows (D-590); the widget's counts may change.
         let widget = self.problems_widget();
-        let floating = self.floating_rect();
+        let floating = self.floating_rect().map(floating_drawn);
         let counts_before = self.problem_counts();
         self.all_diagnostics = diagnostics;
         let counts_changed = self.problem_counts() != counts_before;
@@ -3597,7 +3608,7 @@ impl EditorView {
             rects.extend(self.problems_widget());
             // The floating button moves with the widget.
             rects.extend(floating);
-            rects.extend(self.floating_rect());
+            rects.extend(self.floating_rect().map(floating_drawn));
         }
         if !changed.is_empty() {
             if let Some(t) = self.stripe_tip.take() {
@@ -3696,7 +3707,7 @@ impl EditorView {
             .into_iter()
             .chain(self.stripe_tip)
             .chain(self.lens.map(|l| l.1))
-            .chain(self.floating_rect())
+            .chain(self.floating_rect().map(floating_drawn))
             .chain(self.floating_tip_rect())
             .collect()
     }
@@ -3708,17 +3719,35 @@ impl EditorView {
         }
         let mut rects: Vec<Rect> = self
             .floating_rect()
+            .map(floating_drawn)
             .into_iter()
             .chain(self.floating_tip_rect())
             .collect();
         self.floating = button;
         self.floating_hover = false;
-        rects.extend(self.floating_rect());
+        self.floating_pressed = false;
+        rects.extend(self.floating_rect().map(floating_drawn));
         rects
+    }
+
+    /// Where it's shown.
+    pub fn floating_button_rect(&self) -> Option<Rect> {
+        self.floating_rect()
     }
 
     pub fn floating_button(&self) -> Option<&FloatingButton> {
         self.floating.as_ref()
+    }
+
+    fn damage_floating(&self, cx: &mut EventCx) {
+        if let Some(r) = self.floating_rect() {
+            cx.set_needs_display_in(floating_drawn(r));
+        }
+    }
+
+    /// It's glass, as `Button` is (D-1798335386).
+    fn floating_glass(&self, r: Rect) -> oxide_render::Glass {
+        self.floating_look.at(r, GLASS_RADIUS, false, true)
     }
 
     fn draw_floating(&mut self, cx: &mut DrawCx) {
@@ -3726,17 +3755,13 @@ impl EditorView {
             return;
         };
         let s = cx.scale;
-        cx.scene.push_layer();
-        let fill = if self.floating_hover {
-            theme::HOVER.get()
-        } else {
-            theme::POPUP.get()
-        };
-        cx.scene.quad(
-            Quad::fill(r, fill)
-                .rounded(5.0)
-                .border(1.0, theme::BORDER.get()),
-        );
+        if self
+            .floating_look
+            .follow(self.floating_hover, self.floating_pressed)
+        {
+            cx.set_needs_display_in_at(floating_drawn(r), Instant::now() + theme::motion::FRAME);
+        }
+        cx.scene.glass(self.floating_glass(r));
         let at = (
             ((r.x + (r.w - 16.0) / 2.0) * s).round() / s,
             ((r.y + (r.h - 16.0) / 2.0) * s).round() / s,
@@ -7763,6 +7788,12 @@ impl EditorView {
 }
 
 impl Widget for EditorView {
+    /// The floating button's glass reads past it: anything changing there
+    /// changes it.
+    fn backdrop_area(&self, _frame: Rect) -> Option<Rect> {
+        self.floating_rect().map(|r| self.floating_glass(r).area())
+    }
+
     /// As IntelliJ's: an I-beam over text, an arrow over the gutter,
     /// scrollbars and sticky headers, a pointing hand over a gutter icon, a
     /// line number (its breakpoint dot, D-243) or a ⌘-hovered link.
@@ -9441,6 +9472,8 @@ impl Widget for EditorView {
                 if let Some(b) = &self.floating {
                     cx.dispatch_action(b.action.clone());
                 }
+                self.floating_pressed = true;
+                self.damage_floating(cx);
                 true
             }
             Event::MouseDown { pos, .. } if self.widget_part(*pos).is_some() => {
@@ -9923,6 +9956,9 @@ impl Widget for EditorView {
                 self.column_anchor = None;
                 self.add_drag = None;
                 self.thumb_grab = None;
+                if std::mem::take(&mut self.floating_pressed) {
+                    self.damage_floating(cx);
+                }
                 if self.bars.release()
                     && let Some(bar) = self.h_bar_row()
                 {
