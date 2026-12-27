@@ -8295,8 +8295,14 @@ impl Widget for FlatButton {
             };
         if let Some(icon) = &self.icon {
             let alpha = if self.disabled { 0.4 } else { 1.0 };
-            cx.text
-                .paint_icon(cx.scene, icon, (x, b.y + (b.h - 16.0) / 2.0), 16.0, alpha);
+            let at = (x, b.y + (b.h - 16.0) / 2.0);
+            if self.glass == Some(true) && !self.disabled {
+                // Its own grey vanishes on the default's blue.
+                let c = theme::BUTTON_DEFAULT_TEXT.get();
+                cx.text.paint_icon_in(cx.scene, icon, at, 16.0, c);
+            } else {
+                cx.text.paint_icon(cx.scene, icon, at, 16.0, alpha);
+            }
             x += 16.0 + FLAT_GAP;
         }
         let lines = self.lines(cx.text, s).to_vec();
