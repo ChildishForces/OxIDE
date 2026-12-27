@@ -229,6 +229,53 @@ impl InternalError {
     pub fn summary(&self) -> &str {
         self.message.lines().next().unwrap_or("")
     }
+
+    /// Where it was, short enough to read: a library's file from its
+    /// package's folder (`name-1.2.0/src/a.rs:1:2`), not from the disk's
+    /// root.
+    pub fn place(&self) -> &str {
+        let l = self.location.as_str();
+        if let Some((_, rest)) = l.split_once("/registry/src/") {
+            return rest.split_once('/').map_or(rest, |(_, r)| r);
+        }
+        if let Some(rest) = l.strip_prefix("/rustc/") {
+            return rest.split_once('/').map_or(rest, |(_, r)| r);
+        }
+        l
+    }
+}
+
+/// The same error, however often it happened: the same message at the
+/// same place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ErrorGroup {
+    /// The last time it happened (what's shown, copied and reported).
+    pub latest: InternalError,
+    /// When it first happened.
+    pub first: String,
+    pub count: usize,
+}
+
+/// `errors` (oldest first) by error, the one that happened last first.
+pub fn groups(errors: Vec<InternalError>) -> Vec<ErrorGroup> {
+    let mut out: Vec<ErrorGroup> = Vec::new();
+    for e in errors.into_iter().rev() {
+        match out
+            .iter_mut()
+            .find(|g| g.latest.location == e.location && g.latest.message == e.message)
+        {
+            Some(g) => {
+                g.count += 1;
+                g.first = e.time;
+            }
+            None => out.push(ErrorGroup {
+                first: e.time.clone(),
+                latest: e,
+                count: 1,
+            }),
+        }
+    }
+    out
 }
 
 /// A message written on one line (`\n` and `\\`) read back.
@@ -421,5 +468,38 @@ mod tests {
             "aaaa\nbbbb\ncccc\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An error that keeps happening is one, with how often and since when;
+    /// the last to happen comes first.
+    #[test]
+    fn repeats_are_one_error() {
+        let e = |time: &str, message: &str, location: &str| InternalError {
+            file: time.into(),
+            time: time.into(),
+            thread: "main".into(),
+            message: message.into(),
+            location: location.into(),
+            backtrace: String::new(),
+        };
+        let g = groups(vec![
+            e("1", "a", "x.rs:1:1"),
+            e("2", "b", "x.rs:1:1"),
+            e("3", "a", "x.rs:1:1"),
+            e("4", "a", "y.rs:1:1"),
+            e("5", "a", "x.rs:1:1"),
+        ]);
+        let seen: Vec<_> = g
+            .iter()
+            .map(|g| (g.latest.time.as_str(), g.first.as_str(), g.count))
+            .collect();
+        assert_eq!(seen, [("5", "1", 3), ("4", "4", 1), ("2", "2", 1)]);
+        let place = |l: &str| e("1", "a", l).place().to_string();
+        assert_eq!(place("crates/a/src/b.rs:1:2"), "crates/a/src/b.rs:1:2");
+        assert_eq!(
+            place("/Users/me/registry/src/index-1/lib-1.2.0/src/b.rs:1:2"),
+            "lib-1.2.0/src/b.rs:1:2"
+        );
+        assert_eq!(place("/rustc/20dd/library/a.rs:1:2"), "library/a.rs:1:2");
     }
 }

@@ -1368,6 +1368,76 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
         steps.push(("outline: to its end", act(actions::MOVE_TO_END_OF_DOCUMENT)));
         steps.push(("outline: all closed", act(actions::COLLAPSE_ALL_REGIONS)));
     }
+    // Two-line rows (IDE Internal Errors): selected, hovered, scrolled by a
+    // pixel and by rows, focused and not (the second line's color changes).
+    {
+        use oxide_ui::kit::actions;
+        use std::cell::Cell;
+        let list: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let l = list.clone();
+        steps.push((
+            "two-line list: added",
+            Box::new(move |t: &mut WidgetTree| {
+                let doc = t.children(detail_scroll)[0];
+                let holder = t.add_child(
+                    doc,
+                    Panel::new(Style {
+                        size: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::Dimension::length(260.0),
+                            height: oxide_ui::kit::taffy::Dimension::length(200.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                t.detach(holder);
+                t.insert_at(doc, 0, holder);
+                let rows =
+                    ListView::new(40, |i| format!("Error {i}: longer than its row has room"))
+                        .details(|i| format!("file.rs:{i} · {i} times"));
+                l.set(Some(t.add_child(holder, rows)));
+            }),
+        ));
+        let act = |a: oxide_ui::kit::Action| {
+            let l = list.clone();
+            Box::new(move |t: &mut WidgetTree| {
+                t.set_focus(l.get());
+                t.perform_action(&a);
+            }) as Box<dyn Fn(&mut WidgetTree)>
+        };
+        let scroll = |dy: f32| {
+            let l = list.clone();
+            Box::new(move |t: &mut WidgetTree| {
+                let f = t.frame(l.get().unwrap());
+                t.scroll((f.x + 40.0, f.y + 60.0), 0.0, dy, true);
+            }) as Box<dyn Fn(&mut WidgetTree)>
+        };
+        steps.push(("two-line list: down a row", act(actions::MOVE_DOWN)));
+        steps.push(("two-line list: down another", act(actions::MOVE_DOWN)));
+        let l = list.clone();
+        steps.push((
+            "two-line list: hover",
+            Box::new(move |t: &mut WidgetTree| {
+                let f = t.frame(l.get().unwrap());
+                t.mouse_moved((f.x + 40.0, f.y + 10.0));
+            }),
+        ));
+        steps.push(("two-line list: scroll 1 px", scroll(1.0)));
+        steps.push(("two-line list: scroll 100.3 px", scroll(100.3)));
+        steps.push((
+            "two-line list: not focused",
+            Box::new(|t: &mut WidgetTree| t.set_focus(None)),
+        ));
+        let l = list.clone();
+        steps.push((
+            "two-line list: removed",
+            Box::new(move |t: &mut WidgetTree| {
+                let doc = t.children(detail_scroll)[0];
+                let holder = t.children(doc)[0];
+                assert!(t.is_descendant_or_self(l.get().unwrap(), holder));
+                t.remove(holder);
+            }),
+        ));
+    }
     // A list editor (D-782): selection, hover, rows added, removed and
     // edited (the list growing and shrinking under the table).
     {

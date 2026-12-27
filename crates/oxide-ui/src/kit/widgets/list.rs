@@ -15,6 +15,13 @@ use crate::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget};
 use crate::theme;
 
 pub const ROW_HEIGHT: f32 = 24.0;
+/// A row with a second line ([`ListView::details`]).
+pub const DETAIL_ROW_HEIGHT: f32 = 44.0;
+/// Between a row's edges and its text.
+const PAD_X: f32 = 12.0;
+/// A second line's size, and the room over it.
+const DETAIL_FONT_SIZE: f32 = 11.0;
+const DETAIL_GAP: f32 = 2.0;
 
 pub type RowText = Box<dyn Fn(usize) -> String>;
 pub type OnSelect = Box<dyn FnMut(&mut EventCx, usize)>;
@@ -46,6 +53,14 @@ pub struct ListView {
     rows: usize,
     row_text: RowText,
     row_styled: Option<RowStyled>,
+    /// Each row's second line, and the lines as shaped.
+    row_detail: Option<RowText>,
+    details: HashMap<usize, ShapedLine>,
+    /// The two-line row shaped to read on the focused selection.
+    on_accent: Option<usize>,
+    row_h: f32,
+    /// The width two-line rows were cut to.
+    cut_w: f32,
     on_select: Option<OnSelect>,
     /// A click on a row's checkbox (D-647).
     on_check: Option<OnSelect>,
@@ -71,6 +86,11 @@ impl ListView {
             rows,
             row_text: Box::new(row_text),
             row_styled: None,
+            row_detail: None,
+            details: HashMap::new(),
+            on_accent: None,
+            row_h: ROW_HEIGHT,
+            cut_w: 0.0,
             on_select: None,
             on_check: None,
             on_action: None,
@@ -94,6 +114,21 @@ impl ListView {
         let mut list = Self::new(rows, move |i| text(i).text);
         list.row_styled = Some(Box::new(move |i| row(i)));
         list
+    }
+
+    /// Two-line rows: `detail` gives each row's second line, smaller and
+    /// secondary (where and when an error was). Both lines are cut with "…"
+    /// where they're wider than the list.
+    pub fn details(mut self, detail: impl Fn(usize) -> String + 'static) -> Self {
+        self.row_detail = Some(Box::new(detail));
+        self.row_h = DETAIL_ROW_HEIGHT;
+        self
+    }
+
+    /// The shaped rows dropped (their text, colors, scale or room changed).
+    fn clear_shaped(&mut self) {
+        self.labels.clear();
+        self.details.clear();
     }
 
     /// Called with the row on Enter or a double-click.
@@ -121,8 +156,17 @@ impl ListView {
         actions: Vec<Action>,
         f: impl FnMut(&mut EventCx, &Action, Option<usize>) + 'static,
     ) -> Self {
-        self.on_action = Some((actions, Box::new(f)));
+        self.set_on_actions(actions, f);
         self
+    }
+
+    /// [`on_actions`](Self::on_actions) after it's built.
+    pub fn set_on_actions(
+        &mut self,
+        actions: Vec<Action>,
+        f: impl FnMut(&mut EventCx, &Action, Option<usize>) + 'static,
+    ) {
+        self.on_action = Some((actions, Box::new(f)));
     }
 
     /// A row's checkbox, if it has one (window px).
@@ -132,8 +176,8 @@ impl ListView {
         let rr = self.row_rect(b, row);
         let bs = super::CHECK_BOX;
         Some(Rect::new(
-            rr.x + 12.0 + r.indent,
-            rr.y + (ROW_HEIGHT - bs) / 2.0,
+            rr.x + PAD_X + r.indent,
+            rr.y + (self.row_h - bs) / 2.0,
             bs,
             bs,
         ))
@@ -154,7 +198,7 @@ impl ListView {
     /// closure (which typically reads shared, now-updated data).
     pub fn set_rows(&mut self, rows: usize) {
         self.rows = rows;
-        self.labels.clear();
+        self.clear_shaped();
         self.selected = None;
         self.hover = None;
         self.scroll = 0.0;
@@ -167,25 +211,25 @@ impl ListView {
     /// The rows' text changed (their colours, D-592): shaped again, the
     /// selection and scroll kept. Repaint the list after.
     pub fn refresh(&mut self) {
-        self.labels.clear();
+        self.clear_shaped();
     }
 
     fn row_rect(&self, b: Rect, row: usize) -> Rect {
         Rect::new(
             b.x,
-            b.y + row as f32 * ROW_HEIGHT - self.scroll,
+            b.y + row as f32 * self.row_h - self.scroll,
             b.w,
-            ROW_HEIGHT,
+            self.row_h,
         )
     }
 
     fn row_at(&self, b: Rect, y: f32) -> Option<usize> {
-        let row = ((y - b.y + self.scroll) / ROW_HEIGHT).floor();
+        let row = ((y - b.y + self.scroll) / self.row_h).floor();
         (row >= 0.0 && (row as usize) < self.rows).then_some(row as usize)
     }
 
     fn max_scroll(&self, b: Rect) -> f32 {
-        (self.rows as f32 * ROW_HEIGHT - b.h).max(0.0)
+        (self.rows as f32 * self.row_h - b.h).max(0.0)
     }
 
     fn scroll_to(&mut self, cx: &mut EventCx, y: f32) {
@@ -214,11 +258,11 @@ impl ListView {
         cx.set_needs_display_in(self.row_rect(b, row));
         self.selected = Some(row);
         // Keep it visible.
-        let top = row as f32 * ROW_HEIGHT;
+        let top = row as f32 * self.row_h;
         if top < self.scroll {
             self.scroll_to(cx, top);
-        } else if top + ROW_HEIGHT > self.scroll + b.h {
-            self.scroll_to(cx, top + ROW_HEIGHT - b.h);
+        } else if top + self.row_h > self.scroll + b.h {
+            self.scroll_to(cx, top + self.row_h - b.h);
         }
         cx.accessibility_changed();
         if let Some(f) = &mut self.on_select {
@@ -240,7 +284,7 @@ impl ListView {
 impl Widget for ListView {
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
-        self.labels.clear();
+        self.clear_shaped();
     }
 
     fn style(&self) -> Style {
@@ -262,12 +306,27 @@ impl Widget for ListView {
         let b = cx.bounds();
         let s = cx.scale;
         if self.label_scale != s {
-            self.labels.clear();
+            self.clear_shaped();
             self.label_scale = s;
         }
+        if self.row_detail.is_some() && self.cut_w != b.w {
+            self.clear_shaped();
+            self.cut_w = b.w;
+        }
+        // The secondary color is too faint on the focused selection.
+        let on_accent = self
+            .selected
+            .filter(|_| self.row_detail.is_some() && cx.is_focused() && cx.is_window_focused());
+        if self.on_accent != on_accent {
+            for row in [self.on_accent, on_accent].into_iter().flatten() {
+                self.labels.remove(&row);
+                self.details.remove(&row);
+            }
+            self.on_accent = on_accent;
+        }
         cx.scene.quad(Quad::fill(b, theme::PANEL.get()));
-        let first = (self.scroll / ROW_HEIGHT) as usize;
-        let count = (b.h / ROW_HEIGHT) as usize + 2;
+        let first = (self.scroll / self.row_h) as usize;
+        let count = (b.h / self.row_h) as usize + 2;
         let style = ui_style(theme::UI_FONT_SIZE);
         for row in first..(first + count).min(self.rows) {
             let r = self.row_rect(b, row);
@@ -315,6 +374,42 @@ impl Widget for ListView {
                 }
                 indent += super::CHECK_BOX + CHECK_GAP;
             }
+            if let Some(detail) = &self.row_detail {
+                let room = (r.w - 2.0 * PAD_X - indent).max(0.0);
+                let small = ui_style(DETAIL_FONT_SIZE);
+                let (accent, bright) = (on_accent == Some(row), theme::UI_TEXT.get());
+                let title = self.labels.entry(row).or_insert_with(|| {
+                    let (t, c) = (
+                        row_text(row),
+                        if accent { bright } else { theme::TEXT.get() },
+                    );
+                    let line = cx.text.shape_line(&t, &[], c, &style, s);
+                    if line.width / s > room {
+                        super::popup::elide(cx.text, &t, room, c, false, &style, s)
+                    } else {
+                        line
+                    }
+                });
+                let under = self.details.entry(row).or_insert_with(|| {
+                    let quiet = theme::UI_TEXT_SECONDARY.get();
+                    let (t, c) = (detail(row), if accent { bright } else { quiet });
+                    let line = cx.text.shape_line(&t, &[], c, &small, s);
+                    if line.width / s > room {
+                        super::popup::elide(cx.text, &t, room, c, false, &small, s)
+                    } else {
+                        line
+                    }
+                });
+                let (th, uh) = (title.height / s, under.height / s);
+                let y = r.y + (r.h - th - uh - DETAIL_GAP) / 2.0;
+                let x = r.x + PAD_X + indent;
+                cx.scene.push_clip(r);
+                cx.text.paint_line(cx.scene, title, (x, y));
+                cx.text
+                    .paint_line(cx.scene, under, (x, y + th + DETAIL_GAP));
+                cx.scene.pop_clip();
+                continue;
+            }
             let line = self.labels.entry(row).or_insert_with(|| match row_styled {
                 Some(f) => {
                     let r = f(row);
@@ -325,13 +420,16 @@ impl Widget for ListView {
                     .text
                     .shape_line(&row_text(row), &[], theme::TEXT.get(), &style, s),
             });
-            let y = r.y + (ROW_HEIGHT - line.height / s) / 2.0;
+            let y = r.y + (self.row_h - line.height / s) / 2.0;
             cx.scene.push_clip(r);
-            cx.text.paint_line(cx.scene, line, (r.x + 12.0 + indent, y));
+            cx.text
+                .paint_line(cx.scene, line, (r.x + PAD_X + indent, y));
             cx.scene.pop_clip();
         }
         if self.labels.len() > 4 * count + 128 {
             self.labels
+                .retain(|&k, _| k + 2 * count >= first && k <= first + 3 * count);
+            self.details
                 .retain(|&k, _| k + 2 * count >= first && k <= first + 3 * count);
         }
     }
@@ -400,7 +498,7 @@ impl Widget for ListView {
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
         use crate::kit::actions::*;
         let b = cx.bounds();
-        let page = ((b.h / ROW_HEIGHT) as usize).max(1);
+        let page = ((b.h / self.row_h) as usize).max(1);
         let last = self.rows.saturating_sub(1);
         let cur = self.selected.unwrap_or(0);
         let a = action;
@@ -485,7 +583,7 @@ impl Widget for ListView {
         cx.node.set_size_of_set(self.rows);
         cx.node.add_action(accesskit::Action::Focus);
         // Rows on screen, plus the selection, as virtual children.
-        let first = (self.scroll / ROW_HEIGHT) as usize;
+        let first = (self.scroll / self.row_h) as usize;
         let mut rows: Vec<usize> = (first..(first + 60).min(self.rows)).collect();
         if let Some(s) = self.selected
             && !rows.contains(&s)
@@ -494,7 +592,11 @@ impl Widget for ListView {
         }
         for row in rows {
             let mut n = accesskit::Node::new(accesskit::Role::ListBoxOption);
-            n.set_label((self.row_text)(row));
+            let text = (self.row_text)(row);
+            n.set_label(match &self.row_detail {
+                Some(d) => format!("{text}, {}", d(row)),
+                None => text,
+            });
             n.set_selected(self.selected == Some(row));
             if let Some(r) = self.row_styled.as_ref().map(|f| f(row))
                 && let Some(on) = r.check
@@ -534,4 +636,35 @@ impl Widget for ListView {
     }
 
     crate::impl_as_any!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::WidgetTree;
+
+    /// A row with a second line is taller: the row under the mouse, the
+    /// paging and the scrolling all go by its height.
+    #[test]
+    fn two_line_rows_are_hit_and_scrolled_by_their_height() {
+        let mut tree = WidgetTree::new();
+        let id =
+            tree.add(ListView::new(20, |i| format!("Row {i}")).details(|i| format!("under {i}")));
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((200.0, 4.0 * DETAIL_ROW_HEIGHT), 1.0, &mut text);
+        let at = (20.0, 2.5 * DETAIL_ROW_HEIGHT);
+        tree.mouse_down(at, crate::kit::MouseButton::Left, 1);
+        tree.mouse_up(at, crate::kit::MouseButton::Left);
+        let list = |t: &mut WidgetTree| {
+            let l = t.get_mut_quiet::<ListView>(id).unwrap();
+            (l.selected, l.scroll)
+        };
+        assert_eq!(list(&mut tree), (Some(2), 0.0));
+        tree.set_focus(Some(id));
+        tree.perform_action(&crate::kit::actions::PAGE_DOWN);
+        assert_eq!(list(&mut tree), (Some(6), 3.0 * DETAIL_ROW_HEIGHT));
+        tree.perform_action(&crate::kit::actions::MOVE_TO_END_OF_DOCUMENT);
+        assert_eq!(list(&mut tree), (Some(19), 16.0 * DETAIL_ROW_HEIGHT));
+    }
 }

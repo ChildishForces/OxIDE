@@ -35194,12 +35194,13 @@ impl Workbench {
         if self.analysis.power_save && shown("power_save") {
             segments.push(Segment::text("Power Save Mode"));
         }
-        // Internal errors not cleared (S21): counted again when one is
+        // Internal errors not cleared (S21), one that repeats counted once
+        // (D-1798400679): counted again when one is
         // recorded or cleared, only in a window that keeps its state.
         if self.persist {
             let v = logs::errors_version();
             if self.error_count.is_none_or(|(at, _)| at != v) {
-                self.error_count = Some((v, logs::errors().len()));
+                self.error_count = Some((v, logs::groups(logs::errors()).len()));
             }
         }
         if let Some((_, n)) = self.error_count.filter(|(_, n)| *n > 0 && shown("errors")) {

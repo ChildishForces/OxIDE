@@ -582,6 +582,7 @@ pub fn stories() -> Vec<Story> {
             dos: &[
                 "Use it for one column of uniform rows; a table for several columns.",
                 "Select on click and act on Enter or a double-click.",
+                "Give rows a second line (`details`) when a title alone can't tell them apart.",
             ],
             donts: &["Lay out a long list from widgets one per row."],
         },
@@ -2343,6 +2344,20 @@ fn lists(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
         holder,
         ListView::new(10_000, |i| format!("Row {i}"))
             .on_select(move |_, i| log(&r1, format!("List: row {i}"))),
+    );
+    let b = section(tree, doc, "Two lines, cut where they're too long");
+    let holder = tree.add_child(
+        b,
+        Panel::new(sized(260.0, 180.0)).border(1.0, theme::BORDER),
+    );
+    let r2 = cx.requests.clone();
+    tree.add_child(
+        holder,
+        ListView::new(40, |i| {
+            format!("Error {i}: what went wrong, in more words than fit")
+        })
+        .details(|i| format!("file.rs:{} · {} times", 10 * i + 7, i + 1))
+        .on_select(move |_, i| log(&r2, format!("List: row {i}"))),
     );
 }
 

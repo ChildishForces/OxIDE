@@ -36,6 +36,8 @@ pub struct Dialog {
     /// The buttons' row, and the option beside them ([`Dialog::option`]).
     row: Option<WidgetId>,
     option: Option<WidgetId>,
+    /// The content's widgets Tab stops at ([`Dialog::set_stops`]).
+    stops: Vec<WidgetId>,
     cancel: usize,
     /// Enter from anywhere in it presses this button (a form's OK; D-319),
     /// while it's enabled.
@@ -82,6 +84,7 @@ impl Dialog {
                 buttons: Vec::new(),
                 row: None,
                 option: None,
+                stops: Vec::new(),
                 cancel,
                 default,
                 default_enabled: true,
@@ -250,9 +253,24 @@ impl Dialog {
             .and_then(|d| d.buttons.get(i).copied())
     }
 
-    /// Move the focus to the next (or previous) button or option, wrapping.
+    /// The widgets in the content of the dialog shown as `overlay` that Tab
+    /// goes through before its buttons (a list, a text to scroll).
+    pub fn set_stops(tree: &mut WidgetTree, overlay: WidgetId, stops: Vec<WidgetId>) {
+        if let Some(d) = tree.get_mut_quiet::<Dialog>(overlay) {
+            d.stops = stops;
+        }
+    }
+
+    /// Move the focus to the next (or previous) of the content's stops, the
+    /// option and the buttons, wrapping.
     fn cycle(&self, cx: &mut EventCx, forward: bool) {
-        let stops: Vec<WidgetId> = self.option.iter().chain(&self.buttons).copied().collect();
+        let stops: Vec<WidgetId> = self
+            .stops
+            .iter()
+            .chain(&self.option)
+            .chain(&self.buttons)
+            .copied()
+            .collect();
         let n = stops.len();
         if n == 0 {
             return;
