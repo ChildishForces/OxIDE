@@ -124,42 +124,28 @@ fn tight_corners_hold_the_light() {
     assert!(capsule > middle + 40, "{capsule} {middle}");
 }
 
-/// The two corners facing neither way still catch a little light, so the
-/// button's shape is whole: more than the edges between, far less than the
-/// lit ones. A capsule's ends too.
+/// Where no light falls the rim is still a faint border, so the glass's whole
+/// shape is distinct: along the straight edges and round the dark corners.
 #[test]
-fn the_dark_corners_catch_a_little_light() {
+fn its_rim_is_a_faint_border_all_round() {
     let (gpu, mut text, mut renderer) = setup();
-    let mut shot = |corner_radius: f32| {
-        let mut s = Scene::new(1.0);
-        s.quad(Quad::fill(
-            Rect::new(0.0, 0.0, W as f32, H as f32),
-            Color::rgba(0.1, 0.1, 0.1, 1.0),
-        ));
-        s.glass(Glass {
-            corner_radius,
-            ..glass()
-        });
-        renderer.snapshot(&gpu, &s, &mut text, (W, H), BLACK)
-    };
-    let img = shot(6.0);
-    // The rim by the lit top left arc, the dark top right and bottom left
-    // ones, and the middle of the bottom edge.
-    let [lit, right, left, middle] =
-        [(58, 41), (142, 41), (58, 66), (100, 66)].map(|(x, y)| px(&img, x, y)[1]);
-    assert!(right.min(left) > middle + 8, "{right} {left} {middle}");
-    assert!(lit > right.max(left) + 30, "{lit} {right} {left}");
-    // A capsule's, where its ends face diagonally: the brightest pixel
-    // straight out from the end's middle.
-    let img = shot(14.0);
-    let ends = [(135, 53, 1, -1), (64, 54, -1, 1)].map(|(x, y, sx, sy)| {
-        let at = |k: i32| px(&img, (x + sx * k) as u32, (y + sy * k) as u32)[1];
-        (7..=10).map(at).max().unwrap()
+    let mut s = Scene::new(1.0);
+    s.quad(Quad::fill(
+        Rect::new(0.0, 0.0, W as f32, H as f32),
+        Color::rgba(0.1, 0.1, 0.1, 1.0),
+    ));
+    s.glass(Glass {
+        corner_radius: 6.0,
+        ..glass()
     });
-    // Against the glass itself (a diagonal's pixels are partly covered, a
-    // straight edge's aren't): about 15 over it without that light.
+    let img = renderer.snapshot(&gpu, &s, &mut text, (W, H), BLACK);
     let body = px(&img, 100, 54)[1];
-    assert!(ends.iter().all(|&e| e > body + 21), "{ends:?} {body}");
+    let lit = px(&img, 58, 41)[1];
+    // The middles of the top and bottom edges, and by the dark corners'
+    // arcs (about 30 over the glass without the border).
+    let rim = [(100, 41), (100, 66), (142, 41), (58, 66)].map(|(x, y)| px(&img, x, y)[1]);
+    assert!(rim.iter().all(|&e| e > body + 38), "{rim:?} {body}");
+    assert!(rim.iter().all(|&e| lit > e + 30), "{lit} {rim:?}");
 }
 
 /// A small square's light keeps to its corners too, its edges being too
@@ -185,10 +171,9 @@ fn a_small_squares_light_keeps_to_its_corners() {
         [(57, 41), (64, 41), (51, 47), (51, 54)].map(|(x, y)| px(&img, x, y)[1]);
     assert!(top > top_middle + 20, "{top} {top_middle}");
     assert!(left > left_middle + 20, "{left} {left_middle}");
-    // Down from the lit corner, and a little up again by the dark one.
     let edge: Vec<i32> = (57..=71).map(|x| px(&img, x, 41)[1]).collect();
     assert!(
-        edge.windows(2).all(|w| (-4..=14).contains(&(w[0] - w[1]))),
+        edge.windows(2).all(|w| (-1..=14).contains(&(w[0] - w[1]))),
         "{edge:?}"
     );
 }
