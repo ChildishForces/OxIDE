@@ -3376,13 +3376,12 @@ impl Agents {
                         ..row_style(6.0)
                     }),
                 );
-                // A split button: New Session, then ▾ (D-392, D-421).
+                // A glass split button: New Session, then ▾ (D-392, D-421).
                 let (c, m) = (clicks.clone(), clicks.clone());
                 let button = tree.add_child(
                     top,
                     oxide_ui::kit::widgets::Button::new("New Session")
                         .icon(oxide_ui::icons::tool_window_agents().clone())
-                        .outlined()
                         .size(oxide_ui::kit::widgets::ButtonSize::Compact)
                         .not_focusable()
                         .menu_titled("Choose the agent")
