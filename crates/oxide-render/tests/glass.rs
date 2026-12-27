@@ -124,8 +124,9 @@ fn tight_corners_hold_the_light() {
     assert!(capsule > middle + 40, "{capsule} {middle}");
 }
 
-/// A small square's light keeps to its corners too: its edges are too
-/// short for the light to go as far along them as a wide one's.
+/// A small square's light keeps to its corners too, its edges being too
+/// short for it to go as far along them as a wide one's, and tapers all
+/// along them: it has no end to see.
 #[test]
 fn a_small_squares_light_keeps_to_its_corners() {
     let (gpu, mut text, mut renderer) = setup();
@@ -144,8 +145,13 @@ fn a_small_squares_light_keeps_to_its_corners() {
     // the left edge's.
     let [top, top_middle, left, left_middle] =
         [(57, 41), (64, 41), (51, 47), (51, 54)].map(|(x, y)| px(&img, x, y)[1]);
-    assert!(top > top_middle + 40, "{top} {top_middle}");
-    assert!(left > left_middle + 40, "{left} {left_middle}");
+    assert!(top > top_middle + 20, "{top} {top_middle}");
+    assert!(left > left_middle + 20, "{left} {left_middle}");
+    let edge: Vec<i32> = (57..=71).map(|x| px(&img, x, 41)[1]).collect();
+    assert!(
+        edge.windows(2).all(|w| (-1..=14).contains(&(w[0] - w[1]))),
+        "{edge:?}"
+    );
 }
 
 /// Turned, the light leaves the top left for the top right; lit up, the
