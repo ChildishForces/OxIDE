@@ -719,14 +719,14 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
     // Search Everywhere's popup (D-081): results, single-row moves,
     // scrolling by keys and wheel, typing, tabs, closing.
     let mut steps = steps;
-    // Glass buttons: one fixed over the scrolling form, two beside each
-    // other in it. Each reads 20 px past its frame, so what moves or changes
+    // Glass buttons: one fixed over the scrolling form, one at its foot by
+    // the scroll bar (as a dialog's are), two beside each other in it. Each reads 20 px past its frame, so what moves or changes
     // near one, or near its neighbour, must repaint it.
     {
         use oxide_ui::kit::taffy::{LengthPercentageAuto, Position};
         use std::cell::Cell;
         use std::rc::Rc;
-        let ids: Rc<Cell<Option<[WidgetId; 3]>>> = Rc::default();
+        let ids: Rc<Cell<Option<[WidgetId; 4]>>> = Rc::default();
         let id = ids.clone();
         steps.push((
             "glass: added",
@@ -743,29 +743,31 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
                 );
                 t.detach(row);
                 t.insert_at(doc, 0, row);
-                let a = t.add_child(row, Button::new("Glass").glass());
-                let b = t.add_child(
-                    row,
-                    Button::new("Glass 2")
-                        .default_button()
-                        .glass_shaped(oxide_ui::kit::widgets::GlassShape::Rounded),
-                );
+                let a = t.add_child(row, Button::new("Glass").capsule());
+                let b = t.add_child(row, Button::new("Glass 2").default_button());
                 let pane = t.parent(detail_scroll).unwrap();
-                let fixed = t.add_child(
-                    pane,
-                    Panel::new(Style {
-                        position: Position::Absolute,
-                        inset: oxide_ui::kit::taffy::Rect {
-                            left: LengthPercentageAuto::length(150.0),
-                            right: LengthPercentageAuto::auto(),
-                            top: LengthPercentageAuto::length(260.0),
-                            bottom: LengthPercentageAuto::auto(),
-                        },
-                        ..Default::default()
-                    }),
-                );
-                let over = t.add_child(fixed, Button::new("Over it").glass());
-                id.set(Some([a, b, over]));
+                let mut fixed = |left, top, right, bottom, title: &str| {
+                    let at = |v: Option<f32>| {
+                        v.map_or(LengthPercentageAuto::auto(), LengthPercentageAuto::length)
+                    };
+                    let holder = t.add_child(
+                        pane,
+                        Panel::new(Style {
+                            position: Position::Absolute,
+                            inset: oxide_ui::kit::taffy::Rect {
+                                left: at(left),
+                                right: at(right),
+                                top: at(top),
+                                bottom: at(bottom),
+                            },
+                            ..Default::default()
+                        }),
+                    );
+                    t.add_child(holder, Button::new(title).capsule())
+                };
+                let over = fixed(Some(150.0), Some(260.0), None, None, "Over it");
+                let foot = fixed(None, None, Some(4.0), Some(4.0), "At its foot");
+                id.set(Some([a, b, over, foot]));
             }),
         ));
         for (name, dy) in [
@@ -805,7 +807,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
         steps.push((
             "glass: focus, by the keyboard",
             Box::new(move |t: &mut WidgetTree| {
-                let [a, _, over] = id.get().unwrap();
+                let [a, _, over, _] = id.get().unwrap();
                 let f = t.frame(over);
                 t.mouse_up((f.x + 20.0, f.y + 10.0), MouseButton::Left);
                 t.set_focus(Some(a));
@@ -814,8 +816,8 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
         steps.push((
             "glass: removed",
             Box::new(move |t: &mut WidgetTree| {
-                let [a, _, over] = ids.get().unwrap();
-                for id in [a, over] {
+                let [a, _, over, foot] = ids.get().unwrap();
+                for id in [a, over, foot] {
                     let holder = t.parent(id).unwrap();
                     t.remove(holder);
                 }

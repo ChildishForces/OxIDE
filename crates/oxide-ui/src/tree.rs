@@ -2931,18 +2931,14 @@ impl TreeView {
         // what's under it, so the blit repaints those strips whole anyway,
         // with the band it carries their blurred pixels into (`dy` past
         // them); a column touching them would merge everything into one.
-        // A blurred strip repaints across the full width (the column
-        // too), merged with what touches it: the band the blit carries it
-        // into while that overlaps it (`|dy|` up to its height), or else
-        // the strip the move exposes beside it. Under an opaque header
-        // (nothing carried, the exposed strip below the hairline) the
-        // column repaints from the header down.
+        // The foot repaints across the full width (the column too), merged
+        // with what touches it: the band the blit carries it into while
+        // that overlaps it (`|dy|` up to its height), or else the strip the
+        // move exposes beside it. The header's own strip joins without
+        // merging (`widen_damage_for_backdrops`), so the column repaints
+        // from the header down.
         let col = self.bar_column();
         let lead = self.lead();
-        let mut top = lead;
-        if lead > 0.0 && !self.hairline && dy > 0.0 {
-            top = if dy <= lead { lead + dy } else { dy };
-        }
         let mut bottom = 0.0;
         if foot_showed {
             let inset = self.inset_bottom;
@@ -2957,9 +2953,9 @@ impl TreeView {
         }
         cx.set_needs_display_in(Rect::new(
             col.x,
-            col.y + top,
+            col.y + lead,
             col.w,
-            (col.h - top - bottom).max(0.0),
+            (col.h - lead - bottom).max(0.0),
         ));
     }
 

@@ -145,14 +145,21 @@ fn catches(f: f32) -> f32 {
 }
 
 // The light the four corners catch, at `p`: each by the way it faces, as
-// far along the edges as 10 logical px past its arc. `inner` is the arcs'
-// centres. Summed, so it's smooth where the nearest corner changes.
+// far along the edges as 10 logical px past its arc. On a glass near square
+// (an icon button) that would light its short edges from end to end: there it
+// tapers all along them instead, by the angle from the corner seen from the
+// middle, and turns into the other by twice as wide as tall. `inner` is the
+// arcs' centres. Summed, so it's smooth where the nearest corner changes.
 fn corners(p: vec2<f32>, inner: vec2<f32>, radius: f32, light: vec2<f32>, s: f32) -> f32 {
+    let size = inner + radius;
+    let wide = smoothstep(1.0, 2.0, max(size.x, size.y) / max(min(size.x, size.y), 1.0));
+    let from_middle = p / max(length(p), 1e-4);
     var sum = 0.0;
     for (var i = 0u; i < 4u; i++) {
         let way = vec2<f32>(f32(i & 1u), f32(i >> 1u)) * 2.0 - 1.0;
         let past = max(length(p - way * inner) - radius, 0.0) / (10.0 * s);
-        sum += catches(dot(way, light) * 0.70711) * exp(-past * past);
+        let taper = pow(max(dot(from_middle, normalize(way * size)), 0.0), 5.0);
+        sum += catches(dot(way, light) * 0.70711) * mix(taper, exp(-past * past), wide);
     }
     return sum;
 }

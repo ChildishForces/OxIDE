@@ -122,7 +122,7 @@ background = "#1c1d20b3"
 hover = "#303238b3"
 pressed = "#484b53b8"
 default_pressed = "#5e95ff"
-highlight = "#ffffffcc"
+highlight = "#ffffff8f"
 outline = "#00000059"
 
 [field]

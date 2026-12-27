@@ -917,9 +917,11 @@ def main():
             # computer's language (D-1063). Rust analyzed by rust-analyzer,
             # installed with Rust, as the pictures show it: Rust Glancer,
             # the default (D-1071), would first ask to download (D-1074).
+            # No notice of a newer toolchain than this computer's.
             settings = (
                 f'[appearance]\ntheme = "{THEMES[theme]}"\nlanguage = "en-US"\n'
-                '[rust]\nserver = "rust-analyzer"\n' + shot.get("settings", "")
+                '[rust]\nserver = "rust-analyzer"\ntoolchain.check_updates = false\n'
+                + shot.get("settings", "")
             )
             # Tools as OxIDE keeps them once downloaded, shared.
             for tool in shot.get("tools", []):
