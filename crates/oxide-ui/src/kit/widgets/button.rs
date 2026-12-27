@@ -1,5 +1,7 @@
-//! A push button (`NSButton`). Click, Space or Enter fires `on_click`; from
-//! the keyboard or accessibility it's drawn pressed for a moment too.
+//! A push button (`NSButton`). Click, Space or Enter fires `on_click`.
+//! Space presses it as the mouse does: drawn pressed while it's down, and
+//! clicked as it's let go. Enter and accessibility click at once, and it's
+//! drawn pressed for a moment.
 //!
 //! It's frosted glass (D-1798329864): what's under it shows through,
 //! blurred, and its edge takes the colours around it (within
@@ -98,7 +100,9 @@ pub struct Button {
     pressed: bool,
     /// A press on the action is being tracked (it may leave and return).
     tracking: bool,
-    /// Clicked without the mouse: drawn pressed until then.
+    /// Space is down on it: drawn pressed, and clicked as it's let go.
+    held: bool,
+    /// Clicked by Enter or accessibility: drawn pressed until then.
     flash: Option<Instant>,
     shaped: Option<(f32, Color, ShapedLine)>,
     /// Its focus border (D-276).
@@ -128,6 +132,7 @@ impl Button {
             menu_title: "More".into(),
             pressed: false,
             tracking: false,
+            held: false,
             flash: None,
             shaped: None,
             focus: Default::default(),
@@ -166,6 +171,7 @@ impl Button {
         self.pressed = false;
         self.tracking = false;
         self.flash = None;
+        self.held = false;
         true
     }
 
@@ -210,6 +216,7 @@ impl Button {
             self.pressed = false;
             self.tracking = false;
             self.flash = None;
+            self.held = false;
         }
         changed
     }
@@ -324,7 +331,7 @@ impl Button {
         }
     }
 
-    /// A click from the keyboard or accessibility: it acts at once, and is
+    /// A click from Enter or accessibility: it acts at once, and is
     /// drawn pressed for a moment, as `NSButton`'s `performClick:` does
     /// (a held key's repeats keep it pressed).
     fn key_click(&mut self, cx: &mut EventCx) {
@@ -446,7 +453,9 @@ impl Widget for Button {
         if let Some(until) = self.flash {
             cx.set_needs_display_at(until);
         }
-        let pressed = self.pressed || self.flash.is_some();
+        // In the background its release never comes.
+        self.held &= cx.is_window_focused();
+        let pressed = self.pressed || self.held || self.flash.is_some();
         let radius = self.radius();
         // The outline, and the divider's colour.
         let mut grown = false;
@@ -627,10 +636,30 @@ impl Widget for Button {
             // Space is not a command (it's unmapped), so it arrives raw.
             Event::KeyDown(k) if matches!(k.logical_key, Key::Named(NamedKey::Space)) => {
                 // Taken while loading too, so it doesn't reach the window.
-                self.key_click(cx);
+                // A repeat isn't a press: held since before it had the
+                // focus, it does nothing.
+                if self.live() && !k.repeat {
+                    self.held = true;
+                    if !self.outlined {
+                        cx.set_needs_display();
+                    }
+                }
+                true
+            }
+            Event::KeyUp(Key::Named(NamedKey::Space)) => {
+                if std::mem::take(&mut self.held) {
+                    if !self.outlined {
+                        cx.set_needs_display();
+                    }
+                    self.click(cx);
+                }
                 true
             }
             Event::FocusGained | Event::FocusLost => {
+                // Space let go elsewhere doesn't click it.
+                if std::mem::take(&mut self.held) && !self.outlined {
+                    cx.set_needs_display();
+                }
                 // The focus ring extends 2 px outside the frame.
                 let b = cx.bounds();
                 cx.set_needs_display_in(Rect::new(b.x - 3.0, b.y - 3.0, b.w + 6.0, b.h + 6.0));
@@ -910,6 +939,54 @@ mod tests {
         tree.perform_action(&actions::INSERT_NEWLINE);
         assert_eq!(*hits.borrow(), 1);
         assert!(tree.get_mut::<Button>(id).unwrap().flash.is_none());
+    }
+
+    /// Space down only shows the press; let go, it clicks, once. Without
+    /// the focus (or enabled) any more it doesn't, nor does a release whose
+    /// press went elsewhere.
+    #[test]
+    fn space_clicks_as_its_let_go() {
+        let space = winit::keyboard::Key::Named(NamedKey::Space);
+        let hits = Rc::new(RefCell::new(0));
+        let h = hits.clone();
+        let b = Button::new("Run").on_click(move |_| *h.borrow_mut() += 1);
+        let mut tree = WidgetTree::new();
+        let (id, mut ts) = one(&mut tree, b);
+        let mut scene = oxide_render::Scene::new(2.0);
+        let mut pressed = |tree: &mut WidgetTree| {
+            scene.clear(2.0);
+            tree.invalidate(tree.frame(id));
+            tree.paint(&mut scene, &mut ts);
+            tree.get_mut::<Button>(id).unwrap().look.press.on
+        };
+        // Its key down (a `KeyEvent` can't be made here).
+        let hold = |tree: &mut WidgetTree| tree.get_mut::<Button>(id).unwrap().held = true;
+        tree.set_focus(Some(id));
+        tree.key_released(&space);
+        assert_eq!(*hits.borrow(), 0, "pressed elsewhere");
+        hold(&mut tree);
+        assert!(pressed(&mut tree));
+        assert_eq!(*hits.borrow(), 0, "not until it's let go");
+        tree.key_released(&winit::keyboard::Key::Named(NamedKey::Shift));
+        assert!(pressed(&mut tree), "another key's release");
+        assert!(tree.key_released(&space));
+        assert!(!pressed(&mut tree));
+        tree.key_released(&space);
+        assert_eq!(*hits.borrow(), 1);
+
+        hold(&mut tree);
+        tree.set_focus(None);
+        tree.set_focus(Some(id));
+        tree.key_released(&space);
+        hold(&mut tree);
+        tree.set_window_focused(false);
+        assert!(!pressed(&mut tree));
+        tree.set_window_focused(true);
+        tree.key_released(&space);
+        hold(&mut tree);
+        tree.get_mut::<Button>(id).unwrap().set_enabled(false);
+        tree.key_released(&space);
+        assert_eq!(*hits.borrow(), 1, "canceled");
     }
 
     /// Any variant can be split: a press on the ▾ opens the menu at once

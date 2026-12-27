@@ -3112,6 +3112,18 @@ impl WidgetTree {
         handled
     }
 
+    /// A key let go: to the first responder, no further. It isn't typing or
+    /// a command, so it leaves tooltips and overlays be.
+    pub fn key_released(&mut self, key: &winit::keyboard::Key) -> bool {
+        let Some(focus) = self.focus else {
+            return false;
+        };
+        let handled = self.send(focus, &Event::KeyUp(key.clone()));
+        self.apply_focus();
+        self.apply_pending_close();
+        handled
+    }
+
     /// Move focus to the next (or previous) focusable widget in tree order,
     /// AppKit's key view loop.
     pub fn focus_next(&mut self, reverse: bool) {
