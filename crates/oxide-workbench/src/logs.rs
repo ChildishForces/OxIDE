@@ -249,6 +249,22 @@ fn unescape(v: &str) -> String {
     out
 }
 
+thread_local! {
+    /// This thread is in [`contained`].
+    static CONTAINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f`, whose panics are expected and recovered from (a library's
+/// assertion on text it didn't foresee): `None` if it did. The panic goes
+/// to the log, but isn't an internal error for the user to report
+/// (D-1798401399). For panics on this thread only.
+pub fn contained<R>(f: impl FnOnce() -> R) -> Option<R> {
+    let outer = CONTAINED.replace(true);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    CONTAINED.set(outer);
+    r.ok()
+}
+
 /// Record panics as internal errors (and still print them as Rust does),
 /// waking `waker` when one is.
 pub fn install_panic_hook(waker: Option<oxide_ui::Waker>) {
@@ -263,6 +279,9 @@ pub fn install_panic_hook(waker: Option<oxide_ui::Waker>) {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             previous(info);
+            if CONTAINED.get() {
+                return;
+            }
             let message = info
                 .payload()
                 .downcast_ref::<&str>()
@@ -382,6 +401,26 @@ mod tests {
         assert!(pending.is_empty());
         let s = now_stamp();
         assert_eq!((s.len(), &s[4..5], &s[13..14]), (23, "-", ":"));
+    }
+
+    /// A contained panic is told apart while it unwinds, and only then.
+    #[test]
+    fn contained_panics_are_caught_and_marked() {
+        struct Seen<'a>(&'a std::cell::Cell<bool>);
+        impl Drop for Seen<'_> {
+            fn drop(&mut self) {
+                self.0.set(CONTAINED.get());
+            }
+        }
+        let during = std::cell::Cell::new(false);
+        let r = contained(|| {
+            let _seen = Seen(&during);
+            assert_eq!(contained(|| 1), Some(1));
+            panic!("expected by this test");
+        });
+        assert_eq!(r, None::<()>);
+        assert!(during.get());
+        assert!(!CONTAINED.get(), "the next panic is an error again");
     }
 
     #[test]
