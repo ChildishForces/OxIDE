@@ -499,7 +499,7 @@ impl NewProjectDialog {
                     return match result {
                         Ok(()) => {
                             if git && !dir.join(".git").exists() {
-                                let _ = oxide_git::cli::git(&dir, &["init", "-q"]);
+                                let _ = oxide_git::cli::init(&dir);
                             }
                             let _ = crate::trust::trust_project(&dir);
                             tree.close_overlay(self.overlay);
@@ -594,7 +594,7 @@ pub fn create(dir: &Path, template: &ProjectTemplate, name: &str, git: bool) -> 
         std::fs::write(&path, text).map_err(|e| format!("Can't write {rel}: {e}"))?;
     }
     if git {
-        let _ = oxide_git::cli::git(dir, &["init", "-q"]);
+        let _ = oxide_git::cli::init(dir);
     }
     Ok(())
 }

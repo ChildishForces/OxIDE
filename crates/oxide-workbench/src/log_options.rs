@@ -192,39 +192,25 @@ impl Workbench {
     /// When each listed commit was committed (Show Commit Timestamp), off
     /// the UI thread.
     pub(crate) fn load_commit_times(&mut self) {
-        if !self.settings.bool(COMMIT_TIME_KEY) || self.git.repo.is_none() {
+        if !self.settings.bool(COMMIT_TIME_KEY) {
             return;
         }
         for root in self.git.roots() {
-            self.git.spawn_at(&root, |root| {
-                let out = oxide_git::cli::git(root, &["log", "--all", "-n2000", "--format=%H %ct"]);
-                git::Done::CommitTimes(
-                    out.unwrap_or_default()
-                        .lines()
-                        .filter_map(|l| {
-                            let (id, t) = l.split_once(' ')?;
-                            Some((id.to_string(), t.trim().parse().ok()?))
-                        })
-                        .collect(),
-                )
+            self.git.spawn_repo(&root, |repo| {
+                let times = repo.commit_times(2000).unwrap_or_default();
+                git::Done::CommitTimes(times.into_iter().collect())
             });
         }
     }
 
     /// The user's email (Highlight ▸ My Commits), read once.
     pub(crate) fn load_log_user(&mut self) {
-        if self.git.repo.is_none() || self.log_user_asked {
+        if self.git.vcs().is_none() || self.log_user_asked {
             return;
         }
         self.log_user_asked = true;
-        self.git.spawn(|root| {
-            git::Done::LogUser(
-                oxide_git::cli::git(root, &["config", "user.email"])
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string(),
-            )
-        });
+        self.git
+            .spawn_primary(|repo| git::Done::LogUser(repo.user_email().unwrap_or_default()));
     }
 
     /// A file selected in a changes tree: its diff in the preview tab,

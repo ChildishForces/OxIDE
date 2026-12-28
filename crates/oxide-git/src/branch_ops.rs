@@ -202,6 +202,13 @@ pub fn rebase_onto(root: &Path, onto: &str, remote: bool) -> Result<String, Stri
     })
 }
 
+/// Check out local branch `name`, then rebase it onto the remote branch
+/// `onto`.
+pub fn switch_and_rebase(root: &Path, name: &str, onto: &str) -> Result<String, String> {
+    git(root, &["switch", name])?;
+    rebase_onto(root, onto, true)
+}
+
 /// Merge `from` into the current branch.
 pub fn merge(root: &Path, from: &str, remote: bool) -> Result<String, String> {
     preserving(root, "Local changes saved before merge", || {

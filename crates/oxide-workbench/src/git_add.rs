@@ -238,21 +238,9 @@ impl Workbench {
 
     /// `git add -f` (ignored files), each in its repository.
     fn git_force_add(&mut self, paths: Vec<PathBuf>) {
-        let mut by_root: Vec<(PathBuf, Vec<String>)> = Vec::new();
-        for p in &paths {
-            let Some((root, rel)) = self.root_rel(p) else {
-                continue;
-            };
-            match by_root.iter_mut().find(|(r, _)| *r == root) {
-                Some((_, v)) => v.push(rel),
-                None => by_root.push((root, vec![rel])),
-            }
-        }
-        for (root, rels) in by_root {
+        for (root, files) in self.by_root(&paths) {
             self.git.run_at(&root, "Add to Git", move |root| {
-                let mut args = vec!["add", "-f", "--"];
-                args.extend(rels.iter().map(String::as_str));
-                oxide_git::cli::git(root, &args).map(|_| String::new())
+                oxide_git::stage::add_ignored(root, &files).map(|()| String::new())
             });
         }
     }

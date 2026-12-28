@@ -54,6 +54,17 @@ pub fn parse_status(root: &Path, out: &str) -> Vec<StageEntry> {
     entries
 }
 
+/// Add ignored files all the same (`git add -f`).
+pub fn add_ignored(root: &Path, paths: &[PathBuf]) -> Result<(), String> {
+    let paths: Vec<String> = paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let mut args = vec!["add", "-f", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    git(root, &args).map(drop)
+}
+
 /// Every changed file's staged and unstaged state.
 pub fn status(root: &Path) -> Result<Vec<StageEntry>, String> {
     let out = crate::cli::git_unlogged(

@@ -99,6 +99,9 @@ pub struct Updated {
 ///
 /// [`Repository::remote`]: crate::Repository::remote
 pub trait Remote {
+    /// The servers set up, by name, and their addresses.
+    fn addresses(&self) -> Result<Vec<(String, String)>, String>;
+
     /// Ask the remotes what's new. The working files stay as they are.
     fn fetch(&self) -> Result<String, String>;
 

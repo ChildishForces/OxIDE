@@ -180,3 +180,26 @@ pub fn combined_files(
         })
         .collect())
 }
+
+/// [`Repository::commit_text`](crate::Repository::commit_text) from the
+/// commit found and its changes as a patch.
+pub(crate) fn commit_text(
+    found: Vec<Commit>,
+    patch: impl FnOnce(&Commit) -> Result<String, String>,
+) -> Result<String, String> {
+    let commit = found.into_iter().next().ok_or("No such commit")?;
+    let patch = patch(&commit)?;
+    let message: Vec<String> = commit
+        .message
+        .lines()
+        .map(|l| format!("    {l}").trim_end().to_string())
+        .collect();
+    Ok(format!(
+        "commit {}\nAuthor: {} <{}>\nDate:   {}\n\n{}\n\n{patch}",
+        commit.id,
+        commit.author,
+        commit.email,
+        crate::time_as("d MMM yyyy HH:mm:ss", commit.time, commit.offset),
+        message.join("\n"),
+    ))
+}

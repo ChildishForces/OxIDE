@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use oxide_git::files;
 use oxide_render::{Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{self, Dimension, Style};
 use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow, ui_style};
@@ -40,7 +41,7 @@ impl Entry {
         );
         let shown = tilde(&path);
         let exists = path.is_dir();
-        let branch = if exists { git_branch(&path) } else { None };
+        let branch = if exists { files::branch(&path) } else { None };
         Self {
             path,
             name,
@@ -56,70 +57,6 @@ impl Entry {
             || self.name.to_lowercase().contains(query)
             || self.shown.to_lowercase().contains(query)
     }
-}
-
-/// The Git folder of the repository at `dir`: `.git`, or where a
-/// worktree's `.git` file points.
-pub fn git_dir(dir: &Path) -> Option<PathBuf> {
-    let dot = dir.join(".git");
-    if dot.is_dir() {
-        return Some(dot);
-    }
-    let text = std::fs::read_to_string(&dot).ok()?;
-    let to = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
-    let p = PathBuf::from(to);
-    Some(if p.is_absolute() { p } else { dir.join(p) })
-}
-
-/// The branch checked out at `dir` (S24), from its `HEAD` file alone (no
-/// process): the branch's name, or a detached `HEAD`'s short hash.
-pub fn git_branch(dir: &Path) -> Option<String> {
-    let head = std::fs::read_to_string(git_dir(dir)?.join("HEAD")).ok()?;
-    let head = head.trim();
-    match head.strip_prefix("ref: refs/heads/") {
-        Some(b) => Some(b.to_string()),
-        None => (head.len() >= 7).then(|| head[..7].to_string()),
-    }
-}
-
-/// The repository's local branches (S24), from its refs and
-/// `packed-refs` (no process); a worktree's from its common folder.
-pub fn git_branches(dir: &Path) -> Vec<String> {
-    let Some(g) = git_dir(dir) else {
-        return Vec::new();
-    };
-    let common = std::fs::read_to_string(g.join("commondir"))
-        .ok()
-        .map(|c| {
-            let p = PathBuf::from(c.trim());
-            if p.is_absolute() { p } else { g.join(p) }
-        })
-        .unwrap_or(g);
-    let mut out = Vec::new();
-    let heads = common.join("refs/heads");
-    let mut stack = vec![heads.clone()];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if let Ok(rel) = p.strip_prefix(&heads) {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    if let Ok(packed) = std::fs::read_to_string(common.join("packed-refs")) {
-        for l in packed.lines() {
-            if let Some((_, r)) = l.split_once(' ')
-                && let Some(b) = r.strip_prefix("refs/heads/")
-            {
-                out.push(b.to_string());
-            }
-        }
-    }
-    out.sort();
-    out.dedup();
-    out
 }
 
 /// `path` with the home folder as `~`.
@@ -233,12 +170,12 @@ impl RowMenu {
         // Its repository's (S24): Update, its branches, a new one, a new
         // worktree.
         let current = if exists && git {
-            git_branch(&path)
+            files::branch(&path)
         } else {
             None
         };
         let branches = if current.is_some() {
-            git_branches(&path)
+            files::branches(&path).0
         } else {
             Vec::new()
         };
@@ -372,7 +309,7 @@ impl RecentList {
     /// `path`'s branch read again (S24: after a checkout), and shown.
     pub fn refresh_branch(&mut self, path: &Path) {
         for e in self.all.iter_mut().filter(|e| e.path == path) {
-            e.branch = git_branch(path);
+            e.branch = files::branch(path);
         }
         self.shaped.iter_mut().for_each(|s| *s = None);
     }
@@ -824,8 +761,8 @@ mod tests {
         git(&dir, &["branch", "feature/x"]);
         git(&dir, &["pack-refs", "--all"]);
         git(&dir, &["branch", "later"]);
-        assert_eq!(git_branch(&dir).as_deref(), Some("main"));
-        assert_eq!(git_branches(&dir), ["feature/x", "later", "main"]);
+        assert_eq!(files::branch(&dir).as_deref(), Some("main"));
+        assert_eq!(files::branches(&dir).0, ["feature/x", "later", "main"]);
         // A worktree: its own HEAD, the repository's branches.
         let wt = dir.with_extension("wt");
         let _ = std::fs::remove_dir_all(&wt);
@@ -833,8 +770,8 @@ mod tests {
             &dir,
             &["worktree", "add", "-q", wt.to_str().unwrap(), "later"],
         );
-        assert_eq!(git_branch(&wt).as_deref(), Some("later"));
-        assert_eq!(git_branches(&wt).len(), 3);
+        assert_eq!(files::branch(&wt).as_deref(), Some("later"));
+        assert_eq!(files::branches(&wt).0.len(), 3);
         assert_eq!(Entry::new(dir.clone()).branch.as_deref(), Some("main"));
         // The menu: Checkout a branch, New Worktree….
         let mut tree = WidgetTree::new();

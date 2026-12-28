@@ -14,7 +14,7 @@ use oxide_vcs::{
 
 use oxide_vcs::merge::{Conflict, Conflicted, Merging, Resolution};
 
-use crate::{Repo, blame, branch_ops, cli, err, history, merge, push, refs, stage};
+use crate::{Repo, blame, branch_ops, cli, err, history, merge, push, refs, remotes, stage};
 
 /// Said for a file outside the repository.
 const OUTSIDE: &str = "not in the repository";
@@ -28,6 +28,10 @@ fn name(at: &Revision) -> &str {
 }
 
 impl Repository for Repo {
+    fn system(&self) -> &'static str {
+        "Git"
+    }
+
     fn root(&self) -> &Path {
         &self.root
     }
@@ -162,6 +166,24 @@ impl Repository for Repo {
         cli::changed_since(&self.root, name(at), scope)
     }
 
+    fn commit_text(&self, id: &str) -> Result<String, String> {
+        let args = ["show", "--stat", "--patch", "--format=fuller", id];
+        cli::git(&self.root, &args)
+    }
+
+    fn changed_lately(&self, seconds: i64) -> Result<Vec<PathBuf>, String> {
+        cli::changed_lately(&self.root, seconds)
+    }
+
+    fn commit_times(&self, limit: usize) -> Result<Vec<(String, i64)>, String> {
+        cli::commit_times(&self.root, limit)
+    }
+
+    fn user_email(&self) -> Option<String> {
+        let email = cli::git(&self.root, &["config", "user.email"]).ok()?;
+        Some(email.trim().to_string()).filter(|e| !e.is_empty())
+    }
+
     fn branches(&self) -> Option<&dyn BranchOps> {
         Some(self)
     }
@@ -293,6 +315,15 @@ impl Merging for Repo {
 }
 
 impl Remote for Repo {
+    fn addresses(&self) -> Result<Vec<(String, String)>, String> {
+        let remotes = remotes::list(&self.root)?;
+        let each = remotes.into_iter().flat_map(|r| {
+            let push = r.push_url.map(|url| (r.name.clone(), url));
+            std::iter::once((r.name, r.url)).chain(push)
+        });
+        Ok(each.collect())
+    }
+
     fn fetch(&self) -> Result<String, String> {
         cli::fetch(&self.root)
     }
@@ -632,6 +663,19 @@ mod tests {
         let lines = repo.line_history().unwrap();
         let second = lines.commits(&c, 1..2).unwrap();
         assert_eq!(summaries(&second), ["Change", "First"]);
+
+        // The rest that the history says.
+        let text = repo.commit_text(&change).unwrap();
+        assert!(text.contains(&change) && text.contains("+TWO"), "{text}");
+        assert!(repo.commit_text("nothing").is_err());
+        let lately = repo.changed_lately(3600).unwrap();
+        assert_eq!(lately, [a.clone(), dir.join("src/b.txt"), c.clone()]);
+        let times = repo.commit_times(10).unwrap();
+        let of = |id: &str| times.iter().find(|(i, _)| i == id).unwrap().1;
+        assert!(times.len() == 3 && of(&change) >= of(&first));
+        assert!(repo.user_email().is_some() && repo.system() == "Git");
+        // A commit that isn't here.
+        assert!(repo.resolve(&"1".repeat(40)).is_err());
 
         // Of the current revision, whatever is on disk.
         let blame = repo.annotations().unwrap();

@@ -783,7 +783,7 @@ impl Git {
     pub fn init(&mut self) {
         let project = self.project.clone();
         self.run_in(project, "Create Git Repository", |root| {
-            oxide_git::cli::git(root, &["init"])
+            oxide_git::cli::init(root)
         });
     }
 
@@ -2117,6 +2117,10 @@ mod tests {
     }
 
     impl Repository for Told {
+        fn system(&self) -> &'static str {
+            "Told"
+        }
+
         fn root(&self) -> &Path {
             &self.root
         }
@@ -2245,6 +2249,28 @@ mod tests {
         fn annotations(&self) -> Option<&dyn oxide_vcs::Annotations> {
             Some(self)
         }
+    }
+
+    /// What a system that says nothing more gets: a commit as text, the
+    /// files changed lately and commits' times, from its history.
+    #[test]
+    fn answers_a_system_neednt_give() {
+        let told = Told {
+            root: "/p".into(),
+            told: Default::default(),
+            current: std::sync::Mutex::new("r2"),
+            committed: Default::default(),
+        };
+        let text = told.commit_text("r2").unwrap();
+        assert!(text.starts_with("commit r2\nAuthor: "), "{text}");
+        assert!(text.contains("Date:   1 Jan 1970 00:00:00"), "{text}");
+        assert!(text.contains("\n-r1\n+r2\n same\n"), "{text}");
+        assert_eq!(told.changed_lately(60), Ok(Vec::new()));
+        let all = told.changed_lately(i64::MAX / 2).unwrap();
+        assert_eq!(all, [PathBuf::from("/p/a.txt")]);
+        let times = [("r2".to_string(), 0), ("r1".to_string(), 0)];
+        assert_eq!(told.commit_times(5).unwrap(), times);
+        assert_eq!(told.user_email(), None);
     }
 
     /// One branch, `main`; none can be made.

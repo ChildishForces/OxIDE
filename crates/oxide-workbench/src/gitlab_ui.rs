@@ -75,17 +75,7 @@ impl Workbench {
             return;
         };
         self.git.spawn(move |root| {
-            let g = |a: &[&str]| oxide_git::cli::git(root, a).ok();
-            let commit = commit.or_else(|| {
-                let head = g(&["rev-parse", "HEAD"])?;
-                let pushed =
-                    g(&["branch", "-r", "--contains", &head]).is_some_and(|b| !b.trim().is_empty());
-                if pushed {
-                    Some(head)
-                } else {
-                    g(&["merge-base", "HEAD", "@{upstream}"]).or(Some(head))
-                }
-            });
+            let commit = commit.or_else(|| oxide_git::hosting::newest_pushed(root));
             let done = move |r: Result<String, String>| {
                 if copy {
                     git::Done::CopyUrl(r)

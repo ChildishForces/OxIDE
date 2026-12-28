@@ -62,25 +62,6 @@ pub(crate) struct Warned {
     root: PathBuf,
 }
 
-/// The repository's state: detached, rebasing (from its `HEAD` and
-/// rebase folders; no process).
-fn head_state(root: &Path) -> (bool, bool) {
-    let Some(git) = crate::welcome::recent::git_dir(root) else {
-        return (false, false);
-    };
-    let detached = std::fs::read_to_string(git.join("HEAD"))
-        .is_ok_and(|h| !h.trim_start().starts_with("ref:"));
-    let rebasing = git.join("rebase-merge").is_dir() || git.join("rebase-apply").is_dir();
-    (detached, rebasing)
-}
-
-/// Whether Git converts line ends on commit here (`core.autocrlf` true or
-/// input).
-fn converts(root: &Path) -> bool {
-    oxide_git::cli::git(root, &["config", "--get", "core.autocrlf"])
-        .is_ok_and(|v| matches!(v.trim(), "true" | "input"))
-}
-
 /// The files of `files` with a CRLF line end.
 fn crlf_files(files: &[PathBuf]) -> Vec<PathBuf> {
     files
@@ -98,14 +79,14 @@ impl Workbench {
     /// The warnings for `req`, in order.
     fn commit_warnings(&self, root: &Path, req: &CommitRequest) -> Vec<Warning> {
         let mut out = Vec::new();
-        if self.settings.bool(CRLF_KEY) && !converts(root) {
+        if self.settings.bool(CRLF_KEY) && !oxide_git::cli::converts_line_ends(root) {
             let crlf = crlf_files(&req.files);
             if !crlf.is_empty() {
                 out.push(Warning::Crlf(crlf));
             }
         }
         if self.settings.bool(DETACHED_KEY) {
-            let (detached, rebasing) = head_state(root);
+            let (detached, rebasing) = oxide_git::files::detached_and_rebasing(root);
             if rebasing {
                 out.push(Warning::Rebasing);
             } else if detached {
@@ -223,12 +204,12 @@ impl Workbench {
         if c == cancel {
             return;
         }
-        if crlf && c == 0 {
-            let value = if cfg!(windows) { "true" } else { "input" };
-            if let Err(e) = oxide_git::cli::git(&root, &["config", "core.autocrlf", value]) {
-                self.notice = Some(format!("Can't set core.autocrlf: {e}"));
-                return;
-            }
+        if crlf
+            && c == 0
+            && let Err(e) = oxide_git::cli::convert_line_ends(&root)
+        {
+            self.notice = Some(format!("Can't set core.autocrlf: {e}"));
+            return;
         }
         if rest.is_empty() {
             self.commit_warned = true;
