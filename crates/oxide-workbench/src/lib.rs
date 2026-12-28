@@ -227,6 +227,7 @@ mod tool_runs;
 pub mod trust;
 pub mod ui_language;
 mod usages;
+mod vcs_choice;
 mod vcs_features;
 mod vcs_locks;
 pub mod viewers;
@@ -3028,6 +3029,7 @@ pub struct Workbench {
     /// The project's Git repository (ADR 0007, D-152).
     git: git::Git,
     vcs_shown: vcs_features::Shown,
+    vcs_asked: vcs_choice::Asked,
     hunk_popup: git::HunkPopup,
     /// The Commit tool window (D-154), and the file icons it shows.
     commit: commit::Commit,
@@ -4148,6 +4150,7 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (builds::BUILD_AGAIN, "Build Again"),
         (builds::STOP_BUILD, "Stop Build"),
         (GIT_SHOW_DIFF, "Show Diff"),
+        (vcs_choice::CHOOSE, "Choose Version Control System…"),
         (vcs_locks::LOCK, "Lock"),
         (vcs_locks::UNLOCK, "Unlock"),
         (GIT_SHOW_HISTORY, "Show History"),
@@ -5336,6 +5339,7 @@ impl Workbench {
             run,
             git,
             vcs_shown: Default::default(),
+            vcs_asked: Default::default(),
             hunk_popup: git::HunkPopup::default(),
             commit,
             file_icons,
@@ -6569,6 +6573,7 @@ impl Workbench {
         self.settings_gen += 1;
         self.service_window.settings_changed(&self.settings);
         self.sync_env();
+        self.sync_systems(tree);
         self.sync_roots();
         self.sync_repo_nodes(tree);
         self.apply_inspections(tree);
@@ -12383,6 +12388,7 @@ impl Workbench {
 
     fn run_list_popup(&mut self, tree: &mut WidgetTree) {
         self.run_ref_list(tree);
+        self.run_systems_popup(tree);
         self.run_diagram_choice(tree);
         let Some((popup, targets)) = &mut self.list_popup else {
             return;
@@ -27091,6 +27097,7 @@ impl Workbench {
                 },
                 git::Done::Status(Ok(files), _) => {
                     self.sync_repo_nodes(tree);
+                    self.point_out_systems();
                     // Fetch when the project opens, if asked (D-160).
                     if !self.fetched_on_start {
                         self.fetched_on_start = true;
@@ -27291,6 +27298,8 @@ impl Workbench {
                     self.set_diff_revs(before_count, &path, old_rev, Some(new_rev));
                 }
                 git::Done::Status(Err(e), _) => {
+                    // Its program may be missing, and the other's not.
+                    self.point_out_systems();
                     self.notice = Some(format!("{}: {e}", self.git.system()))
                 }
                 git::Done::Diff {
@@ -34098,6 +34107,10 @@ impl Workbench {
                 self.roots_link(tree, link);
                 continue;
             }
+            if let Some(folder) = key.strip_prefix(vcs_choice::NOTICE) {
+                self.system_link(tree, folder, link);
+                continue;
+            }
             // Screen reader support (D-916): Enable, or Don't Ask Again.
             if key == "screen_reader" {
                 let (setting, on) = if link == 0 {
@@ -36714,6 +36727,8 @@ impl Workbench {
             self.open_conflicts();
         } else if *action == notifications::CLEAR_ALL {
             self.notifications.store.borrow_mut().clear();
+        } else if *action == vcs_choice::CHOOSE {
+            self.show_systems(tree);
         } else if *action == GIT_GO_TO_REF {
             self.show_ref_list(tree);
         } else if *action == GITHUB_SYNC_FORK {
@@ -37853,8 +37868,9 @@ impl WindowDelegate for Workbench {
             ]
             .contains(action)
             || (*action == GIT_INIT && self.git.vcs().is_none())
-            // Offered only with a system that locks files (`vcs_offers`).
-            || [vcs_locks::LOCK, vcs_locks::UNLOCK].contains(action)
+            // Offered only with a system that locks files, or another to
+            // choose (`vcs_offers`).
+            || [vcs_locks::LOCK, vcs_locks::UNLOCK, vcs_choice::CHOOSE].contains(action)
             || (self.git.vcs().is_some()
                 && [
                     GIT_FETCH,

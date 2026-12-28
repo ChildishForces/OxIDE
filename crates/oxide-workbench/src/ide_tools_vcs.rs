@@ -393,7 +393,8 @@ fn offered(repo: &dyn Repository) -> Vec<String> {
 }
 
 /// `get_repositories`' answer: each repository, its system and which tools
-/// work there; the project's own first.
+/// work there; the project's own first. `alsoIn`: other systems with a
+/// repository in the same folder, which the user chose not to use.
 pub(crate) fn repositories(all: &[Arc<dyn Repository>]) -> Value {
     let each = |(i, repo): (usize, &Arc<dyn Repository>)| {
         let branches = repo.branches().and_then(|b| b.list().ok());
@@ -404,6 +405,7 @@ pub(crate) fn repositories(all: &[Arc<dyn Repository>]) -> Value {
             "root": repo.root().display().to_string(),
             "vcs": repo.system(),
             "active": i == 0,
+            "alsoIn": crate::vcs_choice::also_in(repo.root(), repo.system()),
             "branch": branches.map(|b| b.current.unwrap_or_else(|| "none (detached)".into())),
             "stoppedOperation": stopped.map(Operation::word),
             "remotes": remotes.map(|(name, url)| format!("{name} {url}")).collect::<Vec<_>>(),
@@ -433,7 +435,7 @@ pub(crate) fn status(all: &[Arc<dyn Repository>], project: &Path) -> Value {
 
 fn status_of(repo: &dyn Repository, project: &Path, out: &mut String) -> Result<(), String> {
     let rel = |p: &Path| p.strip_prefix(project).unwrap_or(p).display().to_string();
-    let mut files = repo.status(&Changed::Everything)?.files;
+    let mut files = git::changes(repo, &Changed::Everything)?.files;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     *out += &format!("Version control: {}\n", repo.system());
     if let Some(branches) = repo.branches() {
@@ -675,7 +677,7 @@ impl Ask {
 
     /// The files named, as the status has them: each must have changed.
     fn changed(&self, files: &[PathBuf]) -> Result<Vec<FileStatus>, String> {
-        let status = self.repo.status(&Changed::Everything)?.files;
+        let status = git::changes(&*self.repo, &Changed::Everything)?.files;
         let find = |f: &PathBuf| {
             let found = status.iter().find(|s| s.path == *f).cloned();
             found.ok_or_else(|| match f.is_dir() {
@@ -1601,7 +1603,7 @@ impl Ask {
                     return Err("A stash takes every change: use `shelf` for chosen files.".into());
                 }
                 let untracked = self.on("untracked", false);
-                let mut all = self.repo.status(&Changed::Everything)?.files;
+                let mut all = git::changes(&*self.repo, &Changed::Everything)?.files;
                 all.retain(|f| untracked || f.kind != StatusKind::Untracked);
                 if all.is_empty() {
                     return Err("No changes to stash.".into());

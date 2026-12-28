@@ -313,7 +313,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "get_repositories",
-            "The project's version control repositories, its own (the active one) first: each one's folder, which system it is (`vcs`: Git, or another), its current branch, its remotes, a merge or other operation stopped part way, and which of the version control tools work in it (`tools`).",
+            "The project's version control repositories, its own (the active one) first: each one's folder, which system it is (`vcs`: Git, or another), other systems the same folder is in that OxIDE isn't using (`alsoIn`), its current branch, its remotes, a merge or other operation stopped part way, and which of the version control tools work in it (`tools`).",
             json!({}),
             &[],
             true,
