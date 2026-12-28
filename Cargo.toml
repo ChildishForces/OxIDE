@@ -76,6 +76,7 @@ oxide-lang-typescript = { path = "crates/oxide-lang-typescript" }
 oxide-lang-swift = { path = "crates/oxide-lang-swift" }
 oxide-terminal = { path = "crates/oxide-terminal" }
 oxide-git = { path = "crates/oxide-git" }
+oxide-vcs-lore = { path = "crates/oxide-vcs-lore" }
 oxide-vcs = { path = "crates/oxide-vcs" }
 oxide-dap = { path = "crates/oxide-dap" }
 oxide-index = { path = "crates/oxide-index" }

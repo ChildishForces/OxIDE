@@ -142,7 +142,16 @@ fn profiles() -> Vec<Box<dyn LanguageProfile>> {
 
 /// Folders left out of the project view and search whatever the profile;
 /// profiles add their own (e.g. build output, D-081).
-const EXCLUDED: &[&str] = &[".git", "node_modules", ".idea"];
+const EXCLUDED: &[&str] = &["node_modules", ".idea"];
+
+/// Those, and the folders version control systems keep repositories in.
+fn excluded_folders() -> impl Iterator<Item = String> {
+    let systems = oxide_workbench::version_control_folders();
+    systems
+        .into_iter()
+        .chain(EXCLUDED.iter().copied())
+        .map(String::from)
+}
 
 /// The Project view's parts that follow the active profiles (D-345):
 /// its file icons, and which of the profiles' views its title offers
@@ -363,6 +372,8 @@ fn project_tool_window(
 fn main() {
     // Plugins name the OxIDE versions they work with (ADR 0025).
     oxide_plugins::manifest::set_oxide_version(env!("CARGO_PKG_VERSION"));
+    // Version control systems besides Git (ADR 0027).
+    oxide_workbench::add_version_control(&oxide_vcs_lore::LORE);
     // sourcekit-lsp's build server for an Xcode project (D-341), started
     // from the project's `buildServer.json`: no window.
     let all: Vec<String> = std::env::args().collect();
@@ -1092,9 +1103,7 @@ fn project_window(
     let profile_set = if light { Vec::new() } else { profiles() };
     let (parts, profile_windows, project_views) = profile::activate_each(&profile_set, &root);
     let auto = profile::chosen(&parts, "auto");
-    let excluded: Vec<String> = EXCLUDED
-        .iter()
-        .map(|s| s.to_string())
+    let excluded: Vec<String> = excluded_folders()
         .chain(
             parts
                 .iter()
@@ -1241,7 +1250,7 @@ fn project_window(
             &mut tree,
             parts,
             oxide_workbench::profiles::Base {
-                excluded: EXCLUDED.iter().map(|s| s.to_string()).collect(),
+                excluded: excluded_folders().collect(),
                 icons: base_icons.clone(),
                 servers: base_servers,
                 configs: base_configs,

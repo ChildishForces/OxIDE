@@ -18,8 +18,14 @@ use std::collections::BTreeMap;
 use oxide_ui::tree::{FolderKind, KindOf, MembersOf, NestingRule, ScanRules, SortBy};
 use serde_json::{Value, json};
 
-/// Never shown: version control's and other IDEs' folders.
-pub const HIDDEN: &[&str] = &[".git", ".hg", ".svn", ".idea"];
+/// Never shown: version control's and other IDEs' folders, with those of
+/// the systems the app adds ([`hidden`]).
+const HIDDEN: &[&str] = &[".git", ".hg", ".svn", ".idea"];
+
+/// Whether a folder of this name is never shown.
+fn hidden(name: &str) -> bool {
+    HIDDEN.contains(&name) || crate::git::is_folder(name)
+}
 
 #[derive(Clone, Default)]
 pub struct Folders {
@@ -64,12 +70,12 @@ impl Folders {
         ScanRules {
             hidden: names
                 .iter()
-                .filter(|n| HIDDEN.contains(&n.as_str()))
+                .filter(|n| hidden(n))
                 .map(|n| n.to_string())
                 .collect(),
             excluded: names
                 .iter()
-                .filter(|n| !HIDDEN.contains(&n.as_str()))
+                .filter(|n| !hidden(n))
                 .map(|n| n.to_string())
                 .collect(),
             bundles: bundles

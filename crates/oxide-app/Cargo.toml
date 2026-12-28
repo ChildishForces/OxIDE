@@ -45,6 +45,7 @@ oxide-lang-batch.workspace = true
 oxide-lang-perl.workspace = true
 oxide-lang-http.workspace = true
 oxide-lang-regex.workspace = true
+oxide-vcs-lore.workspace = true
 oxide-lang-hcl.workspace = true
 oxide-lang-nix.workspace = true
 oxide-lang-csharp.workspace = true

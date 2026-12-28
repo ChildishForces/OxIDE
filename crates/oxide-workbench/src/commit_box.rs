@@ -602,6 +602,8 @@ impl Workbench {
         }
         let author_now = self.commit_author.clone().unwrap_or_default();
         let authors = Rc::new(self.commit_authors.clone());
+        // Only Git commits as someone else.
+        let git = !self.git.only_shared();
         let groups = self.option_groups();
         let values: Vec<Vec<bool>> = groups
             .iter()
@@ -660,7 +662,8 @@ impl Workbench {
                 let mut field = TextField::new("Name <email>").width(320.0);
                 field.set_text(author_now);
                 let field = tree.add_child(row, field);
-                if !authors.is_empty() {
+                tree.set_hidden(row, !git);
+                if git && !authors.is_empty() {
                     let list_box = tree.add_child(
                         col,
                         Panel::new(Style {
@@ -736,7 +739,9 @@ impl Workbench {
                         toggles.push((key.clone(), t));
                     }
                 }
-                tree.set_focus(Some(field));
+                if git {
+                    tree.set_focus(Some(field));
+                }
                 *out.borrow_mut() = Some((field, toggles));
             })),
             &["Cancel", "OK"],
@@ -869,6 +874,13 @@ impl Workbench {
 
     /// The options for the commit about to be made.
     pub(crate) fn commit_options_now(&self, amend: bool) -> oxide_vcs::CommitOptions {
+        // Its settings and another author are Git's.
+        if self.git.only_shared() {
+            return oxide_vcs::CommitOptions {
+                amend,
+                ..Default::default()
+            };
+        }
         oxide_vcs::CommitOptions {
             amend,
             signoff: self.settings.bool("git.signoff"),

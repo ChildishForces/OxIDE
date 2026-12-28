@@ -14,8 +14,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, RwLock};
 
 use oxide_editor::{ChangeKind, ChangeMarker};
 use oxide_ui::Waker;
@@ -66,9 +66,35 @@ pub(crate) fn merging(repo: &dyn Repository) -> Result<&dyn Merging, String> {
     repo.merging().ok_or_else(|| NO_MERGING.to_string())
 }
 
-/// The version control systems OxIDE knows (ADR 0027). A new one is added
-/// here.
-static SYSTEMS: &[&dyn System] = &[&oxide_git::provider::Git];
+/// The version control systems OxIDE knows (ADR 0027): Git, and those the
+/// app hands over ([`add_version_control`]).
+static SYSTEMS: RwLock<Vec<&'static dyn System>> = RwLock::new(Vec::new());
+
+/// A version control system other than Git, for every project. Before the
+/// first window opens.
+pub fn add_version_control(system: &'static dyn System) {
+    let mut added = SYSTEMS.write().unwrap_or_else(|e| e.into_inner());
+    if added.iter().all(|s| s.name() != system.name()) {
+        added.push(system);
+    }
+}
+
+/// Every system, Git first.
+fn systems() -> Vec<&'static dyn System> {
+    let added = SYSTEMS.read().unwrap_or_else(|e| e.into_inner());
+    let git: &'static dyn System = &oxide_git::provider::Git;
+    std::iter::once(git).chain(added.iter().copied()).collect()
+}
+
+/// Whether `name` is the folder a system keeps a repository in.
+pub(crate) fn is_folder(name: &str) -> bool {
+    systems().iter().any(|s| s.folder() == name)
+}
+
+/// The folders the systems keep repositories in.
+pub fn folders() -> Vec<&'static str> {
+    systems().iter().map(|s| s.folder()).collect()
+}
 
 /// Said when Git's own work is asked for in another system's repository.
 const ONLY_GIT: &str = "Only Git repositories can do this";
@@ -77,19 +103,20 @@ const ONLY_GIT: &str = "Only Git repositories can do this";
 /// a project that's trusted: reading one may run what its settings say
 /// (D-750).
 pub(crate) fn find(path: &Path) -> Option<Arc<dyn Repository>> {
-    let found = SYSTEMS.iter().filter_map(|s| s.find(path));
+    let all = systems();
+    let found = all.iter().filter_map(|s| s.find(path));
     found.max_by_key(|r| r.root().components().count())
 }
 
 /// Whether `dir` is a repository's own folder, whichever system's; it
 /// needn't be trusted.
 pub(crate) fn is_root(dir: &Path) -> bool {
-    SYSTEMS.iter().any(|s| s.is_root(dir))
+    systems().iter().any(|s| s.is_root(dir))
 }
 
 /// Whether `path` is where the repository at `root` keeps its state.
 pub(crate) fn is_state(root: &Path, path: &Path) -> bool {
-    SYSTEMS.iter().any(|s| s.is_state(root, path))
+    systems().iter().any(|s| s.is_state(root, path))
 }
 
 /// Whether it's a Git repository: what only Git does (`oxide-git`'s named
@@ -1063,7 +1090,8 @@ impl Git {
         std::thread::Builder::new()
             .name("git-roots".into())
             .spawn(move || {
-                let found = SYSTEMS.iter().flat_map(|s| s.inside(&project));
+                let all = systems();
+                let found = all.iter().flat_map(|s| s.inside(&project));
                 let mut found: Vec<PathBuf> = found.collect();
                 found.sort();
                 found.dedup();

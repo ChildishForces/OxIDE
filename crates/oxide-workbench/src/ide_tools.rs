@@ -448,7 +448,7 @@ pub fn dir_tree(
                     .unwrap_or(p)
                     .to_string_lossy()
                     .into_owned();
-                n != ".git" && !skip(&rel)
+                !crate::git::is_folder(n) && !skip(&rel)
             })
             .collect();
         entries.sort();
