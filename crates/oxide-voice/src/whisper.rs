@@ -9,6 +9,7 @@ use candle_core::{D, Device, IndexOp, Tensor};
 use candle_nn::VarBuilder;
 use candle_transformers::models::whisper::{self as m, Config, model::Whisper as Model};
 
+use crate::live::Hearing;
 use crate::tokens::Tokens;
 
 pub struct Whisper {
@@ -26,7 +27,14 @@ pub struct Whisper {
     english_only: bool,
     /// Tokens never chosen: the config's, and the special ones.
     suppress: Vec<u32>,
+    /// Its own few threads: on all of a big machine's cores it's no
+    /// faster, takes four times the CPU, and leaves none for the UI
+    /// (D-1798490788).
+    pool: std::sync::Arc<rayon::ThreadPool>,
 }
+
+/// The most threads a hearing runs on.
+const THREADS: usize = 4;
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -60,7 +68,15 @@ impl Whisper {
         suppress.extend(no_speech);
         // Timestamps (after `<|notimestamps|>`) aren't asked for.
         suppress.extend(no_timestamps + 1..config.vocab_size as u32);
+        let threads =
+            std::thread::available_parallelism().map_or(THREADS, |n| n.get().min(THREADS));
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("voice-whisper-{i}"))
+            .build()
+            .map_err(err)?;
         Ok(Whisper {
+            pool: std::sync::Arc::new(pool),
             filters: crate::mel::filters(m::SAMPLE_RATE, m::N_FFT, config.num_mel_bins),
             model,
             config,
@@ -84,8 +100,33 @@ impl Whisper {
     /// The text spoken in `pcm` (16 kHz mono, -1 to 1). `language` is a
     /// code (`en`, `de`) for a multilingual model; `None` lets it tell.
     pub fn transcribe(&mut self, pcm: &[f32], language: Option<&str>) -> Result<String, String> {
+        let text = self.transcribe_until(pcm, language, Hearing::Final, &|| false)?;
+        Ok(text.unwrap_or_default())
+    }
+
+    /// [`transcribe`](Self::transcribe), given up (`None`) once `stop`
+    /// says so. A draft's window is only as long as it needs
+    /// ([`draft_frames`]): the encoder's work grows with it.
+    pub fn transcribe_until(
+        &mut self,
+        pcm: &[f32],
+        language: Option<&str>,
+        hearing: Hearing,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Option<String>, String> {
+        let pool = self.pool.clone();
+        pool.install(|| self.hear(pcm, language, hearing, stop))
+    }
+
+    fn hear(
+        &mut self,
+        pcm: &[f32],
+        language: Option<&str>,
+        hearing: Hearing,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Option<String>, String> {
         if pcm.len() < m::SAMPLE_RATE / 10 {
-            return Ok(String::new());
+            return Ok(Some(String::new()));
         }
         // Thirty seconds of silence after it, so every window is whole.
         let mut padded = pcm.to_vec();
@@ -95,24 +136,36 @@ impl Whisper {
         let frames = mel.len() / n_mels;
         let mel = Tensor::from_vec(mel, (1, n_mels, frames), &self.device).map_err(err)?;
         let content = pcm.len() / m::HOP_LENGTH;
+        let whole = match hearing {
+            Hearing::Draft => draft_frames(content),
+            Hearing::Final => m::N_FRAMES,
+        };
         let mut text = String::new();
         let mut seek = 0;
         while seek < content {
-            let window = mel.narrow(2, seek, m::N_FRAMES).map_err(err)?;
-            let part = self.window(&window, language)?;
+            let window = mel.narrow(2, seek, whole).map_err(err)?;
+            let Some(part) = self.window(&window, language, stop)? else {
+                return Ok(None);
+            };
             if !part.trim().is_empty() {
                 if !text.is_empty() {
                     text.push(' ');
                 }
                 text.push_str(part.trim());
             }
-            seek += m::N_FRAMES;
+            seek += whole;
         }
-        Ok(text)
+        Ok(Some(text))
     }
 
-    /// One window's text (empty when it holds no speech).
-    fn window(&mut self, mel: &Tensor, language: Option<&str>) -> Result<String, String> {
+    /// One window's text (empty when it holds no speech; `None` when
+    /// `stop` said to give up).
+    fn window(
+        &mut self,
+        mel: &Tensor,
+        language: Option<&str>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Option<String>, String> {
         let features = self.model.encoder.forward(mel, true).map_err(err)?;
         let mut tokens = vec![self.sot];
         if !self.english_only {
@@ -139,6 +192,9 @@ impl Whisper {
         let mut sum_logprob = 0.0;
         let limit = self.config.max_target_positions / 2;
         for i in 0..limit {
+            if stop() {
+                return Ok(None);
+            }
             let t = Tensor::new(tokens.as_slice(), &self.device)
                 .and_then(|t| t.unsqueeze(0))
                 .map_err(err)?;
@@ -205,9 +261,9 @@ impl Whisper {
         let said = &tokens[prompt..];
         let avg = sum_logprob / said.len().max(1) as f64;
         if no_speech_prob > m::NO_SPEECH_THRESHOLD && avg < m::LOGPROB_THRESHOLD {
-            return Ok(String::new());
+            return Ok(Some(String::new()));
         }
-        Ok(self.tokens.decode(said))
+        Ok(Some(self.tokens.decode(said)))
     }
 
     /// The language spoken, as its code, from the window's features.
@@ -236,6 +292,15 @@ impl Whisper {
             .map_or("en", |(l, _)| l);
         Ok(best.to_string())
     }
+}
+
+/// How long a window (mel frames, 10 ms each) a draft of `content` frames
+/// is heard in: the audio and 2 seconds of quiet, 10 seconds at least
+/// (Whisper loses its way in very short ones), 30 at most.
+fn draft_frames(content: usize) -> usize {
+    (content + 200)
+        .next_multiple_of(100)
+        .clamp(1000, m::N_FRAMES)
 }
 
 /// Whether `t` ends in the same run of 1 to 8 tokens four times over.
@@ -311,5 +376,49 @@ mod tests {
                 .len()
                 < 12
         );
+    }
+
+    /// Speech heard live, at the speed it's spoken (hearing takes the time
+    /// it takes), against all of it heard at once: `OXIDE_WHISPER_LIVE=
+    /// <model folder>:<WAV>:<language or auto>`.
+    #[test]
+    fn hears_live() {
+        let Ok(spec) = std::env::var("OXIDE_WHISPER_LIVE") else {
+            return;
+        };
+        let parts: Vec<&str> = spec.split(':').collect();
+        let lang = (parts[2] != "auto").then_some(parts[2]);
+        let pcm = crate::wav_16k_mono(&std::fs::read(parts[1]).unwrap()).unwrap();
+        let mut w = Whisper::load(Path::new(parts[0])).unwrap();
+        let once = w.transcribe(&pcm, lang).unwrap();
+        let mut live = crate::live::Live::default();
+        let (mut now, mut said, mut took) = (0.0f32, String::new(), Vec::new());
+        while live.len() < pcm.len() {
+            let to = ((now * 16000.0) as usize).min(pcm.len());
+            live.push(&pcm[live.len()..to]);
+            let t0 = std::time::Instant::now();
+            let got = live
+                .step(&mut |p, h| w.transcribe_until(p, lang, h, &|| false))
+                .unwrap();
+            let t = t0.elapsed().as_secs_f32();
+            if let Some(text) = got {
+                took.push(t);
+                eprintln!("{now:5.1} s +{t:.2}: {text:?}");
+                said += &text;
+            }
+            now += t.max(0.05);
+        }
+        let t0 = std::time::Instant::now();
+        said += &live
+            .finish(&mut |p, h| w.transcribe_until(p, lang, h, &|| false))
+            .unwrap();
+        eprintln!(
+            "finish {:.2} s; {} hearings, mean {:.2} s, worst {:.2} s\nlive {said:?}\nonce {once:?}",
+            t0.elapsed().as_secs_f32(),
+            took.len(),
+            took.iter().sum::<f32>() / took.len().max(1) as f32,
+            took.iter().fold(0f32, |a, b| a.max(*b)),
+        );
+        assert!(!said.trim().is_empty());
     }
 }

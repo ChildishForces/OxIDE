@@ -199,6 +199,61 @@ impl TextBlock {
     }
 }
 
+/// How much a glyph can be blurred (its Gaussian's sigma, physical px):
+/// each step is a rasterization of its own, so a few, closer together
+/// where the difference shows.
+const BLURS: [f32; 9] = [0.0, 0.5, 1.0, 1.6, 2.4, 3.4, 4.6, 6.2, 8.0];
+/// How many sigmas a blur reaches before there's nothing to see.
+const BLUR_REACH: f32 = 2.5;
+
+/// The step of [`BLURS`] nearest `sigma` (physical px).
+fn blur_step(sigma: f32) -> u8 {
+    (0..BLURS.len())
+        .min_by(|a, b| {
+            (BLURS[*a] - sigma)
+                .abs()
+                .total_cmp(&(BLURS[*b] - sigma).abs())
+        })
+        .unwrap_or(0) as u8
+}
+
+/// A `w`×`h` coverage mask blurred by a Gaussian: its new size, how much
+/// it grew on each side, and the mask.
+fn blurred(mask: &[u8], w: u32, h: u32, sigma: f32) -> (u32, u32, i32, Vec<u8>) {
+    let pad = (sigma * BLUR_REACH).ceil() as usize;
+    let (w, h) = (w as usize, h as usize);
+    let (nw, nh) = (w + 2 * pad, h + 2 * pad);
+    let mut kernel: Vec<f32> = (0..=2 * pad)
+        .map(|i| (-(i as f32 - pad as f32).powi(2) / (2.0 * sigma * sigma)).exp())
+        .collect();
+    let sum: f32 = kernel.iter().sum();
+    kernel.iter_mut().for_each(|k| *k /= sum);
+    // Across, then down, spreading each pixel over its neighbors.
+    let mut across = vec![0f32; nw * h];
+    for y in 0..h {
+        let row = &mut across[y * nw..][..nw];
+        for x in 0..w {
+            let v = mask[y * w + x] as f32;
+            if v > 0.0 {
+                for (o, k) in row[x..].iter_mut().zip(&kernel) {
+                    *o += v * k;
+                }
+            }
+        }
+    }
+    let mut out = vec![0f32; nw * nh];
+    for y in 0..h {
+        let row = &across[y * nw..][..nw];
+        for (i, k) in kernel.iter().enumerate() {
+            for (o, v) in out[(y + i) * nw..][..nw].iter_mut().zip(row) {
+                *o += v * k;
+            }
+        }
+    }
+    let out = out.iter().map(|v| v.round().min(255.0) as u8).collect();
+    (nw as u32, nh as u32, pad as i32, out)
+}
+
 /// One line of shaped text, in physical pixels at the scale it was shaped for.
 #[derive(Clone, Debug)]
 pub struct ShapedLine {
@@ -1051,6 +1106,40 @@ impl TextSystem {
         origin: (f32, f32),
         opacity: f32,
     ) {
+        self.paint_glyphs(scene, line, origin, 0.0, |_| (opacity, 0.0));
+    }
+
+    /// Like [`paint_line`](Self::paint_line), each glyph with the opacity
+    /// and blur (its Gaussian's sigma, logical px, up to
+    /// [`max_blur`](Self::max_blur)) that `look` gives for where it starts
+    /// in the line (physical px, as `x_for_byte`): words coming into focus
+    /// as they arrive. A blurred glyph is a rasterization of its own, at
+    /// one of a few strengths; color glyphs (emoji) only fade.
+    pub fn paint_line_focusing(
+        &mut self,
+        scene: &mut Scene,
+        line: &ShapedLine,
+        origin: (f32, f32),
+        look: impl Fn(f32) -> (f32, f32),
+    ) {
+        let spread = BLURS[BLURS.len() - 1] * BLUR_REACH / scene.scale;
+        self.paint_glyphs(scene, line, origin, spread, look);
+    }
+
+    /// The most a glyph is blurred at `scale` (sigma, logical px).
+    pub fn max_blur(scale: f32) -> f32 {
+        BLURS[BLURS.len() - 1] / scale
+    }
+
+    /// `spread`: how far past its usual ink a glyph may reach (logical px).
+    fn paint_glyphs(
+        &mut self,
+        scene: &mut Scene,
+        line: &ShapedLine,
+        origin: (f32, f32),
+        spread: f32,
+        look: impl Fn(f32) -> (f32, f32),
+    ) {
         let scale = scene.scale;
         // Wholly outside what this frame repaints (D-366): nothing to
         // submit. A margin of the line's height allows for ink past the
@@ -1058,10 +1147,10 @@ impl TextSystem {
         if line.width > 0.0 && line.height > 0.0 {
             let m = line.height / scale;
             let area = Rect::new(
-                origin.0 - m,
-                origin.1 - m / 2.0,
-                line.width / scale + 3.0 * m,
-                line.height / scale + m,
+                origin.0 - m - spread,
+                origin.1 - m / 2.0 - spread,
+                line.width / scale + 3.0 * m + 2.0 * spread,
+                line.height / scale + m + 2.0 * spread,
             );
             if !scene.shows(area) {
                 return;
@@ -1082,6 +1171,7 @@ impl TextSystem {
         let oy = (origin.1 * scale).round();
         // Decorations: whole device pixels thick, on whole pixels.
         for d in &line.decorations {
+            let opacity = look(d.x0).0;
             let size = d.size.round().max(1.0);
             let y = (oy + d.y - size / 2.0).round();
             let color = d.color.with_alpha(d.color.a * opacity);
@@ -1103,7 +1193,14 @@ impl TextSystem {
             // skipped when its pen was just past a partial redraw's edge
             // though its ink was inside (D-142).
             let sx = x + shift;
-            if sx - g.size_px > clip_px.x + clip_px.w || sx + g.size_px * 2.0 < clip_px.x {
+            let reach = spread * scale;
+            if sx - g.size_px - reach > clip_px.x + clip_px.w
+                || sx + g.size_px * 2.0 + reach < clip_px.x
+            {
+                continue;
+            }
+            let (opacity, blur) = look(g.x);
+            if opacity <= 0.0 {
                 continue;
             }
             let x_floor = x.floor();
@@ -1118,6 +1215,11 @@ impl TextSystem {
                 skew: g.skew,
                 embolden: g.embolden,
                 coords: g.coords,
+                blur: if blur > 0.0 {
+                    blur_step(blur * scale)
+                } else {
+                    0
+                },
             };
             let entry = match self.glyphs.get_mut(&key) {
                 Some(entry) => {
@@ -1176,12 +1278,18 @@ impl TextSystem {
                     .collect(),
             ),
         };
-        let (uv, alloc) = self.place(kind, p.width, p.height, data)?;
+        let sigma = BLURS[key.blur as usize];
+        let (w, h, pad, data) = if sigma > 0.0 && kind == AtlasKind::Mask {
+            blurred(&data, p.width, p.height, sigma)
+        } else {
+            (p.width, p.height, 0, data)
+        };
+        let (uv, alloc) = self.place(kind, w, h, data)?;
         let entry = GlyphEntry {
             kind,
             uv,
-            left: p.left,
-            top: p.top,
+            left: p.left - pad,
+            top: p.top + pad,
             alloc,
             used: self.frame,
         };
@@ -1401,6 +1509,7 @@ mod tests {
                         skew: 0,
                         embolden: false,
                         coords: g.coords,
+                        blur: 0,
                     };
                     text.render_glyph(key, g.size_px)
                         .map_or(0, |i| i.data.iter().map(|&b| b as u64).sum())
@@ -1597,6 +1706,7 @@ mod tests {
                 skew: 0,
                 embolden: false,
                 coords: 0,
+                blur: 0,
             };
             text.render_glyph(key, g.size_px)
                 .map_or(0, |i| i.data.iter().map(|&a| a as u64).sum())
@@ -1693,6 +1803,36 @@ mod tests {
             across.windows(2).all(|w| w[1] < w[0]) && across[0] < 1.0,
             "fainter and fainter: {across:?}"
         );
+    }
+
+    /// A word coming into focus: its glyphs blurred (larger, about the
+    /// same middle, as much ink) and faint, the others as ever.
+    #[test]
+    fn words_come_into_focus() {
+        let mut text = TextSystem::new();
+        let white = Color::hex(0xffffff);
+        let line = text.shape_line("mm mm", &[], white, &style(), 2.0);
+        let from = line.x_for_byte(3);
+        let mut scene = Scene::new(2.0);
+        text.paint_line_focusing(&mut scene, &line, (40.0, 40.0), |x| {
+            if x < from { (1.0, 0.0) } else { (0.5, 2.0) }
+        });
+        let s = &scene.layers[0].sprites;
+        assert_eq!(s.len(), 4);
+        assert!(s[1].color.a == 1.0 && s[2].color.a == 0.5);
+        let grown = 2.0 * (BLURS[blur_step(4.0) as usize] * BLUR_REACH).ceil();
+        // (The two are at different subpixels: a pixel either way.)
+        assert!((s[2].bounds.w - s[1].bounds.w - grown).abs() <= 1.0);
+        assert_eq!(s[2].bounds.y, s[1].bounds.y - grown / 2.0);
+        let mask = vec![200u8; 12 * 10];
+        let (w, h, pad, out) = blurred(&mask, 12, 10, 1.6);
+        assert_eq!((w, h, pad), (20, 18, 4));
+        let ink = |m: &[u8]| m.iter().map(|v| *v as f32).sum::<f32>();
+        assert!((ink(&out) / ink(&mask) - 1.0).abs() < 0.02);
+        // Nothing of one that hasn't begun.
+        let mut scene = Scene::new(2.0);
+        text.paint_line_focusing(&mut scene, &line, (0.0, 0.0), |_| (0.0, 4.0));
+        assert!(scene.layers[0].sprites.is_empty());
     }
 
     #[test]

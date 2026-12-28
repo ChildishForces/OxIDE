@@ -25,6 +25,8 @@ pub(crate) struct GlyphKey {
     /// A variable font's instance: its normalized coordinates' id in the
     /// text system (0: the font's default; D-557).
     pub coords: u64,
+    /// Blurred: which of the text system's `BLURS` (0: sharp).
+    pub blur: u8,
 }
 
 /// Which atlas texture a glyph lives in.

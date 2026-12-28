@@ -10883,21 +10883,44 @@ impl Workbench {
         for o in out {
             match o {
                 voice::Out::Notice(n) => self.notifications.post(&n, now(), "voice", Vec::new()),
-                voice::Out::Insert { target, text } => {
-                    if let Some(t) = target.filter(|t| tree.contains(*t)) {
-                        tree.set_focus(Some(t));
+                voice::Out::Insert { target, text, more } => {
+                    let target = target.filter(|t| tree.contains(*t));
+                    // An editor (an agent's prompt too) takes the words
+                    // wherever the focus is, each coming into focus.
+                    if let Some(t) = target
+                        && tree.get_mut_quiet::<EditorView>(t).is_some()
+                    {
+                        if tree
+                            .get_mut::<EditorView>(t)
+                            .is_some_and(|e| e.insert_spoken(&text))
+                        {
+                            continue;
+                        }
+                    } else if target.is_some() && (!more || tree.focused() == target) {
+                        if tree.focused() != target {
+                            tree.set_focus(target);
+                        }
+                        if tree.focus_accepts_text() {
+                            let text = self.voice.spaced(&text);
+                            tree.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(
+                                text,
+                            )));
+                            continue;
+                        }
                     }
-                    if target.is_some() && tree.focus_accepts_text() {
-                        tree.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(text)));
-                    } else {
-                        oxide_ui::clipboard::set(&text);
-                        let n = oxide_ui::i18n::tr_args(
-                            "Voice Input copied what you said\n{text}",
-                            &[("text", &text)],
-                        );
-                        self.notifications.post(&n, now(), "voice", Vec::new());
+                    if more {
+                        self.voice.hold(&text);
+                        continue;
                     }
+                    let text = text.trim();
+                    oxide_ui::clipboard::set(text);
+                    let n = oxide_ui::i18n::tr_args(
+                        "Voice Input copied what you said\n{text}",
+                        &[("text", &text)],
+                    );
+                    self.notifications.post(&n, now(), "voice", Vec::new());
                 }
+                voice::Out::Send { target } => self.agents.send_prompt(target),
             }
         }
     }
@@ -18404,6 +18427,7 @@ impl Workbench {
         });
         self.agents.set_branch(branch);
         self.agents.no_worktrees = self.git.only_shared();
+        self.agents.speaking = self.voice.speaking();
         for effect in self.agents.poll(tree, wake) {
             self.agent_effect(tree, effect);
         }
@@ -18925,6 +18949,9 @@ impl Workbench {
             agents::Effect::VoiceInput => {
                 let out = self.voice.toggle(tree, &self.settings, self.waker.as_ref());
                 self.voice_out(tree, out);
+            }
+            agents::Effect::SendSpoken(composer) => {
+                self.voice.finish_and_send(*composer);
             }
             agents::Effect::SessionMenu {
                 id,
@@ -38629,7 +38656,7 @@ impl WindowDelegate for Workbench {
         self.run_proxy_dialog(tree);
         self.run_settings_zip(tree);
         // Voice input's answers, download and transcription (S21).
-        let out = self.voice.poll(tree, &self.settings, self.waker.as_ref());
+        let out = self.voice.poll(tree, self.waker.as_ref());
         self.voice_out(tree, out);
         self.run_cli_commands(tree);
         self.run_batch(tree);
@@ -51690,8 +51717,9 @@ but your token has only been granted the: ['repo'] scopes."
 
     /// Export Settings and Import Settings from ZIP (S21): the parts
     /// chosen, zipped for saving; a zip's parts written and read again.
-    /// Voice input's text is typed where the caret was when listening
-    /// began, even after focus moved; with nowhere to go, it's copied.
+    /// Voice input's words are typed where the caret was when listening
+    /// began, wherever the focus is by then; with nowhere to go, they wait
+    /// for the last and are copied.
     #[test]
     fn voice_input_types_at_the_caret() {
         let (mut tree, mut wb, dir) = bench();
@@ -51701,26 +51729,28 @@ but your token has only been granted the: ['repo'] scopes."
             e.buffer.set_caret(0, false);
         }
         tree.set_focus(None);
+        let insert = |target, text: &str, more| voice::Out::Insert {
+            target,
+            text: text.into(),
+            more,
+        };
         wb.voice_out(
             &mut tree,
-            vec![voice::Out::Insert {
-                target: Some(ed),
-                text: "said ".into(),
-            }],
+            vec![
+                insert(Some(ed), " I", true),
+                insert(Some(ed), " said", false),
+            ],
         );
         let text = tree
             .get_mut_quiet::<EditorView>(ed)
             .map(|e| e.buffer.text())
             .unwrap();
-        assert_eq!(text, "said alpha\n");
-        assert_eq!(tree.focused(), Some(ed));
-        wb.voice_out(
-            &mut tree,
-            vec![voice::Out::Insert {
-                target: None,
-                text: "elsewhere".into(),
-            }],
-        );
+        assert_eq!(text, "I said alpha\n");
+        assert_eq!(tree.focused(), None, "the focus isn't taken");
+        oxide_ui::clipboard::set("before");
+        wb.voice_out(&mut tree, vec![insert(None, " elsewhere", true)]);
+        assert_eq!(oxide_ui::clipboard::get().as_deref(), Some("before"));
+        wb.voice_out(&mut tree, vec![insert(None, " elsewhere", false)]);
         assert_eq!(oxide_ui::clipboard::get().as_deref(), Some("elsewhere"));
     }
 

@@ -47,6 +47,13 @@ pub const PROGRESS: Duration = ms(300);
 pub const ENTER: Duration = ms(360);
 /// How far entering content rises (logical px).
 pub const ENTER_RISE: f32 = 4.0;
+/// A word arriving in a text field as it's spoken (D-1798490788): coming
+/// into focus from `WORD_BLUR` as it fades in, and how long after the word
+/// before it each begins.
+pub const WORD: Duration = ms(450);
+pub const WORD_STAGGER: Duration = ms(60);
+/// How blurred it is at first (a Gaussian's sigma, logical px).
+pub const WORD_BLUR: f32 = 4.0;
 /// The window zooming from its title bar (D-356; about AppKit's).
 pub const ZOOM: Duration = ms(280);
 /// Tabs moving aside for a dragged one (D-344): an exponential approach
@@ -101,6 +108,9 @@ pub const DRAG_SCROLL_SPEED: f32 = 400.0;
 /// A shimmer's pass over its text, and its band's speed (px a second).
 pub const SHIMMER_PERIOD: Duration = Duration::from_secs(2);
 pub const SHIMMER_SPEED: f32 = 100.0;
+
+/// A waveform's bar rising to its height as its moment is heard.
+pub const WAVEFORM_RISE: Duration = ms(180);
 
 // ── Frames: how often something moving repaints ──────────────────────
 
@@ -306,6 +316,20 @@ pub const CATALOGUE: &[Token] = &[
         value: RELEASE,
         group: "Transitions",
         use_: "A glass control let go",
+        easing: Some(EASE_RESPOND),
+    },
+    Token {
+        name: "WORD",
+        value: WORD,
+        group: "Transitions",
+        use_: "A spoken word coming into focus as it's typed",
+        easing: Some(EASE_RESPOND),
+    },
+    Token {
+        name: "WAVEFORM_RISE",
+        value: WAVEFORM_RISE,
+        group: "Transitions",
+        use_: "A waveform's bar rising as its moment is heard",
         easing: Some(EASE_RESPOND),
     },
     Token {
