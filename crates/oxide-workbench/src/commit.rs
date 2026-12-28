@@ -1439,6 +1439,8 @@ struct Ids {
     amend: WidgetId,
     /// Which commit Amend amends (S24), shown while it's ticked.
     amend_target: WidgetId,
+    /// Holds it, hidden without a choice.
+    amend_box: WidgetId,
     /// The checks row (D-652), above the buttons.
     checks: WidgetId,
     /// The Commit button ("Commit All" with nothing staged, D-655).
@@ -1476,6 +1478,35 @@ pub fn show_repository(tree: &mut WidgetTree, parts: &[WidgetId], empty: WidgetI
 const MESSAGE_HEIGHT: f32 = 200.0;
 const MESSAGE_MIN: f32 = 130.0;
 const CHANGES_MIN: f32 = 66.0;
+
+/// A row of the message section, `gap` px apart: buttons with a drop weight
+/// go, the lowest first, when they don't fit (D-422).
+fn section_row(gap: f32) -> Panel {
+    use oxide_ui::kit::taffy::{AlignItems, LengthPercentageAuto, Overflow, Point, Size};
+    Panel::new(Style {
+        flex_direction: FlexDirection::Row,
+        flex_shrink: 0.0,
+        align_items: AlignItems::CENTER,
+        gap: Size {
+            width: LengthPercentage::length(gap),
+            height: LengthPercentage::length(0.0),
+        },
+        size: Size {
+            width: Dimension::percent(1.0),
+            height: Dimension::auto(),
+        },
+        min_size: Size {
+            width: LengthPercentageAuto::length(0.0),
+            height: LengthPercentageAuto::auto(),
+        },
+        overflow: Point {
+            x: Overflow::Hidden,
+            y: Overflow::Visible,
+        },
+        ..Default::default()
+    })
+    .drops_by_weight()
+}
 
 /// Show Ignored Files' place on the toolbar.
 const SHOW_IGNORED: usize = 3;
@@ -1791,25 +1822,12 @@ impl Commit {
                     SplitOptions {
                         min: MESSAGE_MIN,
                         keep: Some(CHANGES_MIN),
-                        line: theme::BORDER.into(),
                         ..SplitOptions::new(Axis::Vertical, Side::Trailing, MESSAGE_HEIGHT)
                     },
                 );
                 // Amend, then the message's history and the options
                 // (IntelliJ's gear) at the right (D-651).
-                let options_row = tree.add_child(
-                    bottom,
-                    Panel::new(Style {
-                        flex_direction: FlexDirection::Row,
-                        flex_shrink: 0.0,
-                        align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
-                        size: oxide_ui::kit::taffy::Size {
-                            width: Dimension::percent(1.0),
-                            height: Dimension::auto(),
-                        },
-                        ..Default::default()
-                    }),
-                );
+                let options_row = tree.add_child(bottom, section_row(0.0));
                 let r = requests.clone();
                 let amend = tree.add_child(
                     options_row,
@@ -1818,14 +1836,26 @@ impl Commit {
                 );
                 // Which commit (S24): the last, or an earlier one.
                 let r = requests.clone();
-                let amend_target = tree.add_child(
+                // Its subject gives up room before a button is dropped.
+                let amend_box = tree.add_child(
                     options_row,
+                    Panel::new(Style {
+                        min_size: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::LengthPercentageAuto::length(90.0),
+                            height: oxide_ui::kit::taffy::LengthPercentageAuto::auto(),
+                        },
+                        ..Default::default()
+                    })
+                    .clipping(),
+                );
+                let amend_target = tree.add_child(
+                    amend_box,
                     PopUpButton::new(vec!["Last commit".into()], 0)
                         .small()
                         .flat()
                         .on_change(move |_, i| r.borrow_mut().push(Request::AmendTarget(i))),
                 );
-                tree.set_hidden(amend_target, true);
+                tree.set_hidden(amend_box, true);
                 tree.add_child(
                     options_row,
                     Panel::new(Style {
@@ -1833,31 +1863,36 @@ impl Commit {
                         ..Default::default()
                     }),
                 );
-                let r = requests.clone();
-                tree.add_child(
-                    options_row,
-                    IconBar::new(vec![
-                        (
-                            oxide_ui::icons::general_history().clone(),
-                            "Commit Message History  ⌃M".to_string(),
-                        ),
-                        (
-                            oxide_ui::icons::general_settings().clone(),
-                            "Commit Options".to_string(),
-                        ),
-                        (
-                            oxide_ui::icons::tool_window_agents().clone(),
-                            "Generate Commit Message with an Agent".to_string(),
-                        ),
-                    ])
-                    .on_click(move |_, i| {
-                        r.borrow_mut().push(match i {
-                            0 => Request::History,
-                            1 => Request::Options,
-                            _ => Request::Generate,
-                        });
-                    }),
-                );
+                // Dropped as the row narrows: the history first (it has a
+                // shortcut), the options last.
+                for (icon, title, weight, request) in [
+                    (
+                        oxide_ui::icons::general_history(),
+                        "Commit Message History  ⌃M",
+                        1,
+                        Request::History,
+                    ),
+                    (
+                        oxide_ui::icons::general_settings(),
+                        "Commit Options",
+                        3,
+                        Request::Options,
+                    ),
+                    (
+                        oxide_ui::icons::tool_window_agents(),
+                        "Generate Commit Message with an Agent",
+                        2,
+                        Request::Generate,
+                    ),
+                ] {
+                    let r = requests.clone();
+                    let button = tree.add_child(
+                        options_row,
+                        IconBar::new(vec![(icon.clone(), title.to_string())])
+                            .on_click(move |_, _| r.borrow_mut().push(request.clone())),
+                    );
+                    tree.set_drop_weight(button, Some(weight));
+                }
                 // The section's spare height is the message's; its border is
                 // a field's (`sync_focus`).
                 let inset = LengthPercentage::length(4.0);
@@ -1905,18 +1940,7 @@ impl Commit {
                     }),
                 );
                 tree.set_hidden(checks, true);
-                let buttons = tree.add_child(
-                    bottom,
-                    Panel::new(Style {
-                        flex_direction: FlexDirection::Row,
-                        flex_shrink: 0.0,
-                        gap: oxide_ui::kit::taffy::Size {
-                            width: pad,
-                            height: pad,
-                        },
-                        ..Default::default()
-                    }),
-                );
+                let buttons = tree.add_child(bottom, section_row(8.0));
                 let mut commit_button = None;
                 for (title, push) in [("Commit", false), ("Commit and Push…", true)] {
                     let r = requests.clone();
@@ -1926,7 +1950,10 @@ impl Commit {
                         b = b.default_button();
                     }
                     let id = tree.add_child(buttons, b);
-                    if !push {
+                    // The default button always stays.
+                    if push {
+                        tree.set_drop_weight(id, Some(1));
+                    } else {
                         commit_button = Some(id);
                     }
                 }
@@ -1937,6 +1964,7 @@ impl Commit {
                     message,
                     amend,
                     amend_target,
+                    amend_box,
                     checks,
                     commit_button,
                     toolbar,
@@ -2324,6 +2352,15 @@ impl Commit {
         }
     }
 
+    /// The message section's rows: the buttons over the box, and the commit
+    /// buttons (tests).
+    #[cfg(test)]
+    pub fn rows_for_tests(&self, tree: &WidgetTree) -> (Vec<WidgetId>, Vec<WidgetId>) {
+        let ids = self.ids.borrow().expect("built");
+        let row = |id| tree.children(tree.parent(id).expect("in a row")).to_vec();
+        (row(ids.amend), row(ids.commit_button))
+    }
+
     /// The message section and the box in it (tests).
     #[cfg(test)]
     pub fn message_parts_for_tests(&self) -> (WidgetId, WidgetId) {
@@ -2411,8 +2448,8 @@ impl Commit {
             b.set_selected(0);
         }
         let hide = !on || self.amend_targets.borrow().len() < 2;
-        if tree.is_hidden(ids.amend_target) != hide {
-            tree.set_hidden(ids.amend_target, hide);
+        if tree.is_hidden(ids.amend_box) != hide {
+            tree.set_hidden(ids.amend_box, hide);
             tree.set_needs_layout();
         }
     }
@@ -2453,8 +2490,8 @@ impl Commit {
         if let Some(t) = tree.get_mut::<Toggle>(ids.amend) {
             t.set_on(false);
         }
-        if !tree.is_hidden(ids.amend_target) {
-            tree.set_hidden(ids.amend_target, true);
+        if !tree.is_hidden(ids.amend_box) {
+            tree.set_hidden(ids.amend_box, true);
             tree.set_needs_layout();
         }
     }

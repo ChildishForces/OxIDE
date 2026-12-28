@@ -44382,6 +44382,49 @@ but your token has only been granted the: ['repo'] scopes."
         assert!(wb.commit_view_menu.is_some());
     }
 
+    /// The message section's rows drop what doesn't fit: over the box the
+    /// history, Generate, then the options, with Amend always there; under
+    /// it Commit and Push…, with the default button always there. A long
+    /// subject to amend is cut before any of them goes.
+    #[test]
+    fn the_commit_rows_drop_by_weight() {
+        let (mut tree, mut wb, _dir) = bench();
+        let commit = Action::new("toolwindow.commit");
+        wb.commit.set_repository(&mut tree, true);
+        wb.show_tool_window(&mut tree, &commit, false);
+        let (a, _) = wb.find_tool_window(&commit).unwrap();
+        let split = wb.areas[a].split;
+        oxide_ui::kit::widgets::set_pane_visible(&mut tree, split, true, false);
+        let (top, bottom) = wb.commit.rows_for_tests(&tree);
+        assert_eq!((top.len(), bottom.len()), (6, 2));
+        let mut text = oxide_render::TextSystem::new();
+        let (mut over, mut under) = (Vec::new(), Vec::new());
+        for w in (60..=300).rev().step_by(2) {
+            oxide_ui::kit::widgets::set_pane_size(&mut tree, split, w as f32);
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+            for (row, order) in [(&top, &mut over), (&bottom, &mut under)] {
+                for (i, &b) in row.iter().enumerate() {
+                    if tree.is_dropped(b) && !order.contains(&i) {
+                        order.push(i);
+                    }
+                }
+            }
+        }
+        // Amend, its target, a space, history, options, Generate.
+        assert_eq!(over, [3, 5, 4]);
+        assert_eq!(under, [1], "never Commit");
+        oxide_ui::kit::widgets::set_pane_size(&mut tree, split, 260.0);
+        let long = "A subject far too long for the row it's shown in, by a lot".to_string();
+        let commits = vec![
+            ("1234567890".into(), long.clone()),
+            ("abcdef0123".into(), long),
+        ];
+        wb.commit.set_amend_targets(&mut tree, true, commits);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        assert!(top.iter().chain(&bottom).all(|&b| !tree.is_dropped(b)));
+        assert!(tree.frame(top[1]).w >= 90.0);
+    }
+
     /// The Commit window's message fills its section under the divider, and
     /// the section's height is kept with the workspace.
     #[test]
