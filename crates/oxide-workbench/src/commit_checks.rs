@@ -18,6 +18,7 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use oxide_editor::EditorView;
@@ -175,11 +176,14 @@ pub struct Shown {
 
 /// The checks under way.
 pub struct CheckRun {
+    /// Which run this is: results of work a stopped one left going are
+    /// told from its own by it.
+    id: u64,
     /// The commit to make after (`None`: they run after the commit).
     req: Option<CommitRequest>,
     files: Vec<PathBuf>,
     /// The revision the commit's changes are against (TODO's old text).
-    base: &'static str,
+    base: String,
     stage: Stage,
     since: Instant,
     reformat: bool,
@@ -203,6 +207,22 @@ pub struct CheckRun {
     repulled: bool,
     /// A profile check's failure asked about: the dialog and its answer.
     dialog: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
+}
+
+/// A commit being made, for the checks after it. Commits' ends are handled
+/// a moment after they're made, when the next may have been started: its
+/// checks wait for `base`, which only its own commit sets.
+pub struct Committing {
+    files: Vec<PathBuf>,
+    /// Once it's made: the revision its changes are against.
+    base: Arc<OnceLock<String>>,
+}
+
+/// The revision before the commit just made in `root`, by the commit's
+/// own id: `HEAD` may move on before it's read.
+fn base_of_commit(root: &Path) -> String {
+    let head = oxide_git::cli::git(root, &["rev-parse", "HEAD"]);
+    format!("{}~1", head.as_deref().unwrap_or("HEAD").trim())
 }
 
 impl CheckRun {
@@ -268,9 +288,10 @@ impl Workbench {
             return;
         }
         let run = CheckRun {
+            id: self.next_check_run(),
             req: Some(req),
             files,
-            base: "HEAD",
+            base: "HEAD".into(),
             stage: Stage::Opening,
             since: Instant::now(),
             reformat,
@@ -291,9 +312,44 @@ impl Workbench {
         self.begin_checks(tree, run);
     }
 
+    /// The last commit started, once it's made: its files, and the
+    /// revision its changes are against. `None` while it's being made,
+    /// whatever other commit has just ended.
+    pub(crate) fn committed(&mut self) -> Option<(Vec<PathBuf>, String)> {
+        let base = self.committing.as_ref()?.base.get()?.clone();
+        Some((self.committing.take()?.files, base))
+    }
+
+    fn next_check_run(&mut self) -> u64 {
+        self.check_runs += 1;
+        // What earlier runs left isn't this one's.
+        self.check_results.clear();
+        self.todo_found = None;
+        self.check_runs
+    }
+
+    /// A profile's check done, for the run `run`: kept if that's the last.
+    pub(crate) fn commit_checked(&mut self, run: u64, i: usize, result: Result<(), CheckFailure>) {
+        if run == self.check_runs {
+            self.check_results.insert(i, result);
+        }
+    }
+
+    /// Check TODO done, for the run `run`: kept if that's the last.
+    pub(crate) fn todo_checked(&mut self, run: u64, found: TodoFound) {
+        if run == self.check_runs {
+            self.todo_found = Some(found);
+        }
+    }
+
     /// After a commit (D-652): the advanced checks on what it committed,
     /// when they're postponed.
-    pub(crate) fn start_post_checks(&mut self, tree: &mut WidgetTree, files: Vec<PathBuf>) {
+    pub(crate) fn start_post_checks(
+        &mut self,
+        tree: &mut WidgetTree,
+        files: Vec<PathBuf>,
+        base: String,
+    ) {
         let s = &self.settings;
         if !s.bool("commit.postpone_slow_checks") || self.check_run.is_some() {
             return;
@@ -305,9 +361,10 @@ impl Workbench {
             return;
         }
         let run = CheckRun {
+            id: self.next_check_run(),
             req: None,
             files,
-            base: "HEAD~1",
+            base,
             stage: Stage::Opening,
             since: Instant::now(),
             reformat: false,
@@ -530,8 +587,9 @@ impl Workbench {
                 self.show_progress(tree, &format!("Running commit checks: {}…", check.title));
                 let work = (check.prepare)(&self.settings, &self.root_dir);
                 let files = run.files.clone();
+                let id = run.id;
                 self.git
-                    .spawn(move |_| git::Done::CommitCheck(i, work(&files)));
+                    .spawn(move |_| git::Done::CommitCheck(id, i, work(&files)));
                 run.stage = Stage::ProfileWaiting(i);
                 true
             }
@@ -615,9 +673,10 @@ impl Workbench {
                         .iter()
                         .map(|p| (p.clone(), self.todo_comments(p)))
                         .collect();
-                    let base = run.base;
-                    self.git
-                        .spawn(move |root| git::Done::TodoChecked(find_todos(root, base, &jobs)));
+                    let (id, base) = (run.id, run.base.clone());
+                    self.git.spawn(move |root| {
+                        git::Done::TodoChecked(id, find_todos(root, &base, &jobs))
+                    });
                     run.stage = Stage::TodoWaiting;
                     return true;
                 }
@@ -944,7 +1003,11 @@ impl Workbench {
         if req.push {
             self.push_after_commit = true;
         }
-        self.committing = Some(req.files.clone());
+        let made = Arc::new(OnceLock::new());
+        self.committing = Some(Committing {
+            files: req.files.clone(),
+            base: made.clone(),
+        });
         // A partly ticked file's selection goes with its commit.
         for (p, sel) in &req.parts {
             // A change committed from the gutter leaves the diff's
@@ -974,9 +1037,10 @@ impl Workbench {
         // With the staging area, each root's index is committed there.
         if by_root.iter().any(|(r, _)| Some(r) != primary.as_ref()) {
             let push = title == "Commit and Push";
+            let has_primary = by_root.iter().any(|(r, _)| Some(r) == primary.as_ref());
             for (root, files) in by_root {
                 let is_primary = Some(&root) == primary.as_ref();
-                let (message, options) = (message.clone(), options.clone());
+                let (message, options, made) = (message.clone(), options.clone(), made.clone());
                 let parts: Vec<_> = parts
                     .iter()
                     .filter(|(p, _)| files.contains(p))
@@ -990,6 +1054,12 @@ impl Workbench {
                     } else {
                         commit_partly(root, &files, &parts, &message, &options)?
                     };
+                    // The checks read the primary root's old texts.
+                    if is_primary {
+                        let _ = made.set(base_of_commit(root));
+                    } else if !has_primary {
+                        let _ = made.set("HEAD~1".into());
+                    }
                     if push && !is_primary {
                         oxide_git::cli::push(root)?;
                     }
@@ -1006,6 +1076,7 @@ impl Workbench {
             } else {
                 commit_partly(root, &files, &parts, &message, &options)?
             };
+            let _ = made.set(base_of_commit(root));
             Ok(out.lines().next().unwrap_or("").to_string())
         });
     }
