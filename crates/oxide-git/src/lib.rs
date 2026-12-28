@@ -22,6 +22,7 @@ pub mod history;
 pub mod ignore;
 pub mod merge;
 pub mod patch;
+mod provider;
 pub mod push;
 pub mod refs;
 pub mod remotes;
@@ -35,7 +36,7 @@ pub mod worktree;
 
 use std::path::{Path, PathBuf};
 
-use oxide_vcs::{Changed, Content, FileStatus, Repository, Revision, Status, StatusKind};
+use oxide_vcs::{FileStatus, Repository, Revision, StatusKind};
 
 pub use diff::{LineChange, LineChangeKind, char_changes, line_changes, word_changes};
 
@@ -304,56 +305,6 @@ impl Branches {
     }
 }
 
-impl Repository for Repo {
-    fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// Git compares with the disk itself: `changed` isn't needed.
-    fn status(&self, _changed: &Changed) -> Result<Status, String> {
-        // `HEAD` first: if it moves meanwhile, the next status says so.
-        let current = self.head_id();
-        Ok(Status {
-            current,
-            files: Repo::status(self)?,
-        })
-    }
-
-    fn content(&self, path: &Path, at: &Revision, limit: u64) -> Result<Content, String> {
-        let Some(rel) = self.rela(path) else {
-            return Ok(Content::Missing);
-        };
-        let repo = self.local();
-        let commit = match at {
-            Revision::Current => match repo.head_commit() {
-                Ok(commit) => commit,
-                // No commits yet: nothing is in `HEAD`.
-                Err(_) if repo.head_id().is_err() => return Ok(Content::Missing),
-                Err(e) => return Err(err(e)),
-            },
-            Revision::Id(id) => {
-                let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(err)?;
-                repo.find_commit(id).map_err(err)?
-            }
-        };
-        let tree = commit.tree().map_err(err)?;
-        let Some(entry) = tree.lookup_entry_by_path(&rel).map_err(err)? else {
-            return Ok(Content::Missing);
-        };
-        if limit < oxide_vcs::NO_LIMIT {
-            let size = repo.find_header(entry.object_id()).map_err(err)?.size();
-            if size > limit {
-                return Ok(Content::TooLarge(size));
-            }
-        }
-        let object = entry.object().map_err(err)?;
-        Ok(match oxide_text::decode(&object.data) {
-            Ok((text, _)) => Content::Text(text),
-            Err(_) => Content::Binary,
-        })
-    }
-}
-
 /// A repository, for reading from any thread (each call opens a
 /// thread-local handle, which is cheap).
 #[derive(Clone)]
@@ -387,8 +338,19 @@ impl Repo {
         self.repo.to_thread_local()
     }
 
+    /// `path` from the root. The root is canonical; a path that isn't
+    /// (`/tmp` is `/private/tmp`, a project opened through a link) is
+    /// found by its folder, as the file itself may be gone, or a link.
     fn rela(&self, path: &Path) -> Option<String> {
-        let rel = path.strip_prefix(&self.root).ok()?;
+        let resolved;
+        let rel = match path.strip_prefix(&self.root) {
+            Ok(rel) => rel,
+            Err(_) => {
+                let folder = path.parent()?.canonicalize().ok()?;
+                resolved = folder.join(path.file_name()?);
+                resolved.strip_prefix(&self.root).ok()?
+            }
+        };
         Some(
             rel.components()
                 .map(|c| c.as_os_str().to_string_lossy())
@@ -631,7 +593,7 @@ mod tests {
     use super::*;
 
     /// A repository with one commit: `a.txt` and `src/b.txt`.
-    fn repo() -> (PathBuf, Repo) {
+    pub(crate) fn repo() -> (PathBuf, Repo) {
         let dir = std::env::temp_dir().join(format!(
             "oxide-git-{}-{:?}",
             std::process::id(),
@@ -677,6 +639,7 @@ mod tests {
     #[test]
     fn content_at_a_revision() {
         let (dir, repo) = repo();
+        use oxide_vcs::{Changed, Content};
         let repo: &dyn Repository = &repo;
         let (a, b) = (dir.join("a.txt"), dir.join("src/b.txt"));
         let first = repo.status(&Changed::Everything).unwrap().current.unwrap();

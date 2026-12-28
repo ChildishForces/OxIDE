@@ -104,7 +104,7 @@ impl Workbench {
     pub(crate) fn stage_status_loaded(
         &mut self,
         tree: &mut WidgetTree,
-        entries: Vec<oxide_git::stage::StageEntry>,
+        entries: Vec<oxide_vcs::StageEntry>,
     ) {
         if !self.staging_on() {
             return;
@@ -160,11 +160,11 @@ impl Workbench {
             }
         }
         for (root, paths) in by_root {
-            self.git.run_at(&root, title, move |root| {
+            self.git.run_index(&root, title, move |_, index| {
                 if stage {
-                    oxide_git::stage::stage(root, &paths)
+                    index.stage(&paths)
                 } else {
-                    oxide_git::stage::unstage(root, &paths)
+                    index.unstage(&paths)
                 }
             });
         }
@@ -174,11 +174,11 @@ impl Workbench {
     /// thread, then the tab.
     pub(crate) fn stage_diff(&mut self, path: PathBuf, staged: bool, refresh: bool) {
         let at = path.clone();
-        self.git.spawn_at(&at, move |root| {
-            let head = oxide_git::cli::text_at_rev(root, "HEAD", &path);
+        self.git.spawn_repo(&at, move |repo| {
+            let head = git::current_text(repo, &path);
             let writes = index_writes();
             let seq = writes.get(&path).copied().unwrap_or(0);
-            let index = oxide_git::stage::index_text(root, &path);
+            let index = repo.index().and_then(|i| i.text(&path));
             drop(writes);
             git::Done::StageTexts {
                 path,
@@ -270,15 +270,15 @@ impl Workbench {
                 .map(|v| (v.buffer.text(), v.buffer.format()))
         });
         let at = path.clone();
-        self.git.run_at(&at, "Stage Changes", move |root| {
+        self.git.run_index(&at, "Stage Changes", move |_, area| {
             let (now, format) = match text {
                 Some(t) => t,
                 None => oxide_text::read_text(&path)
                     .map_err(|e| format!("can't read {}: {e}", path.display()))?,
             };
-            let index = oxide_git::stage::index_text(root, &path).unwrap_or_default();
+            let index = area.text(&path).unwrap_or_default();
             let staged = staged_with(&index, &now, lines);
-            oxide_git::stage::set_index(root, &path, &oxide_text::encode(&staged, &format))
+            area.set(&path, &oxide_text::encode(&staged, &format))
         });
     }
 
@@ -286,15 +286,16 @@ impl Workbench {
     /// index): the index gets `HEAD`'s lines back for it.
     pub(crate) fn unstage_change(&mut self, path: PathBuf, index_lines: std::ops::Range<usize>) {
         let at = path.clone();
-        self.git.run_at(&at, "Unstage Changes", move |root| {
-            let head = oxide_git::cli::text_at_rev(root, "HEAD", &path).unwrap_or_default();
-            let index = oxide_git::stage::index_text(root, &path).unwrap_or_default();
-            let text = unstaged_without(&head, &index, index_lines);
-            let format = oxide_text::read_text(&path)
-                .map(|(_, f)| f)
-                .unwrap_or_default();
-            oxide_git::stage::set_index(root, &path, &oxide_text::encode(&text, &format))
-        });
+        self.git
+            .run_index(&at, "Unstage Changes", move |repo, area| {
+                let head = git::current_text(repo, &path).unwrap_or_default();
+                let index = area.text(&path).unwrap_or_default();
+                let text = unstaged_without(&head, &index, index_lines);
+                let format = oxide_text::read_text(&path)
+                    .map(|(_, f)| f)
+                    .unwrap_or_default();
+                area.set(&path, &oxide_text::encode(&text, &format))
+            });
     }
 
     /// A marker's Stage or Unstage (D-655).
@@ -335,16 +336,16 @@ impl Workbench {
                 .map(|v| (v.buffer.text(), v.buffer.format()))
         });
         let at = path.clone();
-        self.git.run_at(&at, "Stage Lines", move |root| {
+        self.git.run_index(&at, "Stage Lines", move |_, area| {
             let (now, format) = match text {
                 Some(t) => t,
                 None => oxide_text::read_text(&path)
                     .map_err(|e| format!("can't read {}: {e}", path.display()))?,
             };
-            let index = oxide_git::stage::index_text(root, &path).unwrap_or_default();
+            let index = area.text(&path).unwrap_or_default();
             let sel = partial::lines_only(&index, &now, rows);
             let staged = partial::content(&index, &now, &sel);
-            oxide_git::stage::set_index(root, &path, &oxide_text::encode(&staged, &format))
+            area.set(&path, &oxide_text::encode(&staged, &format))
         });
     }
 
@@ -352,15 +353,15 @@ impl Workbench {
     /// put back as `HEAD` has it.
     pub(crate) fn unstage_lines(&mut self, path: PathBuf, rows: std::ops::Range<usize>) {
         let at = path.clone();
-        self.git.run_at(&at, "Unstage Lines", move |root| {
-            let head = oxide_git::cli::text_at_rev(root, "HEAD", &path).unwrap_or_default();
-            let index = oxide_git::stage::index_text(root, &path).unwrap_or_default();
+        self.git.run_index(&at, "Unstage Lines", move |repo, area| {
+            let head = git::current_text(repo, &path).unwrap_or_default();
+            let index = area.text(&path).unwrap_or_default();
             let sel = partial::lines_except(&head, &index, rows);
             let text = partial::content(&head, &index, &sel);
             let format = oxide_text::read_text(&path)
                 .map(|(_, f)| f)
                 .unwrap_or_default();
-            oxide_git::stage::set_index(root, &path, &oxide_text::encode(&text, &format))
+            area.set(&path, &oxide_text::encode(&text, &format))
         });
     }
 
@@ -446,12 +447,12 @@ impl Workbench {
             return;
         }
         let at = path.clone();
-        self.git.spawn_at(&at, move |root| {
-            let head = oxide_git::cli::text_at_rev(root, "HEAD", &path);
+        self.git.spawn_repo(&at, move |repo| {
+            let head = git::current_text(repo, &path);
             // Read between writes, knowing which it follows.
             let writes = index_writes();
             let seq = writes.get(&path).copied().unwrap_or(0);
-            let index = oxide_git::stage::index_text(root, &path);
+            let index = repo.index().and_then(|i| i.text(&path));
             drop(writes);
             git::Done::ThreeWayTexts {
                 path,
@@ -592,16 +593,17 @@ impl Workbench {
     /// The three-way tabs' staged panes saved into the index now, on this
     /// thread (quitting).
     pub(crate) fn save_index_edits_now(&mut self) {
-        let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) else {
-            return;
-        };
         for (path, text) in self.unsaved_index_edits() {
+            let Some(repo) = self.git.repository(&path) else {
+                continue;
+            };
             let format = oxide_text::read_text(&path)
                 .map(|(_, f)| f)
                 .unwrap_or_default();
             let bytes = oxide_text::encode(&text, &format);
             let _writing = index_writes();
-            if let Err(e) = oxide_git::stage::set_index(&root, &path, &bytes) {
+            let area = repo.index().ok_or_else(|| git::NO_INDEX.to_string());
+            if let Err(e) = area.and_then(|i| i.set(&path, &bytes)) {
                 eprintln!("can't save the staged {}: {e}", path.display());
             }
         }
@@ -616,16 +618,16 @@ impl Workbench {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed) + 1;
         self.index_written.insert(path.clone(), seq);
         let at = path.clone();
-        self.git.run_at(&at, "Save Staged", move |root| {
+        self.git.run_index(&at, "Save Staged", move |_, area| {
             let mut done = index_writes();
             if done.get(&path).is_some_and(|d| *d > seq) {
-                return Ok(String::new());
+                return Ok(());
             }
             done.insert(path.clone(), seq);
             let format = oxide_text::read_text(&path)
                 .map(|(_, f)| f)
                 .unwrap_or_default();
-            oxide_git::stage::set_index(root, &path, &oxide_text::encode(&text, &format))
+            area.set(&path, &oxide_text::encode(&text, &format))
         });
     }
 
