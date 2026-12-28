@@ -5,34 +5,7 @@
 use std::path::Path;
 
 use crate::cli::git;
-use crate::refs::Operation;
-
-/// How a checkout went, for the workbench to say or ask.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Checkout {
-    Done,
-    /// Local changes would be overwritten: these files (Smart Checkout
-    /// stashes them; Force discards them).
-    WouldOverwrite(Vec<String>),
-    /// A local branch of the remote one's name has commits the remote
-    /// hasn't: rebase it, or drop them.
-    LocalAhead {
-        local: String,
-    },
-    /// A local branch of the same name tracks something else: make a new
-    /// branch instead.
-    TracksOther {
-        local: String,
-    },
-}
-
-/// The local name a remote branch checks out as (`origin/feat/x` →
-/// `feat/x`).
-pub fn local_name(remote_branch: &str) -> &str {
-    remote_branch
-        .split_once('/')
-        .map_or(remote_branch, |(_, b)| b)
-}
+use oxide_vcs::{Checkout, DeletedBranch, Operation, local_name};
 
 fn local_exists(root: &Path, name: &str) -> bool {
     git(
@@ -132,6 +105,16 @@ pub fn checkout(
     let mut a = vec!["-C", local, "--track", name];
     a.extend_from_slice(discard);
     switch(root, &a)
+}
+
+/// Check out `remote_branch`'s local one, reset to it: the commits only the
+/// local one has are dropped.
+pub(crate) fn checkout_dropping_local(
+    root: &Path,
+    remote_branch: &str,
+) -> Result<Checkout, String> {
+    let local = local_name(remote_branch);
+    switch(root, &["-C", local, "--track", remote_branch])
 }
 
 /// Smart Checkout: stash local changes, check out, put them back.
@@ -510,17 +493,6 @@ pub fn rename(root: &Path, from: &str, to: &str, unset_upstream: bool) -> Result
 /// confirmation). Whether it was forced, and its tip (to restore it).
 pub fn delete(root: &Path, name: &str) -> Result<(bool, String), String> {
     delete_branch(root, name).map(|d| (d.unmerged, d.tip))
-}
-
-/// A deleted branch (S15: the notification's Restore, View Commits and
-/// Delete Tracked Branch): its last commit, whether commits only it had
-/// were discarded, and the remote branch it tracked.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeletedBranch {
-    pub name: String,
-    pub tip: String,
-    pub unmerged: bool,
-    pub upstream: Option<String>,
 }
 
 /// Delete local branch `name` (forced if it isn't merged), saying what's

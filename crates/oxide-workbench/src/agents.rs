@@ -2715,10 +2715,9 @@ impl Agents {
     /// chat's header, D-1084).
     fn ask_branch(&mut self, home: PathBuf) {
         self.spawn_job(move || Job::Branch {
-            branch: oxide_git::Repo::discover(&home).map(|r| {
+            branch: crate::git::find(&home).map(|r| {
                 r.branches()
-                    .ok()
-                    .and_then(|b| b.current)
+                    .and_then(|b| b.list().ok()?.current)
                     .unwrap_or_else(|| "detached".into())
             }),
             home,

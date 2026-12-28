@@ -2984,16 +2984,17 @@ impl Log {
         self.open_tab(tree, root, false, title, Some((branch, current)))
     }
 
-    /// A Compare tab's range: its branch's commits not in the other.
-    pub fn compare_range(&self, id: u32) -> Option<String> {
+    /// What a Compare tab shows: a branch, and the one whose commits are left
+    /// out.
+    pub fn compared(&self, id: u32) -> Option<(String, String)> {
         let h = self.histories.borrow();
         let (branch, current, _) = h.iter().find(|h| h.id == id)?.compare.as_ref()?;
-        Some(format!("{current}..{branch}"))
+        Some((branch.clone(), current.clone()))
     }
 
     /// Swap Branches: the other branch's commits instead (cleared until
-    /// they're loaded); the new range.
-    pub fn swap_compare(&self, tree: &mut WidgetTree, id: u32) -> Option<String> {
+    /// they're loaded); what's compared now, as [`compared`](Self::compared).
+    pub fn swap_compare(&self, tree: &mut WidgetTree, id: u32) -> Option<(String, String)> {
         {
             let mut h = self.histories.borrow_mut();
             let h = h.iter_mut().find(|h| h.id == id)?;
@@ -3016,7 +3017,7 @@ impl Log {
         }
         self.tabs_dirty.set(true);
         tree.set_needs_layout();
-        self.compare_range(id)
+        self.compared(id)
     }
 
     /// Show Diff: every commit of a Compare tab selected, their changes
@@ -3791,7 +3792,7 @@ impl Log {
     pub fn set_branches(
         &self,
         tree: &mut WidgetTree,
-        b: &oxide_git::Branches,
+        b: &oxide_vcs::Branches,
         memory: &crate::branches::model::Memory,
     ) {
         let Some(ids) = *self.ids.borrow() else {
@@ -4449,12 +4450,12 @@ mod tests {
         let mut text = oxide_render::TextSystem::new();
         let ids = (*log.ids.borrow()).unwrap();
         let names: Vec<String> = (0..60).map(|i| format!("b{i:02}")).collect();
-        let branches = oxide_git::Branches {
+        let branches = oxide_vcs::Branches {
             current: Some("b00".into()),
             local: names.clone(),
             refs: names
                 .iter()
-                .map(|n| oxide_git::refs::BranchRef {
+                .map(|n| oxide_vcs::BranchRef {
                     name: n.clone(),
                     remote: false,
                     upstream: None,

@@ -318,7 +318,7 @@ impl Widget for BranchWidget {
 /// What the widget shows for `b` (OpenIDEA's): the branch, a detached
 /// commit, or the operation stopped part way; and its tooltip, one fact
 /// a line (IntelliJ's; OpenIDEA's run together on one).
-pub fn shown(b: &oxide_git::Branches) -> Shown {
+pub fn shown(b: &oxide_vcs::Branches) -> Shown {
     let head = b.current.clone().or_else(|| b.rebasing.clone());
     let label = b.head_label();
     let text = match b.operation {
@@ -353,13 +353,13 @@ pub fn shown(b: &oxide_git::Branches) -> Shown {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxide_git::refs::{BranchRef, Operation};
+    use oxide_vcs::{BranchRef, Operation};
 
     /// The name, markers and tooltip from the branch's state; a detached
     /// commit; an operation part way (D-317).
     #[test]
     fn shows_the_branch_its_counts_and_operations() {
-        let mut b = oxide_git::Branches {
+        let mut b = oxide_vcs::Branches {
             current: Some("main".into()),
             refs: vec![BranchRef {
                 name: "main".into(),

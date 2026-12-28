@@ -13,12 +13,12 @@ use std::rc::Rc;
 
 use std::path::PathBuf;
 
-use oxide_git::Branches;
 use oxide_render::{Icon, Rect};
 use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
 use oxide_ui::kit::{EventCx, WidgetId};
 use oxide_ui::theme;
 use oxide_ui::tree::{FileTree, Node, TreeView};
+use oxide_vcs::Branches;
 
 use crate::branches::model::{self, Act, Memory, MenuItem, Op, Row, RowKind};
 use crate::branches::popup::{Outcome, icon_of};
@@ -518,7 +518,7 @@ pub fn toolbar_event(i: usize, sel: Option<(String, bool, bool)>) -> Option<Pane
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxide_git::refs::BranchRef;
+    use oxide_vcs::BranchRef;
 
     fn branches() -> Branches {
         let r = |name: &str, remote: bool, ahead: u32| BranchRef {

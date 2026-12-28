@@ -7,6 +7,7 @@
 //! Everything here blocks: call it off the UI thread.
 
 mod annotate;
+mod branches;
 mod dates;
 mod diff;
 mod graph;
@@ -17,6 +18,10 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 pub use annotate::{Annotations, Blame, BlameLine, BlameOptions, LineCommits, Movements};
+pub use branches::{
+    BranchOps, BranchRef, Branches, Checkout, DeletedBranch, LocalChanges, NewBranch, Operation,
+    Target, local_name,
+};
 pub use dates::{date_of, pretty_dates, set_date_format, when};
 pub use diff::{
     LineChange, LineChangeKind, char_changes, line_changes, unified_text, word_changes,
@@ -218,6 +223,29 @@ pub trait Repository: Send + Sync {
     /// each with the path it had there: a file is followed through its
     /// renames, if the system can.
     fn file_history(&self, path: &Path) -> Result<Vec<(Commit, PathBuf)>, String>;
+
+    /// The commits `to` has, newest first, at most `limit`; with `without`,
+    /// only those that one hasn't.
+    fn log_of(
+        &self,
+        to: &Revision,
+        without: Option<&Revision>,
+        limit: usize,
+    ) -> Result<Vec<Commit>, String>;
+
+    /// The id of the commit a name (a branch, a tag, the start of an id)
+    /// stands for.
+    fn resolve(&self, name: &str) -> Result<String, String>;
+
+    /// The files on disk that differ from a revision, under `scope` (a
+    /// file or folder, absolute) if given. Untracked files aren't listed.
+    fn changed_since(&self, at: &Revision, scope: Option<&Path>)
+    -> Result<Vec<FileStatus>, String>;
+
+    /// Its branches, if the system has them.
+    fn branches(&self) -> Option<&dyn BranchOps> {
+        None
+    }
 
     /// The history of some of a file's lines, if the system can.
     fn line_history(&self) -> Option<&dyn LineHistory> {

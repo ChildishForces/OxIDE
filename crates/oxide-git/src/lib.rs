@@ -69,42 +69,6 @@ pub struct BlameRange {
     pub commit: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Branches {
-    /// The current branch's short name, or `None` when `HEAD` is detached.
-    pub current: Option<String>,
-    pub local: Vec<String>,
-    /// `origin/main` and so on.
-    pub remote: Vec<String>,
-    /// Every branch with its upstream and counts (D-317).
-    pub refs: Vec<refs::BranchRef>,
-    pub tags: Vec<String>,
-    /// `HEAD`'s commit (`None`: no commits yet).
-    pub head_commit: Option<String>,
-    /// An operation stopped part way, and the branch a rebase is on.
-    pub operation: Option<refs::Operation>,
-    pub rebasing: Option<String>,
-}
-
-impl Branches {
-    /// The current branch, with its upstream and counts.
-    pub fn current_ref(&self) -> Option<&refs::BranchRef> {
-        let c = self.current.as_deref()?;
-        self.refs.iter().find(|r| !r.remote && r.name == c)
-    }
-
-    /// What the title bar shows for `HEAD` (OpenIDEA's `headLabel`): the
-    /// branch, else the first 8 characters of a detached commit, else "No
-    /// commits".
-    pub fn head_label(&self) -> String {
-        match (&self.current, &self.head_commit) {
-            (Some(b), _) => b.clone(),
-            (None, Some(c)) => c.chars().take(8).collect(),
-            (None, None) => "No commits".into(),
-        }
-    }
-}
-
 /// A repository, for reading from any thread (each call opens a
 /// thread-local handle, which is cheap).
 #[derive(Clone)]
@@ -248,7 +212,7 @@ impl Repo {
         self.local().head_id().ok().map(|id| id.to_string())
     }
 
-    pub fn branches(&self) -> Result<Branches, String> {
+    pub fn branches(&self) -> Result<oxide_vcs::Branches, String> {
         let repo = self.local();
         let current = repo
             .head_name()
@@ -270,7 +234,7 @@ impl Repo {
         // names still show.
         let (all, tags) = refs::read(&self.root).unwrap_or_default();
         let (operation, rebasing) = refs::operation(repo.state(), repo.git_dir());
-        Ok(Branches {
+        Ok(oxide_vcs::Branches {
             current,
             local,
             remote,

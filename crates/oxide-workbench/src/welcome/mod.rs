@@ -383,7 +383,11 @@ impl Welcome {
                 self.say(tree, format!("Checking out {b}…"));
                 let what = format!("Checked out {b} in {name}");
                 self.git_run(cx, path, what, move |p| {
-                    oxide_git::cli::git(p, &["switch", &b]).map(|_| String::new())
+                    crate::git::with_branches(p, |branches| {
+                        let target = oxide_vcs::Target::Local(&b);
+                        branches.checkout(target, Default::default())?.done()?;
+                        Ok(String::new())
+                    })
                 });
             }
             recent::GitAsk::NewBranch | recent::GitAsk::NewWorktree => {
@@ -436,7 +440,13 @@ impl Welcome {
                 if ask == recent::GitAsk::NewBranch {
                     let what = format!("Made {branch} in {name}");
                     self.git_run(cx, path, what, move |p| {
-                        oxide_git::cli::git(p, &["switch", "-c", &branch]).map(|_| String::new())
+                        crate::git::with_branches(p, |branches| {
+                            branches.create(&oxide_vcs::NewBranch {
+                                name: branch,
+                                checkout: true,
+                                ..Default::default()
+                            })
+                        })
                     });
                 } else {
                     // Beside the project: `<project>-<branch>`.
