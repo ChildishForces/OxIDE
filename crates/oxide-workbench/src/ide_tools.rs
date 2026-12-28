@@ -1882,7 +1882,7 @@ impl Workbench {
                         text("The project isn't under version control.", false),
                     );
                 }
-                let mut files: Vec<(&PathBuf, &oxide_git::StatusKind)> =
+                let mut files: Vec<(&PathBuf, &oxide_vcs::StatusKind)> =
                     self.git.status.iter().collect();
                 files.sort();
                 let branch = self
@@ -1897,13 +1897,13 @@ impl Workbench {
                 }
                 for (p, k) in files {
                     let kind = match k {
-                        oxide_git::StatusKind::Modified => "modified",
-                        oxide_git::StatusKind::Added => "added",
-                        oxide_git::StatusKind::Deleted => "deleted",
-                        oxide_git::StatusKind::Renamed => "renamed",
-                        oxide_git::StatusKind::Untracked => "untracked",
-                        oxide_git::StatusKind::Conflicted => "conflicted",
-                        oxide_git::StatusKind::Ignored => "ignored",
+                        oxide_vcs::StatusKind::Modified => "modified",
+                        oxide_vcs::StatusKind::Added => "added",
+                        oxide_vcs::StatusKind::Deleted => "deleted",
+                        oxide_vcs::StatusKind::Renamed => "renamed",
+                        oxide_vcs::StatusKind::Untracked => "untracked",
+                        oxide_vcs::StatusKind::Conflicted => "conflicted",
+                        oxide_vcs::StatusKind::Ignored => "ignored",
                     };
                     out.push_str(&format!("{kind}: {}\n", self.rel(p)));
                 }

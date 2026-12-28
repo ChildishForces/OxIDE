@@ -1,0 +1,10 @@
+[package]
+name = "oxide-vcs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# What the workbench asks of any version control system (ADR 0027).
+[dependencies]

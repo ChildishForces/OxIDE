@@ -4,6 +4,13 @@ This guide covers OxIDE's version control: Git (the `oxide-git` crate and the wo
 
 ## Architecture
 
+### One interface, a provider for each system
+
+- **OxIDE supports version control systems other than Git** (maintainer, D-1798453037; ADR 0027). `oxide-vcs` has the types the shared windows show (`FileStatus`, `StatusKind`) and the `Repository` trait each system's crate implements; `oxide-git`'s `Repo` is the first. The interface is being widened one area at a time (`ROADMAP.md` ▸ Version control): new shared code goes through it, and code for what only Git does uses `oxide-git`.
+- **What's behind it today (D-1798453228):** `status` and `content` (a file at a revision), so the Project view's and tabs' colors, the gutter's markers, and diffs against the current revision or between two. `Git` in the workbench holds the project's repository twice: `vcs`, for these, and `repo`, set only when it's Git, for everything else.
+- **`status` is told what may have changed** (`Changed`): the file watcher's paths through `Git::refresh_changed`, or `Everything` through `Git::refresh`. Git looks at the disk itself and ignores it; another system may not. Its answer has the current revision too, so a system that runs a process needs one, not two.
+- **`content` takes a size limit** and says `TooLarge` without fetching the file. The reader passes `NO_LIMIT` for now, as Git's files are local.
+
 ### Reads with gitoxide, writes with the user's git
 
 - **Git is hybrid** (ADR 0007): gitoxide (`gix`, default features off, with `status`, `blame`, `revision`, `blob-diff`, `dirwalk`, `index`, `excludes`, `attributes`, `sha1`, and `parallel` so a repository can be shared across threads) does the reads; the user's own `git` CLI does every write and all network access, so credentials, hooks, signing and config behave exactly as in a terminal. No `-sys` crates (D-151, D-152, maintainer).

@@ -14,12 +14,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use oxide_editor::{ChangeKind, ChangeMarker};
-use oxide_git::{Branches, FileStatus, LineChangeKind, Repo, StatusKind};
+use oxide_git::{Branches, LineChangeKind, Repo};
 use oxide_ui::Waker;
 use oxide_ui::kit::WidgetId;
+use oxide_vcs::{Changed, FileStatus, NO_LIMIT, Repository, Revision, StatusKind};
 
 /// Commits the log loads.
 const LOG_LIMIT: usize = 2_000;
@@ -38,7 +40,8 @@ pub struct Hunk {
 
 /// Work for the reader thread.
 enum Job {
-    Status,
+    /// The status, and what may have changed since the last.
+    Status(Changed),
     /// The log: every branch's history, and the refs.
     Log,
     /// The whole history searched (D-312).
@@ -56,10 +59,7 @@ enum Job {
         new: String,
     },
     /// A file's text at `HEAD` (or at a commit), for a diff.
-    Text {
-        path: PathBuf,
-        rev: Option<String>,
-    },
+    Text { path: PathBuf, rev: Option<String> },
     Diff {
         editor: WidgetId,
         version: u64,
@@ -563,6 +563,9 @@ pub(crate) fn hunks(head: &str, text: &str) -> Vec<Hunk> {
 }
 
 pub struct Git {
+    /// The project's repository, whichever system it's in (ADR 0027).
+    vcs: Option<Arc<dyn Repository>>,
+    /// The same, when it's Git: for what isn't behind [`Repository`].
     pub repo: Option<Repo>,
     jobs: Option<Sender<Job>>,
     done_tx: Sender<Done>,
@@ -618,8 +621,10 @@ impl Git {
     /// The repository `root` is in, if any.
     pub fn new(root: &Path) -> Self {
         let (done_tx, done) = channel();
+        let repo = Repo::discover(root);
         Self {
-            repo: Repo::discover(root),
+            vcs: repo.clone().map(|r| Arc::new(r) as _),
+            repo,
             jobs: None,
             done_tx,
             done,
@@ -653,6 +658,7 @@ impl Git {
     pub fn hold(&mut self, on: bool) {
         self.held = on;
         if on {
+            self.vcs = None;
             self.repo = None;
             self.others.clear();
             self.other_jobs.clear();
@@ -688,10 +694,10 @@ impl Git {
 
     /// The primary's reader, then the search for other roots.
     fn start_readers(&mut self) {
-        let Some(repo) = self.repo.clone() else {
+        let Some(vcs) = self.vcs.clone() else {
             return;
         };
-        self.jobs = Some(self.reader(repo, None, self.waker.clone()));
+        self.jobs = Some(self.reader(vcs, self.repo.clone(), None, self.waker.clone()));
         self.detect_roots();
         self.refresh();
     }
@@ -706,8 +712,15 @@ impl Git {
 
     /// A repository's reader thread: status, markers, texts, blame, log.
     /// `other`: another root's (its status and ignored files said as its
-    /// own; the staging area and log are the primary's).
-    fn reader(&self, repo: Repo, other: Option<PathBuf>, waker: Option<Waker>) -> Sender<Job> {
+    /// own; the staging area and log are the primary's). `git`: the same
+    /// repository when it's Git; without it, what only Git answers isn't.
+    fn reader(
+        &self,
+        vcs: Arc<dyn Repository>,
+        git: Option<Repo>,
+        other: Option<PathBuf>,
+        waker: Option<Waker>,
+    ) -> Sender<Job> {
         let (tx, rx) = channel::<Job>();
         let done = self.done_tx.clone();
         let w = waker;
@@ -717,11 +730,16 @@ impl Git {
             .spawn(move || {
                 let mut heads: HashMap<PathBuf, Option<String>> = HashMap::new();
                 let mut indexes: HashMap<PathBuf, Option<String>> = HashMap::new();
-                let mut head_id = repo.head_id();
+                // The current revision, once a status has said it.
+                let mut current: Option<Option<String>> = None;
+                let text_at = |path: &Path, at: Revision| {
+                    let content = vcs.content(path, &at, NO_LIMIT);
+                    content.ok().and_then(|c| c.into_text())
+                };
                 while let Ok(first) = rx.recv() {
                     // Take everything queued: status once, the latest
                     // diff per editor.
-                    let mut status = false;
+                    let mut status: Option<Changed> = None;
                     let mut diffs: Vec<Job> = Vec::new();
                     let mut texts: Vec<(PathBuf, Option<String>)> = Vec::new();
                     let mut log = false;
@@ -733,7 +751,12 @@ impl Git {
                     let mut blames: Vec<PathBuf> = Vec::new();
                     for job in std::iter::once(first).chain(rx.try_iter()) {
                         match job {
-                            Job::Status => status = true,
+                            Job::Status(changed) => {
+                                status = Some(match status.take() {
+                                    Some(before) => before.and(changed),
+                                    None => changed,
+                                });
+                            }
                             Job::Log => log = true,
                             Job::LogQuery(q) => query = Some(q),
                             Job::CommitFiles(id) => files = Some(id),
@@ -749,17 +772,23 @@ impl Git {
                             }
                         }
                     }
-                    if status {
-                        let now = repo.head_id();
-                        if now != head_id {
+                    if let Some(changed) = status {
+                        let st = vcs.status(&changed).map(|st| {
+                            let moved = current.as_ref().is_some_and(|c| *c != st.current);
+                            current = Some(st.current);
+                            (st.files, moved)
+                        });
+                        if matches!(st, Ok((_, true))) {
                             heads.clear();
-                            head_id = now;
                             if done.send(Done::HeadMoved).is_err() {
                                 return;
                             }
                         }
-                        let st = repo.status();
-                        let br = repo.branches().unwrap_or_default();
+                        let st = st.map(|(files, _)| files);
+                        let br = git
+                            .as_ref()
+                            .and_then(|r| r.branches().ok())
+                            .unwrap_or_default();
                         let said = match &other {
                             None => Done::Status(st, br),
                             Some(r) => Done::RootStatus(r.clone(), st, br),
@@ -770,8 +799,8 @@ impl Git {
                         // The staging area's state (D-655); the index may
                         // have changed: its texts read again.
                         indexes.clear();
-                        if staging.load(std::sync::atomic::Ordering::Relaxed) {
-                            let st = oxide_git::stage::status(repo.root());
+                        if git.is_some() && staging.load(std::sync::atomic::Ordering::Relaxed) {
+                            let st = oxide_git::stage::status(vcs.root());
                             let said = match &other {
                                 None => Done::StageStatus(st),
                                 Some(r) => Done::RootStageStatus(r.clone(), st),
@@ -783,7 +812,10 @@ impl Git {
                         // The ignored files (S15): about 40 ms with
                         // OxIDE's own `target`, git listing an ignored
                         // folder once, without looking inside.
-                        let ignored = oxide_git::ignore::ignored(repo.root()).unwrap_or_default();
+                        let ignored = match &git {
+                            Some(r) => oxide_git::ignore::ignored(r.root()).unwrap_or_default(),
+                            None => Vec::new(),
+                        };
                         let said = match &other {
                             None => Done::Ignored(ignored),
                             Some(r) => Done::RootIgnored(r.clone(), ignored),
@@ -792,7 +824,7 @@ impl Git {
                             return;
                         }
                     }
-                    if log {
+                    if let (true, Some(repo)) = (log, &git) {
                         let l = repo
                             .log(LOG_LIMIT, true)
                             .and_then(|c| Ok((c, repo.refs()?)));
@@ -804,25 +836,26 @@ impl Git {
                             return;
                         }
                     }
-                    if let Some(q) = query {
+                    if let (Some(q), Some(repo)) = (query, &git) {
                         let found = oxide_git::cli::log_query(repo.root(), &q, LOG_LIMIT);
                         if done.send(Done::LogQuery(q, found)).is_err() {
                             return;
                         }
                     }
-                    if let Some(id) = files {
+                    if let (Some(id), Some(repo)) = (files, &git) {
                         let f = oxide_git::cli::commit_files(repo.root(), &id).unwrap_or_default();
                         if done.send(Done::CommitFiles(id, f)).is_err() {
                             return;
                         }
                     }
-                    if worktrees {
+                    if let (true, Some(repo)) = (worktrees, &git) {
                         let l = oxide_git::worktree::list(repo.root());
                         if done.send(Done::Worktrees(l)).is_err() {
                             return;
                         }
                     }
                     for path in blames {
+                        let Some(repo) = &git else { continue };
                         let result = repo.blame(&path).map(|ranges| {
                             let mut commits: Vec<oxide_git::Commit> = Vec::new();
                             let mut lines = Vec::new();
@@ -860,10 +893,11 @@ impl Git {
                     }
                     for (path, old, new) in pairs {
                         let old_text = old
-                            .as_deref()
-                            .and_then(|r| repo.text_at(r, &path))
+                            .clone()
+                            .and_then(|r| text_at(&path, Revision::Id(r)))
                             .unwrap_or_default();
-                        let new_text = repo.text_at(&new, &path).unwrap_or_default();
+                        let new_text =
+                            text_at(&path, Revision::Id(new.clone())).unwrap_or_default();
                         if done
                             .send(Done::Pair {
                                 path,
@@ -878,10 +912,8 @@ impl Git {
                         }
                     }
                     for (path, rev) in texts {
-                        let text = match &rev {
-                            Some(r) => repo.text_at(r, &path),
-                            None => repo.head_text(&path),
-                        };
+                        let at = rev.clone().map_or(Revision::Current, Revision::Id);
+                        let text = text_at(&path, at);
                         if done.send(Done::Text { path, rev, text }).is_err() {
                             return;
                         }
@@ -898,13 +930,14 @@ impl Git {
                         };
                         let head = heads
                             .entry(path.clone())
-                            .or_insert_with(|| repo.head_text(&path))
+                            .or_insert_with(|| text_at(&path, Revision::Current))
                             .clone();
-                        let staged = staging.load(std::sync::atomic::Ordering::Relaxed);
+                        let staged =
+                            git.is_some() && staging.load(std::sync::atomic::Ordering::Relaxed);
                         let index = if staged {
                             indexes
                                 .entry(path.clone())
-                                .or_insert_with(|| oxide_git::stage::index_text(repo.root(), &path))
+                                .or_insert_with(|| oxide_git::stage::index_text(vcs.root(), &path))
                                 .clone()
                         } else {
                             None
@@ -967,7 +1000,7 @@ impl Git {
 
     /// The other roots as the mapping (or what was found) says.
     fn apply_roots(&mut self) {
-        let primary = self.repo.as_ref().map(|r| r.root().to_path_buf());
+        let primary = self.primary_root();
         let wanted: Vec<PathBuf> = self
             .mapping
             .clone()
@@ -995,7 +1028,8 @@ impl Git {
                 continue;
             };
             if self.jobs.is_some() {
-                let tx = self.reader(repo.clone(), Some(w.clone()), self.waker.clone());
+                let vcs = Arc::new(repo.clone());
+                let tx = self.reader(vcs, Some(repo.clone()), Some(w.clone()), self.waker.clone());
                 self.other_jobs.push((w.clone(), tx));
             }
             self.others.push(repo);
@@ -1008,11 +1042,13 @@ impl Git {
 
     /// Every root: the primary first, then the others.
     pub fn roots(&self) -> Vec<PathBuf> {
-        self.repo
-            .iter()
-            .chain(self.others.iter())
-            .map(|r| r.root().to_path_buf())
-            .collect()
+        let others = self.others.iter().map(|r| r.root().to_path_buf());
+        self.primary_root().into_iter().chain(others).collect()
+    }
+
+    /// The project's own repository's root.
+    fn primary_root(&self) -> Option<PathBuf> {
+        self.vcs.as_ref().map(|r| r.root().to_path_buf())
     }
 
     /// The repositories found inside the project (S16), mapped or not.
@@ -1031,7 +1067,7 @@ impl Git {
     /// The reader for `path`'s root.
     fn sender_for(&self, path: &Path) -> Option<&Sender<Job>> {
         let root = self.root_of(path)?;
-        if self.repo.as_ref().is_some_and(|r| r.root() == root) {
+        if self.primary_root().as_ref() == Some(&root) {
             return self.jobs.as_ref();
         }
         self.other_jobs
@@ -1042,7 +1078,7 @@ impl Git {
 
     /// Each root's branches (S16): the primary's, then the others'.
     pub fn branches_of(&self, root: &Path) -> Option<&Branches> {
-        if self.repo.as_ref().is_some_and(|r| r.root() == root) {
+        if self.primary_root().as_deref() == Some(root) {
             return Some(&self.branches);
         }
         self.root_branches.get(root)
@@ -1090,26 +1126,52 @@ impl Git {
     /// Ask for status again (and re-diff every editor: `HEAD` may have
     /// moved).
     pub fn refresh(&mut self) {
+        self.refresh_changed(Changed::Everything);
+    }
+
+    /// [`refresh`](Self::refresh), knowing what may have changed: each
+    /// root is told of its own files.
+    pub fn refresh_changed(&mut self, changed: Changed) {
         if self.held {
             return;
         }
         // No repository yet: perhaps one was created since (`git init` in
         // the terminal or from the Commit window, D-158).
-        if self.repo.is_none() {
+        if self.vcs.is_none() {
             self.repo = Repo::discover(&self.project);
-            if self.repo.is_some()
+            self.vcs = self.repo.clone().map(|r| Arc::new(r) as _);
+            if self.vcs.is_some()
                 && let Some(w) = self.waker.clone()
             {
                 self.start(&w);
                 return;
             }
         }
-        if let Some(tx) = &self.jobs {
-            let _ = tx.send(Job::Status);
-            self.asked.clear();
+        let roots = self.roots();
+        // As `root_of`: the deepest root holding a file.
+        let inner = |root: &Path, p: &Path| {
+            !roots
+                .iter()
+                .any(|r| r != root && r.starts_with(root) && p.starts_with(r))
+        };
+        let within = |root: &Path| match &changed {
+            Changed::Everything => Changed::Everything,
+            Changed::Paths(paths) => Changed::Paths(
+                paths
+                    .iter()
+                    .filter(|p| p.starts_with(root) && inner(root, p))
+                    .cloned()
+                    .collect(),
+            ),
+        };
+        if let (Some(tx), Some(root)) = (&self.jobs, self.primary_root()) {
+            let _ = tx.send(Job::Status(within(&root)));
         }
-        for (_, tx) in &self.other_jobs {
-            let _ = tx.send(Job::Status);
+        for (root, tx) in &self.other_jobs {
+            let _ = tx.send(Job::Status(within(root)));
+        }
+        if self.jobs.is_some() {
+            self.asked.clear();
         }
     }
 
@@ -1156,7 +1218,7 @@ impl Git {
         self.commit_roots
             .get(id)
             .cloned()
-            .or_else(|| self.repo.as_ref().map(|r| r.root().to_path_buf()))
+            .or_else(|| self.primary_root())
     }
 
     /// Every root's log merged (S16): newest first; another root's
@@ -1378,7 +1440,7 @@ impl Git {
         // (S16): the workbench sees one status, one list of ignored files.
         let mut done: Vec<Done> = Vec::with_capacity(raw.len());
         for d in raw {
-            let primary = self.repo.as_ref().map(|r| r.root().to_path_buf());
+            let primary = self.primary_root();
             match d {
                 Done::Status(Ok(files), branches) => {
                     if let Some(p) = primary {
@@ -1880,6 +1942,127 @@ impl HunkPopup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A version control system that isn't Git: one that has to be told
+    /// what changed, and keeps what it was told.
+    struct Told {
+        root: PathBuf,
+        told: std::sync::Mutex<Vec<Changed>>,
+        current: std::sync::Mutex<&'static str>,
+    }
+
+    impl Repository for Told {
+        fn root(&self) -> &Path {
+            &self.root
+        }
+
+        fn status(&self, changed: &Changed) -> Result<oxide_vcs::Status, String> {
+            self.told.lock().unwrap().push(changed.clone());
+            Ok(oxide_vcs::Status {
+                current: Some(self.current.lock().unwrap().to_string()),
+                files: vec![FileStatus {
+                    path: self.root.join("a.txt"),
+                    kind: StatusKind::Modified,
+                }],
+            })
+        }
+
+        fn content(
+            &self,
+            path: &Path,
+            at: &Revision,
+            _limit: u64,
+        ) -> Result<oxide_vcs::Content, String> {
+            if !path.ends_with("a.txt") {
+                return Ok(oxide_vcs::Content::Binary);
+            }
+            let rev = match at {
+                Revision::Current => self.current.lock().unwrap().to_string(),
+                Revision::Id(id) => id.clone(),
+            };
+            Ok(oxide_vcs::Content::Text(format!("{rev}\nsame\n")))
+        }
+    }
+
+    /// Status, markers and texts work for a system that isn't Git (ADR
+    /// 0027), it's told what changed in its own root, and markers follow
+    /// when its revision moves.
+    #[test]
+    fn a_system_that_isnt_git() {
+        let root = PathBuf::from("/told");
+        let told = Arc::new(Told {
+            root: root.clone(),
+            told: Default::default(),
+            current: std::sync::Mutex::new("r1"),
+        });
+        // A folder of its own: none that a repository holds.
+        let empty = std::env::temp_dir().join(format!("oxide-told-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        let mut git = Git::new(&empty);
+        assert!(git.repo.is_none());
+        git.vcs = Some(told.clone());
+        git.start_for_tests();
+        fn wait(git: &mut Git, what: &str, is: impl Fn(&Done) -> bool) -> Vec<Done> {
+            let start = std::time::Instant::now();
+            let mut all = Vec::new();
+            while !all.iter().any(&is) {
+                assert!(start.elapsed().as_secs() < 10, "waiting for {what}");
+                all.extend(git.poll(None));
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            all
+        }
+        let is_status = |d: &Done| matches!(d, Done::Status(Ok(_), _));
+        let all = wait(&mut git, "the first status", is_status);
+        assert!(!all.iter().any(|d| matches!(d, Done::HeadMoved)));
+        let a = root.join("a.txt");
+        assert_eq!(git.status.get(&a), Some(&StatusKind::Modified));
+        assert_eq!(git.roots(), std::slice::from_ref(&root));
+
+        // Markers against its current revision.
+        let mut tree = oxide_ui::kit::WidgetTree::new();
+        let editor = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        let text = ropey::Rope::from_str("mine\nsame\n");
+        let markers = |git: &mut Git, version: u64| {
+            git.diff(editor, &a, version, &text);
+            wait(git, "markers", |d| matches!(d, Done::Diff { .. }))
+                .into_iter()
+                .find_map(|d| match d {
+                    Done::Diff { hunks, .. } => Some(hunks),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let h = markers(&mut git, 1);
+        assert_eq!((h.len(), h[0].old_text.as_str()), (1, "r1\n"));
+
+        // Its revision moves: said, and its text read again. Only its own
+        // files are told.
+        *told.current.lock().unwrap() = "r2";
+        told.told.lock().unwrap().clear();
+        git.refresh_changed(Changed::Paths(vec![a.clone(), "/elsewhere/b".into()]));
+        let all = wait(&mut git, "the next status", is_status);
+        assert!(all.iter().any(|d| matches!(d, Done::HeadMoved)));
+        assert_eq!(
+            *told.told.lock().unwrap(),
+            [Changed::Paths(vec![a.clone()])]
+        );
+        let h = markers(&mut git, 2);
+        assert_eq!(h[0].old_text, "r2\n");
+
+        // Two revisions, and a file that isn't text.
+        git.pair(&a, Some("r1".into()), "r2");
+        let all = wait(&mut git, "a pair", |d| matches!(d, Done::Pair { .. }));
+        assert!(all.iter().any(|d| matches!(d,
+            Done::Pair { old, new, .. } if old == "r1\nsame\n" && new == "r2\nsame\n")));
+        git.text(&root.join("b.bin"), None);
+        let all = wait(&mut git, "a text", |d| matches!(d, Done::Text { .. }));
+        assert!(
+            all.iter()
+                .any(|d| matches!(d, Done::Text { text: None, .. }))
+        );
+        let _ = std::fs::remove_dir(&empty);
+    }
 
     /// Whitespace-only changes (S19): marked so; a real change isn't.
     #[test]

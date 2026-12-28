@@ -68,7 +68,7 @@ impl Workbench {
     /// Whether `path` is ignored by Git (it or a folder it's in).
     pub(crate) fn git_ignored(&self, path: &Path) -> bool {
         path.ancestors()
-            .any(|p| matches!(self.git.status.get(p), Some(oxide_git::StatusKind::Ignored)))
+            .any(|p| matches!(self.git.status.get(p), Some(oxide_vcs::StatusKind::Ignored)))
     }
 
     /// Whether `path` is in a repository and not yet in Git.
@@ -77,7 +77,7 @@ impl Workbench {
             && (path.is_dir()
                 || matches!(
                     self.git.status.get(path),
-                    Some(oxide_git::StatusKind::Untracked)
+                    Some(oxide_vcs::StatusKind::Untracked)
                 )
                 || self.git_ignored(path))
     }

@@ -7749,6 +7749,7 @@ dependencies = [
  "gix",
  "imara-diff",
  "oxide-text",
+ "oxide-vcs",
  "regex",
 ]
 
@@ -8462,6 +8463,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-vcs"
+version = "0.3.11"
+
+[[package]]
 name = "oxide-voice"
 version = "0.3.11"
 dependencies = [
@@ -8502,6 +8507,7 @@ dependencies = [
  "oxide-terminal",
  "oxide-text",
  "oxide-ui",
+ "oxide-vcs",
  "oxide-voice",
  "pulldown-cmark 0.13.6",
  "qrcode",

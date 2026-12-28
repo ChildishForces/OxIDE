@@ -21,6 +21,7 @@ const PLATFORM: &[&str] = &[
     "oxide-acp",
     "oxide-syntax",
     "oxide-git",
+    "oxide-vcs",
     "oxide-dap",
     "oxide-index",
     "oxide-net",

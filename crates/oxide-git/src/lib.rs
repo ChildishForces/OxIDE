@@ -35,27 +35,9 @@ pub mod worktree;
 
 use std::path::{Path, PathBuf};
 
+use oxide_vcs::{Changed, Content, FileStatus, Repository, Revision, Status, StatusKind};
+
 pub use diff::{LineChange, LineChangeKind, char_changes, line_changes, word_changes};
-
-/// A changed file, as Git sees it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileStatus {
-    /// Absolute.
-    pub path: PathBuf,
-    pub kind: StatusKind,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum StatusKind {
-    Modified,
-    Added,
-    Deleted,
-    Renamed,
-    Untracked,
-    Conflicted,
-    /// Ignored (S15: the Commit window's Ignored Files, when shown).
-    Ignored,
-}
 
 /// A commit in the log.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -322,6 +304,56 @@ impl Branches {
     }
 }
 
+impl Repository for Repo {
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Git compares with the disk itself: `changed` isn't needed.
+    fn status(&self, _changed: &Changed) -> Result<Status, String> {
+        // `HEAD` first: if it moves meanwhile, the next status says so.
+        let current = self.head_id();
+        Ok(Status {
+            current,
+            files: Repo::status(self)?,
+        })
+    }
+
+    fn content(&self, path: &Path, at: &Revision, limit: u64) -> Result<Content, String> {
+        let Some(rel) = self.rela(path) else {
+            return Ok(Content::Missing);
+        };
+        let repo = self.local();
+        let commit = match at {
+            Revision::Current => match repo.head_commit() {
+                Ok(commit) => commit,
+                // No commits yet: nothing is in `HEAD`.
+                Err(_) if repo.head_id().is_err() => return Ok(Content::Missing),
+                Err(e) => return Err(err(e)),
+            },
+            Revision::Id(id) => {
+                let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(err)?;
+                repo.find_commit(id).map_err(err)?
+            }
+        };
+        let tree = commit.tree().map_err(err)?;
+        let Some(entry) = tree.lookup_entry_by_path(&rel).map_err(err)? else {
+            return Ok(Content::Missing);
+        };
+        if limit < oxide_vcs::NO_LIMIT {
+            let size = repo.find_header(entry.object_id()).map_err(err)?.size();
+            if size > limit {
+                return Ok(Content::TooLarge(size));
+            }
+        }
+        let object = entry.object().map_err(err)?;
+        Ok(match oxide_text::decode(&object.data) {
+            Ok((text, _)) => Content::Text(text),
+            Err(_) => Content::Binary,
+        })
+    }
+}
+
 /// A repository, for reading from any thread (each call opens a
 /// thread-local handle, which is cheap).
 #[derive(Clone)]
@@ -413,34 +445,12 @@ impl Repo {
             .collect())
     }
 
-    /// `path`'s bytes at `HEAD`, or `None` if it isn't in `HEAD` (new,
-    /// untracked, or no commits yet).
-    pub fn head_bytes(&self, path: &Path) -> Option<Vec<u8>> {
-        let rel = self.rela(path)?;
-        let repo = self.local();
-        let tree = repo.head_commit().ok()?.tree().ok()?;
-        let entry = tree.lookup_entry_by_path(&rel).ok()??;
-        let obj = entry.object().ok()?;
-        Some(obj.data.clone())
-    }
-
     /// `path`'s text at `HEAD` with `\n` line ends (as the editor keeps
     /// it), if it's text there.
     pub fn head_text(&self, path: &Path) -> Option<String> {
-        oxide_text::decode(&self.head_bytes(path)?)
-            .ok()
-            .map(|(t, _)| t)
-    }
-
-    /// `path`'s text at `rev` (a commit id), if it's text there.
-    pub fn text_at(&self, rev: &str, path: &Path) -> Option<String> {
-        let rel = self.rela(path)?;
-        let repo = self.local();
-        let id = gix::ObjectId::from_hex(rev.as_bytes()).ok()?;
-        let tree = repo.find_commit(id).ok()?.tree().ok()?;
-        let entry = tree.lookup_entry_by_path(&rel).ok()??;
-        let obj = entry.object().ok()?;
-        oxide_text::decode(&obj.data).ok().map(|(t, _)| t)
+        self.content(path, &Revision::Current, oxide_vcs::NO_LIMIT)
+            .ok()?
+            .into_text()
     }
 
     /// Branches and tags and the commits they point at, for the log's
@@ -661,6 +671,48 @@ mod tests {
         c.time = 0;
         c.offset = 0;
         assert_eq!(c.when(1_795_840_000), "01/01/1970");
+    }
+
+    /// A file at a revision, as the shared windows ask for it (ADR 0027).
+    #[test]
+    fn content_at_a_revision() {
+        let (dir, repo) = repo();
+        let repo: &dyn Repository = &repo;
+        let (a, b) = (dir.join("a.txt"), dir.join("src/b.txt"));
+        let first = repo.status(&Changed::Everything).unwrap().current.unwrap();
+        std::fs::write(&a, "changed\n").unwrap();
+        std::fs::write(dir.join("c.bin"), [0u8, 159, 146, 150, 0]).unwrap();
+        cli::git(&dir, &["add", "-A"]).unwrap();
+        cli::git(&dir, &["commit", "-q", "-m", "Second"]).unwrap();
+        let status = repo.status(&Changed::Paths(Vec::new())).unwrap();
+        assert_ne!(status.current.as_ref(), Some(&first));
+        let at = |path: &Path, at: &Revision, limit| repo.content(path, at, limit).unwrap();
+        let (now, before) = (Revision::Current, Revision::Id(first));
+        let text = |t: &str| Content::Text(t.into());
+        assert_eq!(at(&a, &now, oxide_vcs::NO_LIMIT), text("changed\n"));
+        assert_eq!(
+            at(&a, &before, oxide_vcs::NO_LIMIT),
+            text("one\ntwo\nthree\n")
+        );
+        assert_eq!(
+            at(&b, &now, oxide_vcs::NO_LIMIT),
+            text("bee\n"),
+            "line ends"
+        );
+        assert_eq!(
+            at(&dir.join("c.bin"), &now, oxide_vcs::NO_LIMIT),
+            Content::Binary
+        );
+        assert_eq!(at(&dir.join("c.bin"), &before, 1), Content::Missing);
+        assert_eq!(at(Path::new("/elsewhere"), &now, 1), Content::Missing);
+        assert_eq!(
+            at(&a, &before, 14),
+            text("one\ntwo\nthree\n"),
+            "at the limit"
+        );
+        assert_eq!(at(&a, &before, 13), Content::TooLarge(14));
+        assert!(repo.content(&a, &Revision::Id("no".into()), 1).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

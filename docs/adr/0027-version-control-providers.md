@@ -74,8 +74,8 @@ So a save costs about 30 ms off the UI thread (`dirty`, then `status`), whatever
   pub trait Repository: Send + Sync {
       fn root(&self) -> &Path;
       /// `Paths` from the file watcher, or `Everything` on opening and
-      /// when the watcher missed events.
-      fn status(&self, changed: Changed) -> Result<Status, VcsError>;
+      /// after an operation. The current revision comes with it.
+      fn status(&self, changed: &Changed) -> Result<Status, VcsError>;
       /// Too large for `limit` is an answer, not an error.
       fn content(&self, path: &Path, at: &Revision, limit: u64) -> Result<Content, VcsError>;
       fn log(&self, query: &LogQuery) -> Result<Vec<Commit>, VcsError>;

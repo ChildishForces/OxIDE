@@ -83,11 +83,11 @@ impl Workbench {
         if !on {
             self.stage_entries.clear();
             // The checkboxes' list, from the status as it is.
-            let mut files: Vec<oxide_git::FileStatus> = self
+            let mut files: Vec<oxide_vcs::FileStatus> = self
                 .git
                 .status
                 .iter()
-                .map(|(p, k)| oxide_git::FileStatus {
+                .map(|(p, k)| oxide_vcs::FileStatus {
                     path: p.clone(),
                     kind: *k,
                 })

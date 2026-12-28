@@ -648,7 +648,7 @@ impl Workbench {
             self.git
                 .status
                 .iter()
-                .filter(|(_, k)| **k != oxide_git::StatusKind::Deleted)
+                .filter(|(_, k)| **k != oxide_vcs::StatusKind::Deleted)
                 .map(|(p, _)| p.clone())
                 .collect()
         } else {
