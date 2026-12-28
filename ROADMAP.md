@@ -128,6 +128,20 @@ Low gaps placed here by S19 (D-918):
 - [ ] Energy measured with `powermetrics` (needs sudo), then the full back-buffer copy removed (D-047).
 - [ ] Live verification of Japanese and Pinyin input methods and of VoiceOver speaking (needs a person at the keyboard). The accessibility tree as macOS exposes it already checks out (D-915, D-916).
 
+## Version control
+
+OxIDE has to support version control systems other than Git (maintainer, D-1798453037). [ADR 0027](docs/adr/0027-version-control-providers.md) has the design and the rules; the items are in order, each its own PR. Up to the Lore provider they change nothing a user sees, and Git's tests and timings hold before and after.
+
+- [ ] **`oxide-vcs`:** the shared types and traits, with Git behind status and a file's text at a revision (the Project view's colors, the gutter, diffs).
+- [ ] **Committing:** commit and revert behind the interface, with partial commits and the staging area as optional parts.
+- [ ] **History:** the log, a commit's files, file history and blame.
+- [ ] **Branches and remotes:** branches, update, push, merging and conflicts.
+- [ ] **Git-only features shown only for Git** (rebase, stash, worktrees, signing, GitHub, GitLab), and shared windows that don't say Git where another system is active.
+- [ ] **Lore** (`oxide-vcs-lore`), through its CLI. First test a server on another machine, signing in, and large files fetched on demand.
+- [ ] **Locks:** a badge in the Project view, "Locked by …" over the editor, Lock and Unlock.
+
+The plugin interface comes after these, in [`docs/plugin-roadmap.md`](docs/plugin-roadmap.md).
+
 ## Languages and editors
 
 - [ ] **PHP,** with a language server of OxIDE's own in Rust (D-528).

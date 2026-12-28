@@ -1,6 +1,6 @@
 # ADR 0027: Version control systems other than Git, starting with Lore
 
-- **Status:** proposed (D-1798452038). Waiting for the maintainers to choose; nothing is built until then.
+- **Status:** accepted (maintainer, 2026-12-28, D-1798453037). Each choice was the recommended option: an interface inside OxIDE with Git as its first provider (1A), a small core with optional parts (2A), Lore through its CLI (3A), and a crate before a plugin (4A). Proposed in D-1798452038.
 - **Builds on:**
   - ADR 0007 (Git: gitoxide reads, the user's `git` writes);
   - ADR 0018 and ADR 0025 (the plugin API, and how it grows: published types never change shape);
@@ -114,7 +114,7 @@ So a save costs about 30 ms off the UI thread (`dirty`, then `status`), whatever
 - 4B. A plugin from the start. Keeps Lore out of OxIDE, but is 1C's problem again.
 - 4C. A crate in OxIDE for good. Simplest, but nobody else could add a system.
 
-## If accepted: the order of work
+## The order of work
 
 Each is a pull request of its own. The first five change nothing a user can see, and each is checked against Git's tests and timings before and after.
 
