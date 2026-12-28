@@ -10,11 +10,8 @@ pub trait Annotations {
     /// Who last changed each line of `path` as it is in the current
     /// revision. Asked for every open file: as quick as the system can.
     fn latest(&self, path: &Path) -> Result<LineCommits, String> {
-        let blame = self.annotate(path, &Revision::Current, &BlameOptions::default())?;
-        Ok(LineCommits {
-            lines: blame.lines.iter().map(|l| l.commit).collect(),
-            commits: blame.commits,
-        })
+        let options = BlameOptions::default();
+        Ok(self.annotate(path, &Revision::Current, &options)?.into())
     }
 
     /// Each line's commit and what it was before, for `path` at a
@@ -29,6 +26,15 @@ pub struct LineCommits {
     /// For each line, an index into `commits`.
     pub lines: Vec<usize>,
     pub commits: Vec<Commit>,
+}
+
+impl From<Blame> for LineCommits {
+    fn from(blame: Blame) -> Self {
+        Self {
+            lines: blame.lines.iter().map(|l| l.commit).collect(),
+            commits: blame.commits,
+        }
+    }
 }
 
 impl LineCommits {
