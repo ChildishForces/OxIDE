@@ -145,19 +145,17 @@ impl Workbench {
                 row
             }
         };
-        let can_annotate = self.git.vcs().is_some() && d.file.is_some();
+        let can_annotate =
+            self.git.vcs().is_some() && self.vcs_offers(&crate::GIT_ANNOTATE) && d.file.is_some();
         let entries: Vec<MenuEntry> = vec![
             check(o.sync_scroll, MenuRow::new("Synchronize Scrolling", SYNC)).into(),
             check(o.line_numbers, MenuRow::new("Show Line Numbers", NUMBERS)).into(),
             check(o.whitespace, MenuRow::new("Show White Spaces", WHITESPACE)).into(),
             check(o.soft_wrap, MenuRow::new("Use Soft Wraps", WRAP)).into(),
             MenuEntry::Separator,
-            check(
-                d.annotated,
-                MenuRow::new("Annotate with Git Blame", ANNOTATE),
-            )
-            .enabled(can_annotate)
-            .into(),
+            check(d.annotated, MenuRow::new(self.annotate_title(), ANNOTATE))
+                .enabled(can_annotate)
+                .into(),
             MenuRow::new("Open in Separate Window", WINDOW).into(),
             MenuEntry::Separator,
             MenuRow::new("Diff & Merge Settings…", SETTINGS).into(),
@@ -265,7 +263,7 @@ impl Workbench {
             None => {}
         }
         if sides.is_empty() {
-            self.notice = Some("Nothing to annotate: neither side is a Git revision".into());
+            self.notice = Some("Nothing to annotate: neither side is a revision".into());
             if let Some(d) = self.diffs.iter_mut().find(|d| d.container == container) {
                 d.annotated = false;
             }

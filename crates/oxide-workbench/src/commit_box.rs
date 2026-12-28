@@ -596,6 +596,7 @@ impl Workbench {
     /// commit) and **Advanced Commit Checks** (Run advanced checks after a
     /// commit is done, and those two when it's on).
     pub(crate) fn show_commit_options(&mut self, tree: &mut WidgetTree) {
+        let system = self.git.system();
         if self.commit_options.is_some() {
             return;
         }
@@ -641,7 +642,7 @@ impl Workbench {
                         ..Default::default()
                     }),
                 );
-                tree.add_child(col, oxide_ui::kit::widgets::Label::new("Git").bold());
+                tree.add_child(col, oxide_ui::kit::widgets::Label::new(system).bold());
                 // Author: the label, then the field (`Name <email>`).
                 let row = tree.add_child(
                     col,
@@ -756,8 +757,12 @@ impl Workbench {
     /// The dialog's groups after Author, as IntelliJ orders them.
     fn option_groups(&self) -> Vec<Group> {
         let item = |k: &str, t: &str| (k.to_string(), t.to_string());
-        let mut git = vec![item("git.signoff", "Sign-off commit")];
-        if self.hooks_shown() {
+        // Another system has neither.
+        let mut git = match self.git.only_shared() {
+            true => Vec::new(),
+            false => vec![item("git.signoff", "Sign-off commit")],
+        };
+        if self.hooks_shown() && !self.git.only_shared() {
             git.push(item("git.run_hooks", "Run Git hooks"));
         }
         let mut checks = vec![
@@ -776,7 +781,7 @@ impl Workbench {
             // With its configuration beside it (S22).
             item("commit.check.tests", "Run Tests:"),
         ];
-        let mut out = vec![("Git".to_string(), git)];
+        let mut out = vec![(self.git.system().to_string(), git)];
         if self.settings.bool("commit.postpone_slow_checks") {
             out.push(("Commit Checks".into(), checks));
             let mut post = vec![item(

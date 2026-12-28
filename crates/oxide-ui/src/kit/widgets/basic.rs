@@ -243,6 +243,11 @@ impl Panel {
         self
     }
 
+    /// Its accessibility label, changed.
+    pub fn set_label(&mut self, label: impl Into<String>) {
+        self.label = Some(label.into());
+    }
+
     /// Accessibility label (panels are otherwise anonymous groups).
     pub fn labeled(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());

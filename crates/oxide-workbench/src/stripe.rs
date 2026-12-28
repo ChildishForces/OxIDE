@@ -136,6 +136,11 @@ pub type Drags = std::rc::Rc<std::cell::RefCell<Vec<StripeDrag>>>;
 const DRAG_START: f32 = 4.0;
 
 impl StripeButton {
+    /// Its window's name, changed.
+    pub fn set_title(&mut self, title: &str) {
+        self.title = title.to_string();
+    }
+
     /// Its icon, title and shortcut (the Switcher's rows, S23).
     pub fn icon_shown(&self) -> Option<&Icon> {
         self.icon.as_ref()

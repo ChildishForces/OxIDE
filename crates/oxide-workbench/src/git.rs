@@ -1147,6 +1147,27 @@ impl Git {
         self.vcs.as_ref()
     }
 
+    /// The project's version control system's name; Git's without a
+    /// repository, as that's what's offered then.
+    pub(crate) fn system(&self) -> &'static str {
+        match &self.vcs {
+            Some(repo) => repo.system(),
+            None => oxide_git::provider::NAME,
+        }
+    }
+
+    /// Whether the project is in another system's repository, so only what
+    /// every system shares is offered.
+    pub(crate) fn only_shared(&self) -> bool {
+        self.vcs.as_ref().is_some_and(|r| !is_git(&**r))
+    }
+
+    /// The project's repository, as if it had been found.
+    #[cfg(test)]
+    pub(crate) fn set_for_tests(&mut self, repo: Option<Arc<dyn Repository>>) {
+        self.vcs = repo;
+    }
+
     /// The project's own repository's root, when it's Git's.
     pub(crate) fn git_root(&self) -> Option<PathBuf> {
         let repo = self.vcs.as_ref().filter(|r| is_git(&***r))?;
@@ -2111,16 +2132,26 @@ impl HunkPopup {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A version control system that isn't Git: one that has to be told
     /// what changed, and keeps what it was told.
-    struct Told {
+    pub(crate) struct Told {
         root: PathBuf,
         told: std::sync::Mutex<Vec<Changed>>,
         current: std::sync::Mutex<&'static str>,
         committed: std::sync::Mutex<Vec<(Vec<PathBuf>, String)>>,
+    }
+
+    /// A [`Told`] repository at `root`, at its revision `r1`.
+    pub(crate) fn told(root: &Path) -> Arc<Told> {
+        Arc::new(Told {
+            root: root.to_path_buf(),
+            told: Default::default(),
+            current: std::sync::Mutex::new("r1"),
+            committed: Default::default(),
+        })
     }
 
     impl Repository for Told {
@@ -2349,12 +2380,7 @@ mod tests {
     #[test]
     fn a_system_that_isnt_git() {
         let root = PathBuf::from("/told");
-        let told = Arc::new(Told {
-            root: root.clone(),
-            told: Default::default(),
-            current: std::sync::Mutex::new("r1"),
-            committed: Default::default(),
-        });
+        let told = told(&root);
         // A folder of its own: none that a repository holds.
         let empty = std::env::temp_dir().join(format!("oxide-told-{}", std::process::id()));
         std::fs::create_dir_all(&empty).unwrap();

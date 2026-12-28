@@ -59,9 +59,9 @@ pub(crate) fn index_writes()
 }
 
 impl Workbench {
-    /// Whether the staging area is on.
+    /// Whether the staging area is on, and the system has one.
     pub(crate) fn staging_on(&self) -> bool {
-        self.settings.bool("git.staging_area")
+        self.settings.bool("git.staging_area") && self.vcs_offers(&crate::STAGE_ALL)
     }
 
     /// Each frame: the Commit window and the markers follow the setting.

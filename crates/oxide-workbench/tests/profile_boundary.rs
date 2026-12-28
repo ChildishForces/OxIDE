@@ -50,6 +50,10 @@ const FORBIDDEN: &[&str] = &[
     "sourcekit",
     "xcodebuild",
     "simctl",
+    // Version control systems but Git, the first (ADR 0027).
+    "oxide-vcs-lore",
+    "oxide_vcs_lore",
+    "\"lore\"",
 ];
 const ALLOWED_FILES: &[&str] = &[
     "oxide-lsp/src/tests.rs",
