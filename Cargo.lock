@@ -8468,6 +8468,7 @@ dependencies = [
  "candle-nn",
  "candle-transformers",
  "cpal",
+ "rayon",
  "serde_json",
 ]
 

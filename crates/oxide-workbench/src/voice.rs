@@ -6,8 +6,10 @@
 //!   transcribed by OpenAI's Whisper run locally (`oxide-voice`), nothing
 //!   sent anywhere. Its model is downloaded once, after asking, into the
 //!   data folder (`models/whisper/<model>`), checked against its SHA-256.
-//!   Voice Input again stops listening (or two minutes do); the text comes
-//!   a moment later.
+//!   A worker hears the recording as it grows (`oxide_voice::live`), and
+//!   words are typed as it's sure of them (D-1798490788). Voice Input
+//!   again stops listening (or two minutes do); the last words come a
+//!   moment later.
 //! - **The system's dictation** (the fallback): macOS's Start Dictation,
 //!   typing into the focused text itself. Used when chosen, when the
 //!   download is declined, or when Whisper can't run.
@@ -15,17 +17,24 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use oxide_ui::Waker;
-use oxide_ui::kit::widgets::Dialog;
+use oxide_ui::kit::widgets::{Dialog, Levels};
 use oxide_ui::kit::{Action, WidgetId, WidgetTree};
+use oxide_voice::capture::{Audio, Recorder};
+use oxide_voice::live::{Hearing, Live};
 use oxide_voice::models::{MODELS, ModelInfo};
 use oxide_voice::whisper::Whisper;
 
 use crate::profile::TaskProgress;
 use crate::settings::{SettingDef, Settings};
+
+/// How long each of a recording's levels is.
+pub const MOMENT: Duration = oxide_voice::capture::MOMENT;
 
 pub const VOICE_INPUT: Action = Action::new("ide.voiceInput");
 
@@ -64,11 +73,42 @@ pub fn settings() -> Vec<SettingDef> {
 #[derive(Debug, PartialEq)]
 pub enum Out {
     Notice(String),
-    /// Type `text` into `target` (the widget focused when listening began).
+    /// Type `text` into `target` (the widget focused when listening
+    /// began): the words since the last, each with the space before it.
+    /// While there's `more` to come, what can't be typed now is given
+    /// back ([`Voice::hold`]).
     Insert {
         target: Option<WidgetId>,
         text: String,
+        more: bool,
     },
+    /// All of it is typed: send the prompt `target`, as was asked while
+    /// listening ([`Voice::finish_and_send`]).
+    Send {
+        target: WidgetId,
+    },
+}
+
+/// What a prompt shows while it's spoken into.
+#[derive(Clone)]
+pub struct Speaking {
+    /// The widget the words go to.
+    pub target: WidgetId,
+    /// How loud each [`oxide_voice::capture::MOMENT`] was, since `began`.
+    pub levels: Levels,
+    pub began: Instant,
+    /// Still listening, or hearing the last of it.
+    pub listening: bool,
+}
+
+/// What the worker says.
+enum Heard {
+    Words(String),
+    /// It's done; whether there was any sound at all.
+    End {
+        sound: bool,
+    },
+    Failed(String),
 }
 
 enum State {
@@ -83,14 +123,21 @@ enum State {
         status: Arc<Mutex<Download>>,
         model: &'static ModelInfo,
     },
-    Listening {
-        recorder: oxide_voice::capture::Recorder,
+    /// Listening while there's a `recorder`, then hearing the last of it.
+    Hearing {
+        recorder: Option<Recorder>,
+        rx: Receiver<Heard>,
+        /// Tells the worker the recording is over.
+        over: Arc<AtomicBool>,
         target: Option<WidgetId>,
-        model: &'static ModelInfo,
-    },
-    Transcribing {
-        rx: Receiver<Result<String, String>>,
-        target: Option<WidgetId>,
+        levels: Levels,
+        began: Instant,
+        /// Any words so far.
+        words: bool,
+        /// What couldn't be typed yet.
+        held: String,
+        /// Send the prompt once it's all typed.
+        send: bool,
     },
 }
 
@@ -106,7 +153,9 @@ pub struct Voice {
     /// The model loaded, kept for the next time (its id and it).
     loaded: Arc<Mutex<Option<(String, Whisper)>>>,
     /// Set from the audio thread when the time's up.
-    full: Arc<std::sync::atomic::AtomicBool>,
+    full: Arc<AtomicBool>,
+    /// Something of this recording is typed already ([`Voice::spaced`]).
+    typed: bool,
     /// The data folder's models (a test's own).
     models_dir: Option<PathBuf>,
 }
@@ -117,6 +166,7 @@ impl Default for Voice {
             state: State::Idle,
             loaded: Arc::default(),
             full: Arc::default(),
+            typed: false,
             models_dir: crate::state::data_dir().map(|d| d.join("models").join("whisper")),
         }
     }
@@ -127,30 +177,71 @@ impl Voice {
         self.models_dir.as_ref().map(|d| d.join(m.id))
     }
 
-    /// Whether it's listening (the action's title then says Stop).
-    pub fn listening(&self) -> bool {
-        matches!(self.state, State::Listening { .. })
+    /// What's being spoken into, for its waveform.
+    pub fn speaking(&self) -> Option<Speaking> {
+        match &self.state {
+            State::Hearing {
+                recorder,
+                target: Some(target),
+                levels,
+                began,
+                ..
+            } => Some(Speaking {
+                target: *target,
+                levels: levels.clone(),
+                began: *began,
+                listening: recorder.is_some(),
+            }),
+            _ => None,
+        }
     }
 
-    /// Voice Input: start listening, or stop and transcribe.
+    /// Stop listening, and once the last words are typed into `target`,
+    /// send it. False when `target` isn't being spoken into.
+    pub fn finish_and_send(&mut self, target: WidgetId) -> bool {
+        if self.speaking().is_none_or(|s| s.target != target) {
+            return false;
+        }
+        if let State::Hearing { send, .. } = &mut self.state {
+            *send = true;
+        }
+        self.stop();
+        true
+    }
+
+    /// Words that couldn't be typed now (their field isn't focused, or
+    /// there's none): they come again with the last.
+    pub fn hold(&mut self, text: &str) {
+        if let State::Hearing { held, .. } = &mut self.state {
+            held.push_str(text);
+        }
+    }
+
+    /// `text` as it's typed into a field that isn't an editor (one knows
+    /// what's before its caret): the first words without their space.
+    pub fn spaced(&mut self, text: &str) -> String {
+        if std::mem::replace(&mut self.typed, true) {
+            text.to_string()
+        } else {
+            text.trim_start().to_string()
+        }
+    }
+
+    /// Voice Input: start listening, or stop and hear the last of it.
     pub fn toggle(
         &mut self,
         tree: &mut WidgetTree,
         s: &Settings,
         waker: Option<&Waker>,
     ) -> Vec<Out> {
-        match std::mem::replace(&mut self.state, State::Idle) {
-            State::Listening {
-                recorder,
-                target,
-                model,
-            } => return self.stop(recorder, target, model, s, waker),
-            State::Idle => {}
-            other => {
-                // Asking, downloading or transcribing: wait for it.
-                self.state = other;
+        match self.state {
+            State::Hearing { .. } => {
+                self.stop();
                 return Vec::new();
             }
+            State::Idle => {}
+            // Asking or downloading: wait for it.
+            _ => return Vec::new(),
         }
         if s.text(ENGINE) == "system" {
             return system_dictation("");
@@ -181,92 +272,74 @@ impl Voice {
             };
             return Vec::new();
         }
-        self.listen(tree, model, waker)
+        self.listen(tree, model, dir, s, waker)
     }
 
     fn listen(
         &mut self,
         tree: &WidgetTree,
         model: &'static ModelInfo,
+        dir: PathBuf,
+        s: &Settings,
         waker: Option<&Waker>,
     ) -> Vec<Out> {
         let target = tree.focus_accepts_text().then(|| tree.focused()).flatten();
-        self.full.store(false, std::sync::atomic::Ordering::Release);
+        self.full.store(false, Ordering::Release);
         let (full, w) = (self.full.clone(), waker.cloned());
-        match oxide_voice::capture::Recorder::start(MAX_SECONDS, move || {
-            full.store(true, std::sync::atomic::Ordering::Release);
+        let recorder = match Recorder::start(MAX_SECONDS, move || {
+            full.store(true, Ordering::Release);
             if let Some(w) = &w {
                 w.wake();
             }
         }) {
-            Ok(recorder) => {
-                self.state = State::Listening {
-                    recorder,
-                    target,
-                    model,
-                };
-                Vec::new()
-            }
-            Err(e) => system_dictation(&format!("{e}. ")),
+            Ok(r) => r,
+            Err(e) => return system_dictation(&format!("{e}. ")),
+        };
+        let over = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = channel();
+        let worker = Worker {
+            loaded: self.loaded.clone(),
+            id: model.id.to_string(),
+            dir,
+            language: s.text(LANGUAGE).trim().to_lowercase(),
+            audio: recorder.audio(),
+            over: over.clone(),
+            tx,
+            waker: waker.cloned(),
+        };
+        if let Err(e) = std::thread::Builder::new()
+            .name("voice-transcribe".into())
+            .spawn(move || worker.run())
+        {
+            return vec![Out::Notice(e.to_string())];
         }
+        self.typed = false;
+        self.state = State::Hearing {
+            levels: recorder.levels(),
+            began: recorder.began(),
+            recorder: Some(recorder),
+            rx,
+            over,
+            target,
+            words: false,
+            held: String::new(),
+            send: false,
+        };
+        Vec::new()
     }
 
-    fn stop(
-        &mut self,
-        recorder: oxide_voice::capture::Recorder,
-        target: Option<WidgetId>,
-        model: &'static ModelInfo,
-        s: &Settings,
-        waker: Option<&Waker>,
-    ) -> Vec<Out> {
-        let pcm = recorder.stop();
-        if pcm.iter().all(|x| x.abs() < 1e-4) {
-            return vec![Out::Notice(
-                oxide_ui::i18n::tr(
-                    "Voice Input heard nothing\nIs OxIDE allowed to use the microphone? System Settings ▸ Privacy & Security ▸ Microphone.",
-                )
-                .into_owned(),
-            )];
+    /// The recording ends; the worker hears the last of it.
+    fn stop(&mut self) {
+        if let State::Hearing { recorder, over, .. } = &mut self.state {
+            // Before the worker is told: it then reads all there is.
+            *recorder = None;
+            over.store(true, Ordering::Release);
         }
-        let Some(dir) = self.dir(model) else {
-            return Vec::new();
-        };
-        let lang = s.text(LANGUAGE).trim().to_lowercase();
-        let (tx, rx) = channel();
-        let (loaded, w) = (self.loaded.clone(), waker.cloned());
-        let id = model.id.to_string();
-        let _ = std::thread::Builder::new()
-            .name("voice-transcribe".into())
-            .spawn(move || {
-                let mut l = loaded.lock().unwrap_or_else(|e| e.into_inner());
-                if l.as_ref().is_none_or(|(i, _)| *i != id) {
-                    *l = None;
-                    match Whisper::load(&dir) {
-                        Ok(m) => *l = Some((id, m)),
-                        Err(e) => {
-                            let _ = tx.send(Err(e));
-                            if let Some(w) = &w {
-                                w.wake();
-                            }
-                            return;
-                        }
-                    }
-                }
-                let r = l.as_mut().map_or(Err("no model".into()), |(_, m)| {
-                    m.transcribe(&pcm, (!lang.is_empty()).then_some(lang.as_str()))
-                });
-                let _ = tx.send(r);
-                if let Some(w) = &w {
-                    w.wake();
-                }
-            });
-        self.state = State::Transcribing { rx, target };
-        Vec::new()
     }
 
     /// Answers, downloads and transcriptions come in; the time's up.
     /// Cheap: run on every frame.
-    pub fn poll(&mut self, tree: &mut WidgetTree, s: &Settings, waker: Option<&Waker>) -> Vec<Out> {
+    pub fn poll(&mut self, tree: &mut WidgetTree, waker: Option<&Waker>) -> Vec<Out> {
         match &mut self.state {
             State::Idle => Vec::new(),
             State::Asking {
@@ -310,42 +383,83 @@ impl Voice {
                     }
                 }
             }
-            State::Listening { .. } => {
-                if !self.full.load(std::sync::atomic::Ordering::Acquire) {
-                    return Vec::new();
-                }
-                let State::Listening {
-                    recorder,
-                    target,
-                    model,
-                } = std::mem::replace(&mut self.state, State::Idle)
-                else {
-                    return Vec::new();
-                };
-                self.stop(recorder, target, model, s, waker)
-            }
-            State::Transcribing { rx, target } => {
-                let Ok(r) = rx.try_recv() else {
-                    return Vec::new();
-                };
-                let target = *target;
-                self.state = State::Idle;
-                match r {
-                    Ok(text) if text.trim().is_empty() => vec![Out::Notice(
-                        oxide_ui::i18n::tr("Voice Input heard no words").into_owned(),
-                    )],
-                    Ok(text) => vec![Out::Insert {
-                        target,
-                        text: text.trim().to_string(),
-                    }],
-                    Err(e) => {
-                        let mut out = system_dictation(&format!("Whisper couldn't run: {e}. "));
-                        out.retain(|o| matches!(o, Out::Notice(_)));
-                        out
-                    }
-                }
-            }
+            State::Hearing { .. } => self.poll_heard(),
         }
+    }
+
+    fn poll_heard(&mut self) -> Vec<Out> {
+        if self.full.swap(false, Ordering::AcqRel) {
+            self.stop();
+        }
+        let State::Hearing {
+            rx,
+            target,
+            words,
+            held,
+            send,
+            ..
+        } = &mut self.state
+        else {
+            return Vec::new();
+        };
+        let target = *target;
+        let mut text = String::new();
+        let notice = loop {
+            break match rx.try_recv() {
+                Ok(Heard::Words(t)) => {
+                    text.push_str(&t);
+                    continue;
+                }
+                Err(TryRecvError::Empty) => {
+                    if text.is_empty() {
+                        return Vec::new();
+                    }
+                    *words = true;
+                    return vec![Out::Insert {
+                        target,
+                        text: std::mem::take(held) + &text,
+                        more: true,
+                    }];
+                }
+                Ok(Heard::End { .. }) if *words || !text.is_empty() => None,
+                Ok(Heard::End { sound: true }) => {
+                    Some(oxide_ui::i18n::tr("Voice Input heard no words").into_owned())
+                }
+                Ok(Heard::End { sound: false }) => Some(
+                    oxide_ui::i18n::tr(
+                        "Voice Input heard nothing\nIs OxIDE allowed to use the microphone? System Settings ▸ Privacy & Security ▸ Microphone.",
+                    )
+                    .into_owned(),
+                ),
+                Ok(Heard::Failed(e)) => {
+                    *send = false;
+                    Some(format!(
+                        "{}\n{e}",
+                        oxide_ui::i18n::tr("Whisper couldn't run")
+                    ))
+                }
+                Err(TryRecvError::Disconnected) => {
+                    *send = false;
+                    Some(oxide_ui::i18n::tr("Whisper couldn't run").into_owned())
+                }
+            };
+        };
+        // Over: what's left, whatever it was that ended it.
+        let text = std::mem::take(held) + &text;
+        let mut out = Vec::new();
+        if !text.is_empty() {
+            out.push(Out::Insert {
+                target,
+                text,
+                more: false,
+            });
+        }
+        out.extend(notice.map(Out::Notice));
+        if let (true, Some(target)) = (*send, target) {
+            out.push(Out::Send { target });
+        }
+        self.state = State::Idle;
+        out
     }
 
     fn download(&mut self, model: &'static ModelInfo, waker: Option<&Waker>) -> Vec<Out> {
@@ -390,17 +504,87 @@ impl Voice {
                     fraction: f,
                 })
             }
-            State::Listening { .. } => Some(TaskProgress {
+            State::Hearing {
+                recorder: Some(_), ..
+            } => Some(TaskProgress {
                 title: tr("Listening…"),
                 detail: Some(tr("Voice Input again to stop")),
                 fraction: None,
             }),
-            State::Transcribing { .. } => Some(TaskProgress {
+            State::Hearing { .. } => Some(TaskProgress {
                 title: tr("Transcribing what you said"),
                 detail: None,
                 fraction: None,
             }),
             _ => None,
+        }
+    }
+}
+
+/// Hears the recording as it grows, on a thread of its own.
+struct Worker {
+    loaded: Arc<Mutex<Option<(String, Whisper)>>>,
+    id: String,
+    dir: PathBuf,
+    language: String,
+    audio: Audio,
+    over: Arc<AtomicBool>,
+    tx: Sender<Heard>,
+    waker: Option<Waker>,
+}
+
+impl Worker {
+    fn say(&self, heard: Heard) {
+        let _ = self.tx.send(heard);
+        if let Some(w) = &self.waker {
+            w.wake();
+        }
+    }
+
+    fn run(self) {
+        let end = self.hear().unwrap_or_else(Heard::Failed);
+        self.say(end);
+    }
+
+    fn hear(&self) -> Result<Heard, String> {
+        let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+        if loaded.as_ref().is_none_or(|(id, _)| *id != self.id) {
+            *loaded = None;
+            *loaded = Some((self.id.clone(), Whisper::load(&self.dir)?));
+        }
+        let (_, whisper) = loaded.as_mut().ok_or("no model")?;
+        let language = Some(self.language.as_str()).filter(|l| !l.is_empty());
+        let over = || self.over.load(Ordering::Acquire);
+        // A draft under way when the recording ends is given up: the last
+        // hearing covers it.
+        let mut hear = |pcm: &[f32], how: Hearing| {
+            whisper.transcribe_until(pcm, language, how, &|| how == Hearing::Draft && over())
+        };
+        let mut live = Live::default();
+        let mut sound = false;
+        loop {
+            // Asked before reading: what's read after it is all there is.
+            let last = over();
+            let new = self.audio.since(live.len());
+            sound |= new.iter().any(|x| x.abs() >= 1e-4);
+            live.push(&new);
+            let words = if !last {
+                live.step(&mut hear)?
+            } else if sound {
+                Some(live.finish(&mut hear)?)
+            } else {
+                None
+            };
+            let idle = words.is_none();
+            if let Some(words) = words.filter(|w| !w.trim().is_empty()) {
+                self.say(Heard::Words(words));
+            }
+            if last {
+                return Ok(Heard::End { sound });
+            }
+            if idle {
+                std::thread::sleep(Duration::from_millis(40));
+            }
         }
     }
 }
@@ -499,7 +683,7 @@ mod tests {
         assert_eq!(model.id, "base.en");
         // Cancelled: nothing downloaded, nothing heard.
         choice.set(Some(2));
-        assert!(v.poll(&mut t, &s, None).is_empty());
+        assert!(v.poll(&mut t, None).is_empty());
         assert!(matches!(v.state, State::Idle));
         assert!(!base.exists());
         let _ = std::fs::remove_dir_all(&base);
@@ -545,6 +729,67 @@ mod tests {
         assert!(e.contains("checksum"), "{e}");
         assert!(!model.is_in(&dir) && !dir.join("model.safetensors").exists());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Words are given as they come; what can't be typed waits for the
+    /// end; a prompt asked to be sent is, after its last words.
+    #[test]
+    fn words_then_the_end_then_sent() {
+        let mut t = tree();
+        let target = t.root().unwrap();
+        let hearing = |target| {
+            let (tx, rx) = channel();
+            let v = Voice {
+                state: State::Hearing {
+                    recorder: None,
+                    rx,
+                    over: Arc::default(),
+                    target,
+                    levels: Levels::default(),
+                    began: Instant::now(),
+                    words: false,
+                    held: String::new(),
+                    send: false,
+                },
+                ..Default::default()
+            };
+            (v, tx)
+        };
+        let insert = |target, text: &str, more| Out::Insert {
+            target,
+            text: text.into(),
+            more,
+        };
+        let (mut v, tx) = hearing(Some(target));
+        assert!(!v.speaking().unwrap().listening);
+        tx.send(Heard::Words(" Run".into())).unwrap();
+        assert_eq!(v.poll(&mut t, None), [insert(Some(target), " Run", true)]);
+        assert!(v.finish_and_send(target));
+        tx.send(Heard::Words(" it.".into())).unwrap();
+        tx.send(Heard::End { sound: true }).unwrap();
+        assert_eq!(
+            v.poll(&mut t, None),
+            [insert(Some(target), " it.", false), Out::Send { target }]
+        );
+        assert!(v.speaking().is_none() && !v.finish_and_send(target));
+
+        let (mut v, tx) = hearing(None);
+        tx.send(Heard::Words(" one".into())).unwrap();
+        assert_eq!(v.poll(&mut t, None), [insert(None, " one", true)]);
+        v.hold(" one");
+        assert!(v.poll(&mut t, None).is_empty());
+        tx.send(Heard::Words(" two".into())).unwrap();
+        tx.send(Heard::Words(" three".into())).unwrap();
+        tx.send(Heard::End { sound: true }).unwrap();
+        assert_eq!(
+            v.poll(&mut t, None),
+            [insert(None, " one two three", false)]
+        );
+
+        let (mut v, tx) = hearing(Some(target));
+        tx.send(Heard::End { sound: false }).unwrap();
+        let out = v.poll(&mut t, None);
+        assert!(matches!(&out[..], [Out::Notice(n)] if n.contains("heard nothing")));
     }
 
     #[test]

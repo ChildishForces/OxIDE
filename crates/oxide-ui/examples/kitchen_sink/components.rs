@@ -13,7 +13,7 @@ use oxide_ui::kit::widgets::{
     MemoryOutline, MemoryTable, MenuEntry, MenuRow, NavItem, OutlineTable, Panel, PopUpButton,
     PopupItem, PopupList, ProgressBar, Prose, RadioGroup, ReorderStack, SearchField,
     SegmentedControl, Shimmer, Slider, Spinner, TabBar, TabItem, TableView, TextField, Toast,
-    ToastLevel, Toggle, Tooltip, scroll_view, split_view,
+    ToastLevel, Toggle, Tooltip, Waveform, scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -826,6 +826,27 @@ pub fn stories() -> Vec<Story> {
                 "Show progress only for work that takes long enough to notice (a few hundred ms).",
             ],
             donts: &["Leave a spinner up after the work has failed: say what went wrong."],
+        },
+        Story {
+            group: "Feedback",
+            name: "Waveform",
+            icon: icons::microphone,
+            lead: "What a microphone hears, as it hears it: a bar a moment, as tall as it was loud, moving left at a steady pace, with the time so far. Quiet is a row of moving dots, so it's clear it's listening.",
+            api: "kit::widgets::Waveform",
+            refs: &["D-1798490788"],
+            knobs: &[
+                Knob::Choice("Sound", &["Speech", "Quiet"], 0),
+                Knob::Choice("State", &["Live", "Finished"], 0),
+                Knob::Choice("Width", &["240", "400"], 1),
+            ],
+            play: Some(play_waveform),
+            code: code_waveform,
+            gallery: None,
+            dos: &[
+                "Show it for as long as the microphone is on, and only then.",
+                "Finish it when the recording ends and there's still work to do on it: it holds still, dimmed.",
+            ],
+            donts: &["Animate it from anything but what's heard: it's how someone knows they are."],
         },
         Story {
             group: "Feedback",
@@ -3210,6 +3231,45 @@ fn progress(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
     let b = section(tree, doc, "Hairline");
     let holder = tree.add_child(b, Panel::new(sized(300.0, 1.0)));
     tree.add_child(holder, Hairline(theme::BORDER.into()));
+}
+
+// ── Waveform ───────────────────────────────────────────────────────────
+
+fn play_waveform(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _: &Ctx) {
+    let every = std::time::Duration::from_millis(50);
+    // Ten minutes of it, 20 seconds in: syllables, words and pauses.
+    let levels = (0..12_000)
+        .map(|i| {
+            let t = i as f32;
+            let word = ((t * 0.13).sin() + (t * 0.031).sin() * 0.8).max(0.0);
+            let quiet = 0.0015;
+            if k.pick("Sound") == 1 {
+                quiet
+            } else {
+                quiet + 0.12 * word * (0.55 + 0.45 * (t * 1.7).sin())
+            }
+        })
+        .collect();
+    let now = std::time::Instant::now();
+    let since = now
+        .checked_sub(std::time::Duration::from_secs(20))
+        .unwrap_or(now);
+    let levels = std::sync::Arc::new(std::sync::Mutex::new(levels));
+    let mut w = Waveform::new(levels, every, since);
+    if k.pick("State") == 1 {
+        w.finish();
+    }
+    let width = k.choice("Width").parse().unwrap_or(400.0);
+    let holder = tree.add_child(at, Panel::new(sized(width, 24.0)));
+    tree.add_child(holder, w);
+}
+
+fn code_waveform(k: &Knobs) -> String {
+    let mut s = "// `levels`: how loud each moment was, filled by the audio thread.\nlet wave = tree.add_child(row, Waveform::new(levels, every, began));".to_string();
+    if k.pick("State") == 1 {
+        s += "\ntree.get_mut::<Waveform>(wave).unwrap().finish();";
+    }
+    s
 }
 
 // ── Progress bar ───────────────────────────────────────────────────────

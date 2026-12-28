@@ -31,7 +31,7 @@ use oxide_ui::kit::taffy::{
 };
 use oxide_ui::kit::widgets::{
     Button, DocPopup, IconBar, Label, Panel, PopUpButton, Popup, PopupItem, PopupList, ScrollView,
-    scroll_view,
+    Waveform, scroll_view,
 };
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, MeasureCx, OverlayOptions, Placement, Widget, WidgetId, WidgetTree,
@@ -1009,6 +1009,9 @@ pub enum Effect {
     AttachMenu { chat: usize, at: (f32, f32) },
     /// Voice input into the prompt, now focused (S21).
     VoiceInput,
+    /// The prompt being spoken into (its composer) sent, once the last
+    /// words are in it ([`Agents::send_prompt`]).
+    SendSpoken(WidgetId),
     /// The files a session changed, to review together (D-261).
     ReviewAll(Vec<(PathBuf, Vec<Step>)>),
     /// Settings ▸ Tools ▸ AI Agents (the panel's Settings).
@@ -1497,6 +1500,11 @@ struct Chat {
     /// (D-300), and the rows it's sized for.
     field: WidgetId,
     field_rows: usize,
+    /// The row under the field, the space in it that a waveform takes
+    /// while the prompt is spoken into (D-1798490788), and the waveform.
+    inner: WidgetId,
+    spacer: WidgetId,
+    waveform: Option<WidgetId>,
     /// The branch under the prompt (D-272).
     below_branch: WidgetId,
     stop: WidgetId,
@@ -1731,6 +1739,9 @@ pub struct Agents {
     ask_questions: bool,
     /// The chat last shown or typed in (where Add to Agent Chat goes).
     last_chat: Option<WidgetId>,
+    /// What voice input is hearing now, for the prompt it goes to: set by
+    /// the workbench before each `poll`.
+    pub speaking: Option<crate::voice::Speaking>,
     /// Saved setups of agent, mode and options (S26), from the settings.
     presets: Vec<Preset>,
     /// The project's Git branch (chats' headers).
@@ -2746,6 +2757,67 @@ impl Agents {
             .collect()
     }
 
+    /// Send what's in the prompt `composer`, as ↑ does (all that was
+    /// spoken is typed).
+    pub fn send_prompt(&mut self, composer: WidgetId) {
+        self.speaking = None;
+        if let Some(c) = self.chats.iter().find(|c| c.composer == composer) {
+            c.clicks.borrow_mut().push(ChatClick::Send);
+        }
+    }
+
+    /// While chat `i`'s prompt is spoken into (D-1798490788): a waveform in
+    /// the pickers' place, and the microphone on, to stop.
+    fn sync_voice(&mut self, tree: &mut WidgetTree, i: usize) {
+        let c = &mut self.chats[i];
+        let speaking = self.speaking.as_ref().filter(|s| s.target == c.composer);
+        if speaking.is_some() != c.waveform.is_some() {
+            if let Some(w) = c.waveform.take() {
+                tree.remove(w);
+            }
+            if let Some(s) = speaking {
+                let w = tree.add(Waveform::new(
+                    s.levels.clone(),
+                    crate::voice::MOMENT,
+                    s.began,
+                ));
+                tree.insert_at(c.inner, 0, w);
+                c.waveform = Some(w);
+            }
+            let on = speaking.is_some();
+            let (modes, _, models, _) = &c.shown;
+            for (w, hidden) in [
+                (c.mode, on || modes.is_empty()),
+                (c.model, on || models.is_empty()),
+                (c.spacer, on),
+                (c.status, on),
+            ] {
+                tree.set_hidden(w, hidden);
+            }
+            if let Some(b) = tree.get_mut::<IconBar>(c.add) {
+                b.set_on(1, on);
+                let name = if on { "Stop Listening" } else { "Voice Input" };
+                b.set_icon(
+                    1,
+                    oxide_ui::icons::microphone().clone(),
+                    &oxide_ui::i18n::tr(name),
+                );
+            }
+            let f = tree.frame(c.composer_box);
+            tree.invalidate(f);
+            tree.set_needs_layout();
+        }
+        if let (Some(s), Some(w)) = (speaking, c.waveform)
+            && !s.listening
+            && tree
+                .get_mut_quiet::<Waveform>(w)
+                .is_some_and(|w| w.is_live())
+            && let Some(w) = tree.get_mut::<Waveform>(w)
+        {
+            w.finish();
+        }
+    }
+
     /// Text added to a chat's prompt (a reference's Add to Message).
     /// Chat `chat`'s composer: a key for it that outlives its index.
     pub fn composer_of(&self, chat: usize) -> Option<WidgetId> {
@@ -3619,6 +3691,9 @@ impl Agents {
             composer_box: w.composer_box,
             field: w.field,
             field_rows: 2,
+            inner: w.inner,
+            spacer: w.spacer,
+            waveform: None,
             below_branch: w.below_branch,
             stop: w.stop,
             shown_layout: None,
@@ -5583,6 +5658,11 @@ impl Agents {
                 // works (Air's queue, D-261).
                 ChatClick::Send => {
                     let composer = self.chats[i].composer;
+                    // Still being spoken: once the last words are in.
+                    if self.speaking.as_ref().is_some_and(|s| s.target == composer) {
+                        out.push(Effect::SendSpoken(composer));
+                        continue;
+                    }
                     let text = tree
                         .get_mut_quiet::<EditorView>(composer)
                         .map(|e| e.buffer.text())
@@ -6101,6 +6181,7 @@ impl Agents {
         self.sync_question(tree, i);
         self.sync_plan(tree, i);
         self.sync_around(tree, i);
+        self.sync_voice(tree, i);
         let c = &mut self.chats[i];
         let (modes, mode) = match &c.modes {
             Some(m) => (
@@ -6132,7 +6213,7 @@ impl Agents {
         let shown = (modes.clone(), mode, models.clone(), model);
         if shown != c.shown {
             for (w, opts, sel) in [(c.mode, modes, mode), (c.model, models, model)] {
-                tree.set_hidden(w, opts.is_empty());
+                tree.set_hidden(w, opts.is_empty() || c.waveform.is_some());
                 if let Some(p) = tree.get_mut::<PopUpButton>(w) {
                     p.set_options(opts);
                     p.set_selected(sel);
@@ -6194,8 +6275,10 @@ impl Agents {
                 tree.set_needs_layout();
             }
         }
-        // ↑ sends, dimmed with nothing to send (D-273).
+        // ↑ sends, dimmed with nothing to send (D-273); while it's spoken
+        // into, what's still to come counts.
         let nothing = c.attachments.is_empty()
+            && c.waveform.is_none()
             && tree
                 .get_mut_quiet::<EditorView>(c.composer)
                 .is_some_and(|e| {
@@ -7742,6 +7825,8 @@ struct ChatWidgets {
     rename_place: WidgetId,
     below_branch: WidgetId,
     field: WidgetId,
+    inner: WidgetId,
+    spacer: WidgetId,
 }
 
 /// A transcript's column (a chat's, a subagent's tab's).
@@ -8136,7 +8221,7 @@ fn chat_widgets(
             .on_change(move |_, i| mc.borrow_mut().push(ChatClick::Mode(i))),
     );
     tree.set_hidden(mode, true);
-    tree.add_child(inner, Panel::new(spacer()));
+    let gap = tree.add_child(inner, Panel::new(spacer()));
     let status = tree.add_child(inner, Label::new("").color(theme::TEXT_MUTED).size(12.0));
     let ac = clicks.clone();
     let add = tree.add_child(
@@ -8280,6 +8365,8 @@ fn chat_widgets(
         rename_place,
         below_branch,
         field,
+        inner,
+        spacer: gap,
     }
 }
 
@@ -11411,6 +11498,45 @@ done"#,
         set_composer(&mut tree, agents.chats[0].composer, "hi");
         agents.poll(&mut tree, Some(wake.clone()));
         assert!(!tree.get_mut_quiet::<FlatButton>(send).unwrap().disabled);
+        // Spoken into (D-1798490788): a waveform in the pickers' place, the
+        // microphone on, ↑ on though nothing's typed yet. Sent, it waits for
+        // the last words; then the row is as it was.
+        let composer = agents.chats[0].composer;
+        set_composer(&mut tree, composer, "");
+        let hidden = |tree: &WidgetTree, c: &Chat| {
+            [c.mode, c.model, c.spacer, c.status].map(|w| tree.is_hidden(w))
+        };
+        let before = hidden(&tree, &agents.chats[0]);
+        let speaking = |listening| crate::voice::Speaking {
+            target: composer,
+            levels: Default::default(),
+            began: std::time::Instant::now(),
+            listening,
+        };
+        agents.speaking = Some(speaking(true));
+        agents.poll(&mut tree, Some(wake.clone()));
+        let (wave, add) = (agents.chats[0].waveform.unwrap(), agents.chats[0].add);
+        tree.layout((1200.0, 800.0), 1.0, &mut oxide_render::TextSystem::new());
+        assert!(tree.frame(wave).w > 300.0, "{:?}", tree.frame(wave));
+        assert_eq!(hidden(&tree, &agents.chats[0]), [true; 4]);
+        let mic = tree.get_mut_quiet::<IconBar>(add).unwrap();
+        assert!(mic.is_on(1) && mic.tooltip_of(1) == "Stop Listening");
+        assert!(!tree.get_mut_quiet::<FlatButton>(send).unwrap().disabled);
+        agents.chats[0].clicks.borrow_mut().push(ChatClick::Send);
+        let out = agents.poll(&mut tree, Some(wake.clone()));
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, Effect::SendSpoken(c) if *c == composer))
+        );
+        agents.speaking = Some(speaking(false));
+        agents.poll(&mut tree, Some(wake.clone()));
+        assert!(!tree.get_mut_quiet::<Waveform>(wave).unwrap().is_live());
+        agents.speaking = None;
+        agents.poll(&mut tree, Some(wake.clone()));
+        assert!(!tree.contains(wave) && agents.chats[0].waveform.is_none());
+        assert_eq!(hidden(&tree, &agents.chats[0]), before);
+        assert!(!tree.get_mut_quiet::<IconBar>(add).unwrap().is_on(1));
+        assert!(tree.get_mut_quiet::<FlatButton>(send).unwrap().disabled);
         // Slash commands for what's typed: a lookup above the prompt while
         // it has focus (D-270).
         set_composer(&mut tree, agents.chats[0].composer, "/re");

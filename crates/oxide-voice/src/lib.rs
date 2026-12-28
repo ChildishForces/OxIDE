@@ -5,6 +5,7 @@
 //! records, and transcribes on a worker.
 
 pub mod capture;
+pub mod live;
 pub mod mel;
 pub mod models;
 pub mod tokens;
@@ -14,12 +15,18 @@ pub mod whisper;
 /// input it covers (a box filter, enough against aliasing for speech
 /// going down from 44.1 or 48 kHz), linearly interpolated going up.
 pub fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
+    resample_from(samples, from, to, 0)
+}
+
+/// [`resample`]'s output from its sample `first` on: a recording read bit
+/// by bit as it grows.
+fn resample_from(samples: &[f32], from: u32, to: u32, first: usize) -> Vec<f32> {
     if from == to || samples.is_empty() || from == 0 || to == 0 {
-        return samples.to_vec();
+        return samples.get(first..).unwrap_or_default().to_vec();
     }
     let ratio = from as f64 / to as f64;
     let n = (samples.len() as f64 / ratio).floor() as usize;
-    (0..n)
+    (first..n)
         .map(|i| {
             let start = i as f64 * ratio;
             if ratio > 1.0 {

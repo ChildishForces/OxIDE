@@ -10,10 +10,12 @@ summary: Speaking instead of typing, into the editor, a field or an agent's prom
 ## Speaking
 
 1. Put the caret where the text should go, then choose **Edit ▸ Voice Input**. The status bar shows **Listening…**.
-2. Speak.
+2. Speak. Words are typed at the caret about a second after you say them, once Whisper is sure of them; it doesn't change them afterwards.
 3. Choose **Voice Input** again (or click the microphone again) to stop. After two minutes listening stops by itself.
 
-The status bar shows **Transcribing what you said** for a moment, then the text is typed at the caret. If the place you started from has gone, the text is copied instead and a notification shows it. Silence gives no text.
+The status bar shows **Transcribing what you said** for a moment while the last words are typed. In the editor and an agent's prompt, words keep coming if you click somewhere else; another field gets the rest when you stop. If the place you started from has gone, the text is copied instead and a notification shows it. Silence gives no text.
+
+In an agent's prompt, a waveform moves while OxIDE listens, with the time so far: bars as tall as you're loud, dots when it's quiet. If it stays dots while you speak, the microphone isn't hearing you. Press Enter or click **Send** while you speak to stop, and to send the prompt once your last words are in it.
 
 The first time, macOS asks whether OxIDE may use the microphone. If you said no, Voice Input says it heard nothing: allow OxIDE in **System Settings ▸ Privacy & Security ▸ Microphone**.
 

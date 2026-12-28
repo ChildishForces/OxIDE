@@ -15,3 +15,5 @@ candle-transformers = "0.11.1"
 # The microphone: Core Audio (objc2), WASAPI, ALSA on Linux (D-939).
 cpal = "0.18.2"
 serde_json = "1"
+# Whisper's own few threads (candle runs on the pool it's called in).
+rayon.workspace = true

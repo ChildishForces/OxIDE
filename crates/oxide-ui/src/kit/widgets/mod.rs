@@ -39,6 +39,7 @@ mod tabs;
 mod text_field;
 pub mod toasts;
 mod toggle;
+mod waveform;
 
 mod tooltip;
 pub use avatar::Avatar;
@@ -102,3 +103,4 @@ pub use text_field::{Completion, Completions, TextField};
 pub use toasts::{Toast, ToastLevel, Toaster};
 pub use toggle::{CHECK_BOX, Toggle, draw_check_box};
 pub use tooltip::{RailTooltip, Tooltip};
+pub use waveform::{Levels, Waveform};

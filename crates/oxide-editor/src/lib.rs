@@ -1191,6 +1191,31 @@ pub struct EditorView {
     /// Find in file (D-115): every match (chars, sorted), highlighted
     /// under the text.
     search: Vec<Range<usize>>,
+    /// Spoken words coming into focus (D-1798490788), and when the next
+    /// frame of it is due.
+    arriving: Vec<Arriving>,
+    arriving_due: Option<Instant>,
+}
+
+/// A spoken word on its way into focus.
+struct Arriving {
+    /// Its chars, held by a buffer marker.
+    marker: usize,
+    begins: Instant,
+    /// Drawn sharp once, a last frame asked for to be rid of the blur
+    /// around it.
+    sharp: bool,
+}
+
+/// A row with words arriving on it, painted once all rows are (their blur
+/// reaches past the row's own clip).
+struct ArrivingRow {
+    line: ShapedLine,
+    at: (f32, f32),
+    /// The part of the line on this row (physical px).
+    shown: Range<f32>,
+    /// Each word's span (physical px), opacity and blur.
+    words: Vec<(Range<f32>, f32, f32)>,
 }
 
 /// How long the mouse rests on a word before its docs are asked for.
@@ -3214,6 +3239,8 @@ impl EditorView {
             hover: None,
             tooltip_rect: None,
             problem_shown: None,
+            arriving: Vec::new(),
+            arriving_due: None,
             dragging: false,
             thumb_grab: None,
         }
@@ -3512,6 +3539,159 @@ impl EditorView {
             vec![self.bounds]
         } else {
             vec![self.row_rect(line)]
+        }
+    }
+
+    /// Type spoken words over the selection (D-1798490788): `text` with the
+    /// space before each word, the first's left out where the text before
+    /// the caret needs none. Each word comes into focus after the one
+    /// before it. Through `tree.get_mut`. False in a read-only editor.
+    pub fn insert_spoken(&mut self, text: &str) -> bool {
+        if self.read_only {
+            return false;
+        }
+        self.buffer.catch_up();
+        self.preedit = None;
+        let over = self.buffer.sel.range();
+        let (before, after) = {
+            let rope = self.buffer.rope();
+            let before = over.start.checked_sub(1).map(|i| rope.char(i));
+            (before, rope.get_char(over.end))
+        };
+        let text = match before {
+            Some(c) if !c.is_whitespace() && !matches!(c, '(' | '[' | '{') => text,
+            _ => text.trim_start(),
+        };
+        if text.is_empty() {
+            return true;
+        }
+        let now = Instant::now();
+        // The words of before this, where they are: typing right after one
+        // would grow its marker over the new ones.
+        let ended = |a: &Arriving| now > a.begins + theme::motion::WORD * 2;
+        let mut kept = Vec::new();
+        for a in std::mem::take(&mut self.arriving) {
+            let at = self.buffer.marker(a.marker);
+            self.buffer.remove_marker(a.marker);
+            if let Some(r) = at.filter(|r| r.end <= over.start && !ended(&a)) {
+                kept.push((r, a.begins, a.sharp));
+            }
+        }
+        let spaced = after.is_some_and(char::is_alphanumeric);
+        self.buffer
+            .insert(&format!("{text}{}", if spaced { " " } else { "" }));
+        let mut end = self.buffer.caret();
+        if spaced {
+            end -= 1;
+            self.buffer.set_caret(end, false);
+        }
+        if !theme::motion::instant() {
+            let start = end - text.chars().count();
+            let mut begins = kept
+                .last()
+                .map_or(now, |k| now.max(k.1 + theme::motion::WORD_STAGGER));
+            let mut word: Option<usize> = None;
+            for (i, c) in text.chars().chain([' ']).enumerate() {
+                if !c.is_whitespace() {
+                    word.get_or_insert(start + i);
+                } else if let Some(from) = word.take() {
+                    kept.push((from..start + i, begins, false));
+                    begins += theme::motion::WORD_STAGGER;
+                }
+            }
+        }
+        for (range, begins, sharp) in kept {
+            let marker = self.buffer.add_marker(range);
+            self.arriving.push(Arriving {
+                marker,
+                begins,
+                sharp,
+            });
+        }
+        self.arriving_due = None;
+        self.blink_epoch = now;
+        self.reveal_caret();
+        true
+    }
+
+    /// The words arriving within chars `on`: each one's chars, opacity and
+    /// blur (sigma, logical px) at `now`.
+    fn arriving_on(&self, on: Range<usize>, now: Instant) -> Vec<(Range<usize>, f32, f32)> {
+        self.arriving
+            .iter()
+            .filter_map(|a| {
+                let r = self.buffer.marker(a.marker)?;
+                let r = r.start.max(on.start)..r.end.min(on.end);
+                let t = now.saturating_duration_since(a.begins).as_secs_f32()
+                    / theme::motion::WORD.as_secs_f32();
+                let k = theme::motion::EASE_RESPOND.at(t);
+                (r.start < r.end).then_some((r, k, (1.0 - k) * theme::motion::WORD_BLUR))
+            })
+            .collect()
+    }
+
+    /// Paint the rows with words arriving, over the others, and ask for
+    /// the next frame while any still are.
+    fn draw_arriving(&mut self, cx: &mut DrawCx, rows: Vec<ArrivingRow>, clip: Rect, now: Instant) {
+        if self.arriving.is_empty() {
+            return;
+        }
+        // How far a blur reaches past its word.
+        let reach = (theme::motion::WORD_BLUR * 3.0).ceil();
+        let mut areas = Vec::new();
+        cx.scene.push_clip(clip);
+        for row in &rows {
+            let ArrivingRow {
+                line,
+                at,
+                shown,
+                words,
+            } = row;
+            cx.text.paint_line_focusing(cx.scene, line, *at, |x| {
+                // A glyph's start, a hair in: positions are floats.
+                let x = x + 0.5;
+                if !shown.contains(&x) {
+                    return (0.0, 0.0);
+                }
+                words
+                    .iter()
+                    .find(|w| w.0.contains(&x))
+                    .map_or((1.0, 0.0), |w| (w.1, w.2))
+            });
+            areas.push(
+                Rect::new(
+                    self.bounds.x,
+                    at.1 - reach,
+                    self.bounds.w,
+                    self.line_h + 2.0 * reach,
+                )
+                .intersect(&self.bounds),
+            );
+        }
+        cx.scene.pop_clip();
+        // Only a frame of its own ends a word: one that repaints something
+        // else mustn't leave its blur behind.
+        if self.arriving_due.is_some_and(|d| now < d) {
+            return;
+        }
+        let mut arriving = std::mem::take(&mut self.arriving);
+        arriving.retain_mut(|a| {
+            let over = now >= a.begins + theme::motion::WORD;
+            if over && a.sharp {
+                self.buffer.remove_marker(a.marker);
+                return false;
+            }
+            a.sharp = over;
+            true
+        });
+        self.arriving = arriving;
+        self.arriving_due = None;
+        if !self.arriving.is_empty() && !areas.is_empty() {
+            let due = now + theme::motion::FRAME;
+            for area in areas {
+                cx.set_needs_display_in_at(area, due);
+            }
+            self.arriving_due = Some(due);
         }
     }
 
@@ -7973,6 +8153,8 @@ impl Widget for EditorView {
             .collect();
         let primary = self.buffer.caret();
         let mut extra_carets: Vec<Rect> = Vec::new();
+        let now = Instant::now();
+        let mut arriving_rows: Vec<ArrivingRow> = Vec::new();
         // The rows in view and the lines on them (folds skip lines, D-212).
         let first = (self.scroll_y / self.line_h) as usize;
         let last = (((self.scroll_y + bounds.h) / self.line_h) as usize + 1).min(self.row_count());
@@ -8871,7 +9053,40 @@ impl Widget for EditorView {
                     cx.text.paint_line(cx.scene, &shaped, (text_x, y));
                     cx.scene.pop_clip();
                 }
-                _ => cx.text.paint_line(cx.scene, &shaped, (text_x, y)),
+                _ => {
+                    let words = if self.arriving.is_empty() || preedit_here.is_some() {
+                        Vec::new()
+                    } else {
+                        self.arriving_on(line_start..line_start + line_len, now)
+                    };
+                    if words.is_empty() {
+                        cx.text.paint_line(cx.scene, &shaped, (text_x, y));
+                    } else {
+                        let x =
+                            |c: usize| shaped.x_for_byte(tp(self.buffer.line_col_to_byte(line, c)));
+                        arriving_rows.push(ArrivingRow {
+                            at: (text_x, y),
+                            shown: match segment {
+                                Some((from, to, _, last)) => {
+                                    (if sub == 0 { 0.0 } else { x(from) })..(if last {
+                                        f32::MAX
+                                    } else {
+                                        x(to)
+                                    })
+                                }
+                                None => 0.0..f32::MAX,
+                            },
+                            words: words
+                                .into_iter()
+                                .map(|(r, opacity, blur)| {
+                                    let span = x(r.start - line_start)..x(r.end - line_start);
+                                    (span, opacity, blur)
+                                })
+                                .collect(),
+                            line: shaped.clone(),
+                        });
+                    }
+                }
             }
             // Where the line ends on screen: its text, or a fold's chip
             // after it; what's drawn after the line goes past it.
@@ -9165,6 +9380,8 @@ impl Widget for EditorView {
             }
             cx.scene.pop_clip();
         }
+
+        self.draw_arriving(cx, arriving_rows, text_clip, now);
 
         self.draw_sticky(cx);
 
@@ -11336,6 +11553,61 @@ mod tests {
         tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
         tree.set_focus(Some(id));
         (tree, id)
+    }
+
+    /// Spoken words go in with the spaces they need, over the selection,
+    /// and come into focus one after another, asking for frames only until
+    /// they have.
+    #[test]
+    fn spoken_words_come_into_focus() {
+        let (mut tree, id) = in_tree("Say: end");
+        let mut text = oxide_render::TextSystem::new();
+        let mut draw = |tree: &mut oxide_ui::kit::WidgetTree| {
+            tree.layout((800.0, 600.0), 1.0, &mut text);
+            tree.invalidate_all();
+            tree.paint(&mut oxide_render::Scene::new(1.0), &mut text);
+        };
+        draw(&mut tree);
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        e.buffer.set_caret(5, false);
+        assert!(e.insert_spoken(" Run the"));
+        assert_eq!(e.buffer.text(), "Say: Run the end");
+        assert!(e.insert_spoken(" tests"));
+        assert_eq!(e.buffer.text(), "Say: Run the tests end");
+        // Typed on: the word before keeps to itself.
+        let spans: Vec<_> = e
+            .arriving
+            .iter()
+            .map(|a| e.buffer.marker(a.marker).unwrap())
+            .collect();
+        assert_eq!(spans, [5..8, 9..12, 13..18]);
+        assert!(e.arriving.windows(2).all(|w| w[0].begins < w[1].begins));
+        let (now, first) = (Instant::now(), e.arriving[0].begins);
+        let on = e.arriving_on(0..22, now);
+        assert!(on[0].1 > on[2].1 && on[2].2 == theme::motion::WORD_BLUR);
+        let on = e.arriving_on(0..22, first + theme::motion::WORD * 2);
+        assert!(on.iter().all(|w| w.1 == 1.0 && w.2 == 0.0));
+        draw(&mut tree);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.arriving_due.is_some());
+        // Later: one last frame, then none.
+        for a in &mut e.arriving {
+            a.begins = now.checked_sub(theme::motion::WORD * 2).unwrap();
+        }
+        for _ in 0..2 {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            assert_eq!(e.arriving.len(), 3);
+            e.arriving_due = Some(now);
+            draw(&mut tree);
+        }
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.arriving.is_empty() && e.arriving_due.is_none());
+        // Nothing before the caret: no space; over what's selected.
+        e.select_range(0..e.buffer.len_chars());
+        assert!(e.insert_spoken(" Hello"));
+        assert_eq!(e.buffer.text(), "Hello");
+        assert!(e.insert_spoken(" world."));
+        assert_eq!(e.buffer.text(), "Hello world.");
     }
 
     /// Tables (D-1092): their cells lined up as drawn, a row of column
