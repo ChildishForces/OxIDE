@@ -436,6 +436,55 @@ mod tests {
         assert_eq!((known.files.len(), known.generation), (0, 2));
     }
 
+    /// Someone else's lock is said over the file's tab, a picture's too,
+    /// and not over a diff of it (D-1798487333).
+    #[test]
+    fn the_notice_is_over_pictures_too() {
+        let dir = std::env::temp_dir().join(format!("oxide-lock-notice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let (text, picture) = (dir.join("a.txt"), dir.join("b.png"));
+        std::fs::write(&text, "r1\nsame\n").unwrap();
+        std::fs::write(&picture, b"\x89PNG\r\n\x1a\njunk").unwrap();
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            Vec::new(),
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let repo = told(&dir);
+        wb.git.set_for_tests(Some(repo.clone()));
+        let ann = || Owner::Other("Ann".into());
+        *repo.locked.lock().unwrap() = Some(vec![lock(&text, ann()), lock(&picture, ann())]);
+        wb.git.show_locks(true);
+        wb.git.start_for_tests();
+        wait(&mut wb.git, "Ann's locks", |g| {
+            g.lock_of(&picture).is_some()
+        });
+        let shown = |tree: &mut WidgetTree, wb: &mut Workbench| {
+            wb.sync_banner(tree);
+            let banner = tree.get_mut_quiet::<safe_mode::Banner>(wb.banner);
+            banner.and_then(|b| b.notice().map(|n| n.text.clone()))
+        };
+        let locked = Some("Locked by Ann".to_string());
+        wb.open(&mut tree, &picture).unwrap();
+        assert_eq!(shown(&mut tree, &mut wb), locked, "a picture");
+        wb.open(&mut tree, &text).unwrap();
+        assert_eq!(shown(&mut tree, &mut wb), locked, "text");
+        wb.open_diff(&mut tree, &text, "old\n".into(), "HEAD (Read-only)");
+        assert_eq!(shown(&mut tree, &mut wb), None, "its diff");
+        // Unlocked while it's open.
+        wb.open(&mut tree, &picture).unwrap();
+        assert_eq!(shown(&mut tree, &mut wb), locked);
+        *repo.locked.lock().unwrap() = Some(Vec::new());
+        repo.watching.lock().unwrap().as_ref().unwrap()();
+        wait(&mut wb.git, "the unlock", |g| g.lock_of(&picture).is_none());
+        assert_eq!(shown(&mut tree, &mut wb), None, "unlocked");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A system with locks: another's shows and is asked about before it's
     /// unlocked; the user's comes and goes with Lock and Unlock. Git, and a
     /// system without, offer neither.

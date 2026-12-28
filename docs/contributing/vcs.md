@@ -26,7 +26,7 @@ This guide covers OxIDE's version control: Git (the `oxide-git` crate and the wo
 
 ### Locks
 
-- **`oxide_vcs::locks` is an optional part Git hasn't** (D-1798470156); `vcs_locks.rs` in the workbench shows them for any system that has: padlocks in the Project view (`TreeView::set_badges`), the notice over the editor, Lock and Unlock (offered through `Git::has_locks`, whichever repository in the project it is).
+- **`oxide_vcs::locks` is an optional part Git hasn't** (D-1798470156); `vcs_locks.rs` in the workbench shows them for any system that has: padlocks in the Project view (`TreeView::set_badges`), the notice over the editor, Lock and Unlock (offered through `Git::has_locks`, whichever repository in the project it is). The notice shows over any tab of the file's own (a picture's viewer, not only a text editor; not a diff); languages' and profiles' notices are for text editors only (D-1798487333).
 - **`Known` holds what the servers said.** Answers come on threads, numbered, and an older one is dropped. A failed one leaves what was known. `follow_locks` runs after each status: a new branch asks again.
 - **A system never acts in another person's name** to unlock a file; the user is asked, then the server decides.
 

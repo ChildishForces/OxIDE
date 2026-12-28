@@ -10,7 +10,7 @@
 //! profile has for the active file (`profile::EditorNotice`).
 
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use oxide_render::{Quad, Rect, ShapedLine};
@@ -738,6 +738,12 @@ fn project_name(root: &Path) -> String {
     )
 }
 
+/// What the notification over the editors depends on: the active tab's
+/// path and whether it's a text editor, whether the project is in Safe Mode
+/// or lightly edited, and the versions of the settings, the profiles'
+/// notices and the locks.
+pub(crate) type NoticesKey = (Option<(PathBuf, bool)>, bool, u64, u64, u64);
+
 impl Workbench {
     /// The notification over the editors (D-750, D-753): Safe Mode's, else
     /// that the active file is locked by someone else, else the first a
@@ -765,15 +771,13 @@ impl Workbench {
         // A file's notices are for its editor: a diff, a merge or another
         // view in a tab (named `Diff: todos.rs` beside the file) gets none
         // (D-1045, found in the docs' screenshots: a diff of a Rust file
-        // said it wasn't in the module tree).
-        let active = self
-            .editors
-            .active()
-            .filter(|d| {
-                tree.get_mut_quiet::<oxide_editor::EditorView>(d.editor)
-                    .is_some()
-            })
-            .map(|d| d.path.clone());
+        // said it wasn't in the module tree). That it's locked is said over
+        // a picture's or another viewer's tab too, which has the file's own
+        // path, as the diff's hasn't (D-1798487333).
+        let active = self.editors.active().map(|d| {
+            let editor = tree.get_mut_quiet::<oxide_editor::EditorView>(d.editor);
+            (d.path.clone(), editor.is_some())
+        });
         let generation = self
             .editor_notices
             .iter()
@@ -793,11 +797,12 @@ impl Workbench {
         } else if self.light_edit {
             Some(crate::light_edit::notice())
         } else {
-            key.0.as_deref().and_then(|p| {
+            key.0.as_ref().and_then(|(p, in_editor)| {
                 let locked = self.git.lock_of(p).and_then(crate::vcs_locks::notice);
                 locked.or_else(|| {
                     self.editor_notices
                         .iter()
+                        .filter(|_| *in_editor)
                         .find_map(|n| (n.notice)(p, &self.settings))
                 })
             })
