@@ -2792,12 +2792,12 @@ impl LanguageServer {
 pub type LaunchFor = fn(&Path) -> Option<(String, Vec<String>)>;
 
 /// A server's root for a file without a build system of its own (D-329):
-/// the nearest folder above it with `.git`, else its own folder, so a
+/// the nearest folder above it that's a repository's, else its own folder, so a
 /// repository gets one server.
 pub fn repository_root(file: &Path) -> Option<PathBuf> {
     let mut dir = file.parent();
     while let Some(d) = dir {
-        if d.join(".git").exists() {
+        if crate::git::is_root(d) {
             return Some(d.to_path_buf());
         }
         dir = d.parent();

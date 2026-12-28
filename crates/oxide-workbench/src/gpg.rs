@@ -99,7 +99,7 @@ impl Workbench {
     /// Configure GPG Key…: GnuPG's keys and the repository's config read
     /// off the UI thread, then the dialog.
     pub(crate) fn configure_gpg_key(&mut self) {
-        if self.git.repo.is_none() {
+        if self.git.git_root().is_none() {
             self.notice = Some("Configure GPG Key: the project isn't in a Git repository".into());
             return;
         }

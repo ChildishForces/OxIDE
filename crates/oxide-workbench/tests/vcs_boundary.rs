@@ -1,7 +1,7 @@
 //! ADR 0027: the workbench runs no `git` command of its own. What every
 //! version control system can do goes through `oxide-vcs`; what only Git
 //! does is a named function in `oxide-git`. This fails if product code
-//! (not tests) runs a command line.
+//! (not tests) runs a command line, or looks for a Git repository itself.
 
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,9 @@ const FORBIDDEN: &[&str] = &[
     "cli::git_path",
     "cli::*",
     "Command::new(\"git\")",
+    // Repositories are found through the systems `git.rs` lists.
+    "oxide_git::Repo",
+    "roots::detect",
 ];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -59,8 +62,8 @@ fn the_workbench_runs_no_git_commands() {
     }
     assert!(
         found.is_empty(),
-        "git run in the workbench (add a function to oxide-git, or use \
-         oxide-vcs):\n{}",
+        "Git used directly in the workbench (add a function to oxide-git, or \
+         use oxide-vcs):\n{}",
         found.join("\n")
     );
 }

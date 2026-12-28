@@ -22,7 +22,7 @@ pub mod hosting;
 pub mod ignore;
 pub mod merge;
 pub mod patch;
-mod provider;
+pub mod provider;
 pub mod push;
 pub mod refs;
 pub mod remotes;
@@ -207,11 +207,6 @@ impl Repo {
             }
         }
         Ok(out)
-    }
-
-    /// Whether it's a clone without its whole history (S15). Reads a file.
-    pub fn is_shallow(&self) -> bool {
-        self.local().is_shallow().unwrap_or(false)
     }
 
     /// `HEAD`'s commit id, if there are commits.

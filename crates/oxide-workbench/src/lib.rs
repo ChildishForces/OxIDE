@@ -8153,11 +8153,7 @@ impl Workbench {
             MenuRow::new(title, acts.len() - 1)
         };
         let p = path.to_path_buf();
-        let in_repo = self
-            .git
-            .repo
-            .as_ref()
-            .is_some_and(|r| path.starts_with(r.root()));
+        let in_repo = self.git.vcs().is_some_and(|r| path.starts_with(r.root()));
         let mut rows: Vec<MenuEntry> = vec![
             row("Absolute Path", CtxAct::CopyAbsolute(p.clone()))
                 .keys("⇧⌘C")
@@ -8613,7 +8609,7 @@ impl Workbench {
         let gitlab = self.gitlab_project.as_ref().map(|_| None);
         entries.push(Self::open_in_rows(path, &mut acts, github, gitlab));
         // Git ▸ (D-659), in a repository.
-        if self.git.repo.is_some() {
+        if self.git.vcs().is_some() {
             let mut rows = Vec::new();
             for (title, act) in [
                 ("Show History", CtxAct::ShowHistory(path.to_path_buf())),
@@ -8631,7 +8627,7 @@ impl Workbench {
             }
             // Add, Add to .gitignore ▸ and Add to .git/info/exclude for
             // unversioned files and folders (S15), as IntelliJ's.
-            if let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) {
+            if let Some(root) = self.git.git_root() {
                 // Ignored ones too (S24): added after asking.
                 let unversioned = |p: &Path| {
                     p.is_dir()
@@ -9607,7 +9603,7 @@ impl Workbench {
                 }
             }
             CtxAct::CopyFromRepoRoot(p) => {
-                if let Some(r) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) {
+                if let Some(r) = self.git.primary_root() {
                     let rel = p.strip_prefix(&r).unwrap_or(&p);
                     oxide_ui::clipboard::set(&rel.to_string_lossy().replace('\\', "/"));
                 }
@@ -16139,8 +16135,7 @@ impl Workbench {
     fn run_branch_widget(&mut self, tree: &mut WidgetTree) {
         let shown = self
             .git
-            .repo
-            .as_ref()
+            .vcs()
             .map(|_| branch_widget::shown(self.current_branches()));
         let changed = tree
             .get_mut_quiet::<branch_widget::BranchWidget>(self.branch_widget)
@@ -18377,7 +18372,7 @@ impl Workbench {
             let w: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || w.wake());
             w
         });
-        let branch = self.git.repo.as_ref().map(|_| {
+        let branch = self.git.vcs().map(|_| {
             self.git
                 .branches
                 .current
@@ -19160,7 +19155,7 @@ impl Workbench {
             CtxAct::ChooseFiles(chat),
             CtxAct::AgentMcpServers,
         ];
-        let git = self.git.repo.is_some();
+        let git = self.git.vcs().is_some();
         let entries: Vec<MenuEntry> = vec![
             MenuRow::new("Reference a File", 0)
                 .icon(oxide_ui::icons::attach())
@@ -25509,7 +25504,7 @@ impl Workbench {
     /// now, numbered as IntelliJ's quick list.
     fn show_vcs_operations(&mut self, tree: &mut WidgetTree) {
         use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
-        if self.git.repo.is_none() {
+        if self.git.vcs().is_none() {
             let entries = vec![MenuRow::new("Create Git Repository…", 0).into()];
             let at = self.popup_point(tree);
             self.show_ctx_menu(tree, entries, vec![CtxAct::Action(GIT_INIT)], at);
@@ -26935,7 +26930,7 @@ impl Workbench {
     /// then name the files changed here that incoming commits change too.
     fn background_fetch(&mut self, tree: &mut WidgetTree) {
         let every = self.settings.int("git.fetch_every").max(0) as u64;
-        if every == 0 || self.git.repo.is_none() || self.safe.on || self.analysis.power_save {
+        if every == 0 || self.git.vcs().is_none() || self.safe.on || self.analysis.power_save {
             self.next_fetch = None;
             return;
         }
@@ -27080,6 +27075,18 @@ impl Workbench {
                         self.apply_git_colors(tree);
                     }
                 }
+                git::Done::AmendTargets(recent) => {
+                    // Unticked meanwhile: nothing to choose.
+                    let Some((_, message, true)) = self.commit.commit_input(tree) else {
+                        continue;
+                    };
+                    if message.trim().is_empty()
+                        && let Some((_, last)) = recent.first()
+                    {
+                        self.commit.set_message(tree, last);
+                    }
+                    self.commit.set_amend_targets(tree, true, recent);
+                }
                 git::Done::HeadMessage(r) => match r {
                     Ok((id, message)) => {
                         self.commit_op(tree, log::CommitOp::EditMessage { id, message });
@@ -27121,7 +27128,10 @@ impl Workbench {
                     }
                     self.branch_now(tree);
                     // A shallow clone (S15): `shallow` in its git folder.
-                    self.shallow = self.git.repo.as_ref().is_some_and(|r| r.is_shallow());
+                    self.shallow = self
+                        .git
+                        .git_root()
+                        .is_some_and(|r| oxide_git::files::is_shallow(&r));
                     // Merge Conflicts' Abort names what stopped (S15).
                     let op = self.git.branches.operation.map(|o| {
                         let w = o.word();
@@ -27618,9 +27628,8 @@ impl Workbench {
                     Ok((old, new)) => {
                         let root = self
                             .git
-                            .repo
-                            .as_ref()
-                            .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
+                            .primary_root()
+                            .unwrap_or_else(|| self.root_dir.clone());
                         let path = root.join(&file);
                         self.open_diff_texts(tree, &path, old, new, "Base", &format!("#{n}"));
                         if let (Some(d), Some(k)) = (
@@ -27707,9 +27716,8 @@ impl Workbench {
                         _ => {
                             let root = self
                                 .git
-                                .repo
-                                .as_ref()
-                                .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
+                                .primary_root()
+                                .unwrap_or_else(|| self.root_dir.clone());
                             let d = stash_dialogs::UnstashDialog::show(
                                 tree,
                                 root,
@@ -27881,7 +27889,7 @@ impl Workbench {
         }
         // Without a repository the Git windows offer to create one; one
         // created (here or in a terminal) switches them on (D-158).
-        let has = self.git.repo.is_some();
+        let has = self.git.vcs().is_some();
         self.commit.set_repository(tree, has);
         self.sync_commit_controls(tree, has);
         self.git_log.set_repository(tree, has);
@@ -28077,7 +28085,7 @@ impl Workbench {
                 } => self.open_diff_texts(tree, &path, old, new, &old_title, &new_title),
             }
         }
-        if self.git.repo.is_none() {
+        if self.git.vcs().is_none() {
             return;
         }
         // Open editors' and annotated diffs' panes (S24).
@@ -28231,7 +28239,7 @@ impl Workbench {
     /// at `HEAD` arrives.
     pub fn show_diff(&mut self, tree: &mut WidgetTree, path: &Path) {
         let _ = tree;
-        if self.git.repo.is_none() {
+        if self.git.vcs().is_none() {
             self.notice = Some("Not in a Git repository".into());
             return;
         }
@@ -28545,22 +28553,21 @@ impl Workbench {
     /// Generate Commit Message (D-1077): the ticked changes as a diff,
     /// for the default agent to write a message for.
     fn generate_commit_message(&mut self, tree: &mut WidgetTree) {
-        let Some(repo) = self.git.repo.as_ref() else {
+        if self.git.vcs().is_none() {
             self.notice = Some("There's no Git repository".into());
             return;
-        };
+        }
         let Some((files, _, _)) = self.commit.commit_input(tree) else {
             return;
         };
         // The files are read off the UI thread; the agent's asked when
         // the diff comes back.
-        let repo = repo.clone();
-        self.git.spawn(move |root| {
+        self.git.spawn_primary(move |repo| {
             let diff = files
                 .iter()
                 .map(|p| {
-                    let rel = p.strip_prefix(root).unwrap_or(p).to_string_lossy();
-                    let old = repo.head_text(p);
+                    let rel = p.strip_prefix(repo.root()).unwrap_or(p).to_string_lossy();
+                    let old = git::text_at(repo, p, &oxide_vcs::Revision::Current);
                     let new = std::fs::read_to_string(p).ok();
                     oxide_vcs::unified_text(&rel, old.as_deref(), new.as_deref())
                 })
@@ -28572,7 +28579,7 @@ impl Workbench {
     /// A commit message an agent wrote (D-1077): in the Commit window's
     /// message (shown), its files ticked.
     fn agent_commit_message(&mut self, tree: &mut WidgetTree, message: &str, files: &[PathBuf]) {
-        if self.git.repo.is_none() {
+        if self.git.vcs().is_none() {
             #[cfg(not(test))]
             oxide_ui::clipboard::set(message);
             self.notice = Some("There's no Git repository: the message is on the clipboard".into());
@@ -28683,32 +28690,17 @@ impl Workbench {
                         AskKind::Rollback(by_root),
                     );
                 }
-                commit::Request::Amend(on) => {
-                    let empty = self
-                        .commit
-                        .commit_input(tree)
-                        .is_some_and(|(_, m, _)| m.trim().is_empty());
+                commit::Request::Amend(true) => {
                     // The commits it can amend (S24): the branch's latest.
-                    let recent: Vec<(String, String)> = if on {
-                        self.git
-                            .repo
-                            .as_ref()
-                            .and_then(|r| r.log(AMEND_CHOICES, false).ok())
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter(|c| c.parents.len() <= 1)
-                            .map(|c| (c.id, c.message))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    if on
-                        && empty
-                        && let Some((_, message)) = recent.first()
-                    {
-                        self.commit.set_message(tree, message);
-                    }
-                    self.commit.set_amend_targets(tree, on, recent);
+                    self.git.spawn_primary(|repo| {
+                        let at = oxide_vcs::Revision::Current;
+                        let latest = repo.log_of(&at, None, AMEND_CHOICES).unwrap_or_default();
+                        let latest = latest.into_iter().filter(|c| c.parents.len() <= 1);
+                        git::Done::AmendTargets(latest.map(|c| (c.id, c.message)).collect())
+                    });
+                }
+                commit::Request::Amend(false) => {
+                    self.commit.set_amend_targets(tree, false, Vec::new());
                 }
                 commit::Request::AmendTarget(i) => {
                     if let Some((_, message)) = self.commit.amend_target_at(i) {
@@ -28881,7 +28873,8 @@ impl Workbench {
             self.notice = Some("A push is under way".into());
             return;
         }
-        let github = self.settings.bool("git.github_protection_rules") && self.git.repo.is_some();
+        let github =
+            self.settings.bool("git.github_protection_rules") && self.git.git_root().is_some();
         if !matches!(self.push_flow, Some(PushFlow::Open(_))) {
             self.push_flow = Some(PushFlow::Loading);
         }
@@ -31961,9 +31954,8 @@ impl Workbench {
         }
         let root = self
             .git
-            .repo
-            .as_ref()
-            .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
+            .primary_root()
+            .unwrap_or_else(|| self.root_dir.clone());
         let items = Self::shelf_items(&shelves);
         let d =
             stash_dialogs::UnstashDialog::show(tree, root, items, stash_dialogs::SavedKind::Shelf);
@@ -32711,9 +32703,8 @@ impl Workbench {
             PrAsk::OpenFile(path) => {
                 let root = self
                     .git
-                    .repo
-                    .as_ref()
-                    .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
+                    .primary_root()
+                    .unwrap_or_else(|| self.root_dir.clone());
                 let file = root.join(&path);
                 if file.exists() {
                     self.jump(tree, &file, None);
@@ -33402,9 +33393,8 @@ impl Workbench {
         }
         let root = self
             .git
-            .repo
-            .as_ref()
-            .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
+            .primary_root()
+            .unwrap_or_else(|| self.root_dir.clone());
         let path = root.join(&t.path);
         if self.open(tree, &path).is_err() {
             self.notice = Some(format!("Can't open {}", t.path));
@@ -33540,9 +33530,8 @@ impl Workbench {
         sources.retain(|s| seen.insert(s.clone()));
         let root = self
             .git
-            .repo
-            .as_ref()
-            .map_or(self.root_dir.clone(), |r| r.root().to_path_buf());
+            .primary_root()
+            .unwrap_or_else(|| self.root_dir.clone());
         let setup = git_op_dialog::NewWorktreeSetup {
             repo_name: root
                 .file_name()
@@ -34140,7 +34129,7 @@ impl Workbench {
             };
             let git_window = Action(String::from("toolwindow.git").into());
             self.show_tool_window(tree, &git_window, false);
-            let root = self.git.repo.as_ref().map(|r| r.root().to_path_buf());
+            let root = self.git.primary_root();
             let Some(root) = root else { continue };
             if let Some(id) = self.git_log.open_history(tree, root.clone(), false, title) {
                 let rows = commits.into_iter().map(|c| (c, root.clone())).collect();
@@ -34434,9 +34423,8 @@ impl Workbench {
                 };
                 let root = self
                     .git
-                    .repo
-                    .as_ref()
-                    .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
+                    .primary_root()
+                    .unwrap_or_else(|| self.root_dir.clone());
                 for ask in d.sync(tree) {
                     match ask {
                         UnstashAsk::Files(name) => {
@@ -36593,7 +36581,7 @@ impl Workbench {
         } else if *action == GIT_ANNOTATE {
             self.toggle_annotate(tree);
         } else if *action == GIT_STASH {
-            if self.git.repo.is_none() {
+            if self.git.git_root().is_none() {
                 self.notice = Some("Not in a Git repository".into());
             } else {
                 let branch = self
@@ -36642,7 +36630,7 @@ impl Workbench {
                 .iter()
                 .filter_map(|f| self.repo_rel(&f.path))
                 .collect();
-            if self.git.repo.is_none() {
+            if self.git.git_root().is_none() {
                 self.notice = Some("Not in a Git repository".into());
             } else {
                 let d = history_dialogs::MessageDialog::show(
@@ -37643,21 +37631,21 @@ impl WindowDelegate for Workbench {
             return self.commit.message().is_some();
         }
         if commit_view::TITLES.iter().any(|(a, _)| a == action) {
-            return self.git.repo.is_some();
+            return self.git.vcs().is_some();
         }
         if *action == STAGE_ALL || *action == STAGE_ALL_TRACKED {
-            return self.git.repo.is_some() && self.settings.bool("git.staging_area");
+            return self.git.vcs().is_some() && self.settings.bool("git.staging_area");
         }
         if *action == STAGE_LINES || *action == UNSTAGE_LINES {
-            return self.git.repo.is_some()
+            return self.git.vcs().is_some()
                 && self.settings.bool("git.staging_area")
                 && self.editors.active().is_some();
         }
         if *action == ROLLBACK_LINES {
-            return self.git.repo.is_some() && self.editors.active().is_some();
+            return self.git.vcs().is_some() && self.editors.active().is_some();
         }
         if *action == COMPARE_THREE {
-            return self.git.repo.is_some() && self.settings.bool("git.staging_area");
+            return self.git.vcs().is_some() && self.settings.bool("git.staging_area");
         }
         if *action == INCLUDE_LINES || *action == EXCLUDE_LINES {
             return self.editors.active().is_some_and(|a| {
@@ -37818,8 +37806,8 @@ impl WindowDelegate for Workbench {
                 IMPORT_SETTINGS,
             ]
             .contains(action)
-            || (*action == GIT_INIT && self.git.repo.is_none())
-            || (self.git.repo.is_some()
+            || (*action == GIT_INIT && self.git.vcs().is_none())
+            || (self.git.vcs().is_some()
                 && [
                     GIT_FETCH,
                     GIT_PULL,
@@ -37834,19 +37822,19 @@ impl WindowDelegate for Workbench {
                 ]
                 .contains(action))
             || (*action == GITHUB_SYNC_FORK && self.github_repo.is_some())
-            || (*action == GIT_RESOLVE && self.git.repo.is_some())
+            || (*action == GIT_RESOLVE && self.git.vcs().is_some())
             || (*action == GIT_UNSHALLOW && self.shallow)
             || (*action == GITHUB_OPEN
                 && self.github_repo.is_some()
                 && self.editors.active().is_some())
             || (*action == GIT_ANNOTATE
-                && self.git.repo.is_some()
+                && self.git.vcs().is_some()
                 && self
                     .editors
                     .active()
                     .is_some_and(|d| self.blamable(&d.path)))
             || (*action == GIT_SHOW_DIFF
-                && self.git.repo.is_some()
+                && self.git.vcs().is_some()
                 && self.editors.active().is_some())
             || (*action == run::STOP && (self.run.running() || self.debug.running()))
             || [debug::DEBUG, debug::DEBUG_CONTEXT].contains(action)
@@ -37907,7 +37895,7 @@ impl WindowDelegate for Workbench {
             || (*action == SELECT_OPENED_FILE && self.editors.active().is_some())
             || *action == PROJECT_NEW
             || ((*action == GIT_SHOW_CONSOLE || *action == GIT_SHOW_WORKTREES)
-                && self.git.repo.is_some())
+                && self.git.git_root().is_some())
             || *action == HIDE_ACTIVE_TOOL_WINDOW
             || ((*action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT)
                 && self.editors.active().is_some())
@@ -40426,7 +40414,7 @@ but your token has only been granted the: ['repo'] scopes."
         let mut text = oxide_render::TextSystem::new();
         wb.perform_action_without_cx(&mut tree, &GIT_COMMIT);
         tree.layout((1200.0, 800.0), 1.0, &mut text);
-        assert!(wb.git.repo.is_some());
+        assert!(wb.git.vcs().is_some());
         for (k, v) in [
             ("commit.postpone_slow_checks", false),
             ("commit.check.analyze", false),
@@ -42193,7 +42181,7 @@ but your token has only been granted the: ['repo'] scopes."
         std::fs::write(dir.join("n.txt"), "n\n").unwrap();
         g(&dir, &["add", "."]);
         g(&dir, &["commit", "-qm", "New thing"]);
-        wb.git.branches = wb.git.repo.as_ref().unwrap().branches().unwrap();
+        wb.git.branches = wb.git.vcs().unwrap().branches().unwrap().list().unwrap();
         wb.pr_ask(&mut tree, pull_requests::PrAsk::Create);
         wait(&mut wb, &mut tree, &|wb| {
             matches!(wb.pr_dialog, Some(PrDialog::Create(..)))
@@ -42546,7 +42534,7 @@ but your token has only been granted the: ['repo'] scopes."
         wait(&mut wb, &mut tree, &|_| asked(r#"{"content":"+1"}"#));
         // Apply Suggestion, on the pull request's branch.
         g(&dir, &["switch", "-q", "feat"]);
-        wb.git.branches = wb.git.repo.as_ref().unwrap().branches().unwrap();
+        wb.git.branches = wb.git.vcs().unwrap().branches().unwrap().list().unwrap();
         wb.review_link(&mut tree, 7, "review:apply:10");
         let editor = wb.editors.active().map(|d| d.editor).unwrap();
         assert_eq!(
@@ -42584,7 +42572,7 @@ but your token has only been granted the: ['repo'] scopes."
             vec![tool("project", Anchor::Left, true)],
             Box::new(|_| Box::new(|_| Vec::new())),
         );
-        wb.git.branches = wb.git.repo.as_ref().unwrap().branches().unwrap();
+        wb.git.branches = wb.git.vcs().unwrap().branches().unwrap().list().unwrap();
         wb.run_worktree_request(&mut tree, git_worktrees::Request::New);
         for _ in 0..500 {
             wb.run_git(&mut tree);
@@ -42804,7 +42792,7 @@ but your token has only been granted the: ['repo'] scopes."
                 }
                 panic!("timed out");
             };
-        wait(&mut wb, &mut tree, &|wb| wb.git.repo.is_some());
+        wait(&mut wb, &mut tree, &|wb| wb.git.vcs().is_some());
         wb.open(&mut tree, &path).unwrap();
         let editor = wb.editors.active().unwrap().editor;
         wb.toggle_annotate_of(&mut tree, editor, path.clone());
@@ -42876,7 +42864,7 @@ but your token has only been granted the: ['repo'] scopes."
                 panic!("timed out");
             };
         wait(&mut wb, &mut tree, &|wb| {
-            wb.git.repo.is_some() && wb.git.status.contains_key(&new)
+            wb.git.vcs().is_some() && wb.git.status.contains_key(&new)
         });
         wb.open(&mut tree, &new).unwrap();
         assert!(!wb.validate_action(&GIT_ANNOTATE));
@@ -43128,7 +43116,7 @@ but your token has only been granted the: ['repo'] scopes."
             }
             panic!("timed out");
         };
-        wait(&mut wb, &mut tree, &|wb, _| wb.git.repo.is_some());
+        wait(&mut wb, &mut tree, &|wb, _| wb.git.vcs().is_some());
         let before = wb.diffs.len();
         wb.open_diff_texts(
             &mut tree,
@@ -43556,7 +43544,7 @@ but your token has only been granted the: ['repo'] scopes."
             vec![tool("project", Anchor::Left, true)],
             Box::new(|_| Box::new(|_| Vec::new())),
         );
-        wb.git.branches = wb.git.repo.as_ref().unwrap().branches().unwrap();
+        wb.git.branches = wb.git.vcs().unwrap().branches().unwrap().list().unwrap();
         let wait =
             |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn(&Workbench) -> bool| {
                 for _ in 0..500 {
@@ -43750,7 +43738,7 @@ but your token has only been granted the: ['repo'] scopes."
         );
         // The reader doesn't run in tests: the branches read here.
         let refresh = |wb: &mut Workbench| {
-            wb.git.branches = wb.git.repo.as_ref().unwrap().branches().unwrap();
+            wb.git.branches = wb.git.vcs().unwrap().branches().unwrap().list().unwrap();
         };
         refresh(&mut wb);
         let wait = |wb: &mut Workbench, tree: &mut WidgetTree, done: &dyn Fn() -> bool| {
@@ -44077,7 +44065,7 @@ but your token has only been granted the: ['repo'] scopes."
             }
             panic!("timed out");
         };
-        let root = wb.git.repo.as_ref().unwrap().root().to_path_buf();
+        let root = wb.git.vcs().unwrap().root().to_path_buf();
         // The file: three commits, the first under its old name.
         wb.show_history(&mut tree, dir.join("src/b.txt"), None);
         tree.layout((1200.0, 800.0), 1.0, &mut text);
@@ -44534,9 +44522,14 @@ but your token has only been granted the: ['repo'] scopes."
             Box::new(|_| Box::new(|_| Vec::new())),
         );
         wb.show_tool_window(&mut tree, &Action::new("toolwindow.commit"), true);
-        wb.commit
-            .push_request_for_tests(commit::Request::Amend(true));
+        wb.commit.tick_amend_for_tests(&mut tree);
         wb.run_commit(&mut tree);
+        let start = std::time::Instant::now();
+        while wb.commit.amend_target_at(1).is_none() {
+            assert!(start.elapsed().as_secs() < 10, "the commits to amend");
+            wb.run_git(&mut tree);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
         let (_, message, _) = wb.commit.commit_input(&mut tree).unwrap();
         assert_eq!(message.trim(), "second");
         assert_eq!(wb.commit.amend_target(&mut tree), None, "the last");
@@ -44681,7 +44674,7 @@ but your token has only been granted the: ['repo'] scopes."
         let Some(StashDialogs::Unshelve(d, _)) = wb.stash_dialog.as_ref() else {
             unreachable!()
         };
-        let root = wb.git.repo.as_ref().unwrap().root().to_path_buf();
+        let root = wb.git.vcs().unwrap().root().to_path_buf();
         assert_eq!(d.files_for_tests(), [('M', root.join("a.txt"))]);
         d.press_for_tests(0);
         // Both: the job applies the patch, then deletes the shelf, and a
@@ -44838,7 +44831,7 @@ but your token has only been granted the: ['repo'] scopes."
         let Some(StashDialogs::Unstash(d)) = wb.stash_dialog.as_ref() else {
             unreachable!()
         };
-        let root = wb.git.repo.as_ref().unwrap().root().to_path_buf();
+        let root = wb.git.vcs().unwrap().root().to_path_buf();
         assert_eq!(d.files_for_tests(), [('M', root.join("a.txt"))]);
         d.set_pop_for_tests(true);
         d.press_for_tests(0);

@@ -106,7 +106,7 @@ impl Workbench {
         if std::mem::take(&mut self.commit_warned) {
             return Some(req);
         }
-        let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) else {
+        let Some(root) = self.git.git_root() else {
             return Some(req);
         };
         let mut list = self.commit_warnings(&root, &req);

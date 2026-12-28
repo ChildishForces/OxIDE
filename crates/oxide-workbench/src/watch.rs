@@ -198,7 +198,7 @@ impl Watch {
                         // commit or a branch switch, perhaps from a
                         // terminal; D-152) makes a batch, though `.git` is
                         // otherwise left out.
-                        vcs |= e.paths.iter().any(|p| oxide_git::files::is_state(&root, p));
+                        vcs |= e.paths.iter().any(|p| crate::git::is_state(&root, p));
                         let new = matches!(
                             e.kind,
                             EventKind::Create(_)

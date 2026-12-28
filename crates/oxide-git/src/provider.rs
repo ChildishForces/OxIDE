@@ -3,18 +3,22 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use oxide_vcs::{
     Annotations, Blame, BlameOptions, BranchOps, Branches, Changed, Checkout, Commit,
     CommitOptions, Committed, Content, DeletedBranch, FileStatus, Index, LineCommits, LineHistory,
     LocalChanges, LogQuery, NewBranch, Operation, PartialCommits, PushError, PushInfo, PushRequest,
-    Ref, Remote, Repository, Revision, StageEntry, Status, Target, UpdateMethod, UpdateOptions,
-    Updated,
+    Ref, Remote, Repository, Revision, StageEntry, Status, System, Target, UpdateMethod,
+    UpdateOptions, Updated,
 };
 
 use oxide_vcs::merge::{Conflict, Conflicted, Merging, Resolution};
 
-use crate::{Repo, blame, branch_ops, cli, err, history, merge, push, refs, remotes, stage};
+use crate::{
+    Repo, blame, branch_ops, cli, err, files, history, ignore, merge, push, refs, remotes, roots,
+    stage,
+};
 
 /// Said for a file outside the repository.
 const OUTSIDE: &str = "not in the repository";
@@ -27,9 +31,37 @@ fn name(at: &Revision) -> &str {
     }
 }
 
+/// Git, as one of the workbench's version control systems.
+pub struct Git;
+
+/// [`Git`]'s name.
+pub const NAME: &str = "Git";
+
+impl System for Git {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn find(&self, path: &Path) -> Option<Arc<dyn Repository>> {
+        Repo::discover(path).map(|repo| Arc::new(repo) as _)
+    }
+
+    fn inside(&self, project: &Path) -> Vec<PathBuf> {
+        roots::detect(project)
+    }
+
+    fn is_root(&self, dir: &Path) -> bool {
+        files::is_root(dir)
+    }
+
+    fn is_state(&self, root: &Path, path: &Path) -> bool {
+        files::is_state(root, path)
+    }
+}
+
 impl Repository for Repo {
     fn system(&self) -> &'static str {
-        "Git"
+        NAME
     }
 
     fn root(&self) -> &Path {
@@ -177,6 +209,10 @@ impl Repository for Repo {
 
     fn commit_times(&self, limit: usize) -> Result<Vec<(String, i64)>, String> {
         cli::commit_times(&self.root, limit)
+    }
+
+    fn ignored(&self) -> Result<Vec<PathBuf>, String> {
+        ignore::ignored(&self.root)
     }
 
     fn user_email(&self) -> Option<String> {
@@ -687,6 +723,30 @@ mod tests {
         assert_eq!(full.previous[changed], Some((rename, c.clone())));
         let old = blame.annotate(&a, &Revision::Id(first.clone()), &options);
         assert_eq!(old.unwrap().commits[0].id, first);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Repositories found: the nearest, those inside, and what's a
+    /// repository's own.
+    #[test]
+    fn finds_repositories() {
+        let (dir, _) = repo();
+        let inner = dir.join("libs/inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        cli::init(&inner).unwrap();
+        let root = |path: &Path| Git.find(path).map(|r| r.root().to_path_buf());
+        assert_eq!(root(&dir.join("src")), Some(dir.clone()));
+        assert_eq!(root(&inner), Some(inner.clone()));
+        assert_eq!(Git.inside(&dir), std::slice::from_ref(&inner));
+        assert!(Git.is_root(&dir) && !Git.is_root(&dir.join("src")));
+        assert!(Git.is_state(&dir, &dir.join(".git/HEAD")));
+        assert!(!Git.is_state(&dir, &dir.join("a.txt")));
+        let found = Git.find(&dir).unwrap();
+        assert_eq!(found.system(), Git.name());
+        assert_eq!(found.ignored(), Ok(Vec::new()));
+        std::fs::write(dir.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(dir.join("x.log"), "x").unwrap();
+        assert_eq!(found.ignored(), Ok(vec![dir.join("x.log")]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -88,7 +88,7 @@ pub fn project_root(profiles: &[Box<dyn LanguageProfile>], path: &Path) -> PathB
     }
     let mut dir = path.parent();
     while let Some(d) = dir {
-        if d.join(".git").exists() {
+        if crate::git::is_root(d) {
             return d.to_path_buf();
         }
         dir = d.parent();

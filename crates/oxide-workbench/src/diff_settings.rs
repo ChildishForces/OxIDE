@@ -145,7 +145,7 @@ impl Workbench {
                 row
             }
         };
-        let can_annotate = self.git.repo.is_some() && d.file.is_some();
+        let can_annotate = self.git.vcs().is_some() && d.file.is_some();
         let entries: Vec<MenuEntry> = vec![
             check(o.sync_scroll, MenuRow::new("Synchronize Scrolling", SYNC)).into(),
             check(o.line_numbers, MenuRow::new("Show Line Numbers", NUMBERS)).into(),

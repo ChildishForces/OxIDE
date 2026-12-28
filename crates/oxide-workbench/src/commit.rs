@@ -2454,6 +2454,16 @@ impl Commit {
         }
     }
 
+    /// Amend ticked, as a click does.
+    #[cfg(test)]
+    pub fn tick_amend_for_tests(&self, tree: &mut WidgetTree) {
+        let amend = self.ids.borrow().expect("built").amend;
+        if let Some(t) = tree.get_mut::<Toggle>(amend) {
+            t.set_on(true);
+        }
+        self.push_request_for_tests(Request::Amend(true));
+    }
+
     /// Amend's commit at row `i`: its id and message.
     pub fn amend_target_at(&self, i: usize) -> Option<(String, String)> {
         self.amend_targets.borrow().get(i).cloned()

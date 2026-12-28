@@ -18,13 +18,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use oxide_editor::{ChangeKind, ChangeMarker};
-use oxide_git::Repo;
 use oxide_ui::Waker;
 use oxide_ui::kit::WidgetId;
 use oxide_vcs::merge::Merging;
 use oxide_vcs::{
     BranchOps, Branches, Changed, FileStatus, Index, LineChangeKind, LocalChanges, NO_LIMIT,
-    Remote, Repository, Revision, StatusKind, Target,
+    Remote, Repository, Revision, StatusKind, System, Target,
 };
 
 /// Said when something needs a staging area and the system has none.
@@ -67,10 +66,36 @@ pub(crate) fn merging(repo: &dyn Repository) -> Result<&dyn Merging, String> {
     repo.merging().ok_or_else(|| NO_MERGING.to_string())
 }
 
-/// The repository `path` is in, whichever system's. Only for a project
-/// that's trusted: reading one may run what its settings say (D-750).
+/// The version control systems OxIDE knows (ADR 0027). A new one is added
+/// here.
+static SYSTEMS: &[&dyn System] = &[&oxide_git::provider::Git];
+
+/// Said when Git's own work is asked for in another system's repository.
+const ONLY_GIT: &str = "Only Git repositories can do this";
+
+/// The repository `path` is in, whichever system's: the nearest. Only for
+/// a project that's trusted: reading one may run what its settings say
+/// (D-750).
 pub(crate) fn find(path: &Path) -> Option<Arc<dyn Repository>> {
-    Repo::discover(path).map(|r| Arc::new(r) as _)
+    let found = SYSTEMS.iter().filter_map(|s| s.find(path));
+    found.max_by_key(|r| r.root().components().count())
+}
+
+/// Whether `dir` is a repository's own folder, whichever system's; it
+/// needn't be trusted.
+pub(crate) fn is_root(dir: &Path) -> bool {
+    SYSTEMS.iter().any(|s| s.is_root(dir))
+}
+
+/// Whether `path` is where the repository at `root` keeps its state.
+pub(crate) fn is_state(root: &Path, path: &Path) -> bool {
+    SYSTEMS.iter().any(|s| s.is_state(root, path))
+}
+
+/// Whether it's a Git repository: what only Git does (`oxide-git`'s named
+/// functions) can be asked of its folder.
+pub(crate) fn is_git(repo: &dyn Repository) -> bool {
+    repo.system() == oxide_git::provider::NAME
 }
 
 /// The branches of the repository `path` is in, for a project that isn't
@@ -174,6 +199,8 @@ pub enum Done {
     /// `HEAD`'s id and message (S19: the commit notification's Edit
     /// Commit Message).
     HeadMessage(Result<(String, String), String>),
+    /// The commits Amend can amend (S24), newest first: id and message.
+    AmendTargets(Vec<(String, String)>),
     Status(Result<Vec<FileStatus>, String>, Branches),
     /// Another root's status and branches (S16), merged by `poll` into a
     /// `Status` before the workbench sees it.
@@ -637,8 +664,6 @@ pub(crate) fn hunks(head: &str, text: &str) -> Vec<Hunk> {
 pub struct Git {
     /// The project's repository, whichever system it's in (ADR 0027).
     vcs: Option<Arc<dyn Repository>>,
-    /// The same, when it's Git: for what isn't behind [`Repository`].
-    pub repo: Option<Repo>,
     jobs: Option<Sender<Job>>,
     done_tx: Sender<Done>,
     done: Receiver<Done>,
@@ -675,7 +700,7 @@ pub struct Git {
     /// ignored files and branches as last read (merged into `status` and
     /// `ignored`); those found inside the project; and the mapping set
     /// (`None`: every one found).
-    pub others: Vec<Repo>,
+    pub others: Vec<Arc<dyn Repository>>,
     other_jobs: Vec<(PathBuf, Sender<Job>)>,
     root_files: HashMap<PathBuf, Vec<FileStatus>>,
     root_ignored: HashMap<PathBuf, Vec<PathBuf>>,
@@ -693,10 +718,8 @@ impl Git {
     /// The repository `root` is in, if any.
     pub fn new(root: &Path) -> Self {
         let (done_tx, done) = channel();
-        let repo = Repo::discover(root);
         Self {
-            vcs: repo.clone().map(|r| Arc::new(r) as _),
-            repo,
+            vcs: find(root),
             jobs: None,
             done_tx,
             done,
@@ -731,7 +754,6 @@ impl Git {
         self.held = on;
         if on {
             self.vcs = None;
-            self.repo = None;
             self.others.clear();
             self.other_jobs.clear();
             return;
@@ -769,7 +791,7 @@ impl Git {
         let Some(vcs) = self.vcs.clone() else {
             return;
         };
-        self.jobs = Some(self.reader(vcs, self.repo.clone(), None, self.waker.clone()));
+        self.jobs = Some(self.reader(vcs, None, self.waker.clone()));
         self.detect_roots();
         self.refresh();
     }
@@ -784,12 +806,10 @@ impl Git {
 
     /// A repository's reader thread: status, markers, texts, blame, log.
     /// `other`: another root's (its status and ignored files said as its
-    /// own; the staging area and log are the primary's). `git`: the same
-    /// repository when it's Git; without it, what only Git answers isn't.
+    /// own; the staging area and log are the primary's).
     fn reader(
         &self,
         vcs: Arc<dyn Repository>,
-        git: Option<Repo>,
         other: Option<PathBuf>,
         waker: Option<Waker>,
     ) -> Sender<Job> {
@@ -883,10 +903,7 @@ impl Git {
                         // The ignored files (S15): about 40 ms with
                         // OxIDE's own `target`, git listing an ignored
                         // folder once, without looking inside.
-                        let ignored = match &git {
-                            Some(r) => oxide_git::ignore::ignored(r.root()).unwrap_or_default(),
-                            None => Vec::new(),
-                        };
+                        let ignored = vcs.ignored().unwrap_or_default();
                         let said = match &other {
                             None => Done::Ignored(ignored),
                             Some(r) => Done::RootIgnored(r.clone(), ignored),
@@ -917,8 +934,8 @@ impl Git {
                             return;
                         }
                     }
-                    if let (true, Some(repo)) = (worktrees, &git) {
-                        let l = oxide_git::worktree::list(repo.root());
+                    if worktrees && is_git(&*vcs) {
+                        let l = oxide_git::worktree::list(vcs.root());
                         if done.send(Done::Worktrees(l)).is_err() {
                             return;
                         }
@@ -1019,7 +1036,11 @@ impl Git {
         std::thread::Builder::new()
             .name("git-roots".into())
             .spawn(move || {
-                let _ = done.send(Done::Roots(oxide_git::roots::detect(&project)));
+                let found = SYSTEMS.iter().flat_map(|s| s.inside(&project));
+                let mut found: Vec<PathBuf> = found.collect();
+                found.sort();
+                found.dedup();
+                let _ = done.send(Done::Roots(found));
                 if let Some(w) = waker {
                     w.wake();
                 }
@@ -1064,12 +1085,11 @@ impl Git {
             if self.others.iter().any(|r| r.root() == w) {
                 continue;
             }
-            let Some(repo) = Repo::discover(&w).filter(|r| r.root() == w) else {
+            let Some(repo) = find(&w).filter(|r| r.root() == w) else {
                 continue;
             };
             if self.jobs.is_some() {
-                let vcs = Arc::new(repo.clone());
-                let tx = self.reader(vcs, Some(repo.clone()), Some(w.clone()), self.waker.clone());
+                let tx = self.reader(repo.clone(), Some(w.clone()), self.waker.clone());
                 self.other_jobs.push((w.clone(), tx));
             }
             self.others.push(repo);
@@ -1092,13 +1112,18 @@ impl Git {
         if self.primary_root().as_ref() == Some(&root) {
             return self.vcs.clone();
         }
-        let other = self.others.iter().find(|r| r.root() == root)?;
-        Some(Arc::new(other.clone()))
+        self.others.iter().find(|r| r.root() == root).cloned()
     }
 
     /// The project's own repository.
     pub(crate) fn vcs(&self) -> Option<&Arc<dyn Repository>> {
         self.vcs.as_ref()
+    }
+
+    /// The project's own repository's root, when it's Git's.
+    pub(crate) fn git_root(&self) -> Option<PathBuf> {
+        let repo = self.vcs.as_ref().filter(|r| is_git(&***r))?;
+        Some(repo.root().to_path_buf())
     }
 
     /// The project's own repository's root.
@@ -1193,8 +1218,7 @@ impl Git {
         // No repository yet: perhaps one was created since (`git init` in
         // the terminal or from the Commit window, D-158).
         if self.vcs.is_none() {
-            self.repo = Repo::discover(&self.project);
-            self.vcs = self.repo.clone().map(|r| Arc::new(r) as _);
+            self.vcs = find(&self.project);
             if self.vcs.is_some()
                 && let Some(w) = self.waker.clone()
             {
@@ -1369,16 +1393,16 @@ impl Git {
         self.hunks_version.retain(|e, _| open.contains(e));
     }
 
-    /// Run `op` (a `git` command) off the UI thread; `title` for the
-    /// background tasks indicator and the status bar.
+    /// Run `op`, something only Git does, off the UI thread; `title` for
+    /// the background tasks indicator and the status bar.
     pub fn run(
         &mut self,
         title: &str,
         op: impl FnOnce(&Path) -> Result<String, String> + Send + 'static,
     ) {
-        let Some(repo) = &self.repo else { return };
-        let root = repo.root().to_path_buf();
-        self.run_in(root, title, op);
+        if let Some(root) = self.primary_root() {
+            self.run_at(&root, title, op);
+        }
     }
 
     /// Run `op` in `root` off the UI thread.
@@ -1405,17 +1429,18 @@ impl Git {
     }
 
     /// [`run`](Self::run) in `path`'s root (S16: a file in another
-    /// repository is that repository's business).
+    /// repository is that repository's business): Git's own work, which
+    /// fails in another system's.
     pub fn run_at(
         &mut self,
         path: &Path,
         title: &str,
         op: impl FnOnce(&Path) -> Result<String, String> + Send + 'static,
     ) {
-        let Some(root) = self.root_of(path) else {
-            return;
-        };
-        self.run_in(root, title, op);
+        self.run_repo(path, title, move |repo| match is_git(repo) {
+            true => op(repo.root()),
+            false => Err(ONLY_GIT.into()),
+        });
     }
 
     /// [`run_at`](Self::run_at), on the repository `path` is in, whichever
@@ -1486,8 +1511,7 @@ impl Git {
 
     /// Every repository: the primary first, then the others.
     pub fn repositories(&self) -> Vec<Arc<dyn Repository>> {
-        let others = self.others.iter().map(|r| Arc::new(r.clone()) as _);
-        self.vcs.iter().cloned().chain(others).collect()
+        self.vcs.iter().chain(&self.others).cloned().collect()
     }
 
     /// [`spawn_repo`](Self::spawn_repo) on the project's own repository.
@@ -1497,7 +1521,8 @@ impl Git {
         }
     }
 
-    /// [`spawn_at`](Self::spawn_at), on the repository `path` is in.
+    /// Run `f` off the UI thread on the repository `path` is in; what it
+    /// returns comes back from `poll`.
     pub fn spawn_repo(
         &mut self,
         path: &Path,
@@ -1506,41 +1531,23 @@ impl Git {
         let Some(repo) = self.repository(path) else {
             return;
         };
-        self.spawn_at(path, move |_| f(&*repo));
+        self.spawn_free(move || f(&*repo));
     }
 
     /// [`spawn`](Self::spawn) in `path`'s root (S16).
     pub fn spawn_at(&mut self, path: &Path, f: impl FnOnce(&Path) -> Done + Send + 'static) {
-        let Some(root) = self.root_of(path) else {
-            return;
-        };
-        let (done, waker) = (self.done_tx.clone(), self.waker.clone());
-        std::thread::Builder::new()
-            .name("git-root-op".into())
-            .spawn(move || {
-                let _ = done.send(f(&root));
-                if let Some(w) = waker {
-                    w.wake();
-                }
-            })
-            .expect("spawn git-root-op");
+        if self.repository(path).is_some_and(|r| is_git(&*r)) {
+            self.spawn_repo(path, move |repo| f(repo.root()));
+        }
     }
 
-    /// Run `f` in the repository off the UI thread; what it returns comes
-    /// back from `poll` (D-319).
+    /// Run `f`, something only Git does, in the project's own repository
+    /// off the UI thread; what it returns comes back from `poll` (D-319).
+    /// Nothing, in another system's.
     pub fn spawn(&mut self, f: impl FnOnce(&Path) -> Done + Send + 'static) {
-        let Some(repo) = &self.repo else { return };
-        let root = repo.root().to_path_buf();
-        let (done, waker) = (self.done_tx.clone(), self.waker.clone());
-        std::thread::Builder::new()
-            .name("git-branch-op".into())
-            .spawn(move || {
-                let _ = done.send(f(&root));
-                if let Some(w) = waker {
-                    w.wake();
-                }
-            })
-            .expect("spawn git-branch-op");
+        if let Some(root) = self.git_root() {
+            self.spawn_at(&root, f);
+        }
     }
 
     /// `f` off the UI thread, repository or not (GitHub's accounts, S15).
@@ -2325,7 +2332,7 @@ mod tests {
         let empty = std::env::temp_dir().join(format!("oxide-told-{}", std::process::id()));
         std::fs::create_dir_all(&empty).unwrap();
         let mut git = Git::new(&empty);
-        assert!(git.repo.is_none());
+        assert!(git.vcs.is_none());
         git.vcs = Some(told.clone());
         git.start_for_tests();
         fn wait(git: &mut Git, what: &str, is: impl Fn(&Done) -> bool) -> Vec<Done> {
@@ -2418,6 +2425,18 @@ mod tests {
         assert!(all.iter().any(|d| matches!(d,
             Done::Blame { result: Ok(b), .. }
                 if b.commit(0).unwrap().id == "r2" && b.commit(1).unwrap().id == "r1")));
+
+        // What only Git does never runs in its folder.
+        assert!(git.git_root().is_none());
+        git.spawn(|_| panic!("run for Git"));
+        git.spawn_at(&a, |_| panic!("run for Git"));
+        git.run("Stash", |_| panic!("run for Git"));
+        let all = wait(&mut git, "a refusal", |d| matches!(d, Done::Op(..)));
+        let said = all.into_iter().find_map(|d| match d {
+            Done::Op(_, result) => Some(result),
+            _ => None,
+        });
+        assert_eq!(said, Some(Err(ONLY_GIT.to_string())));
 
         // It commits; what it can't do is said, not done some other way.
         let result = |git: &mut Git| {
