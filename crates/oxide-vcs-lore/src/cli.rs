@@ -9,6 +9,8 @@ use serde_json::Value;
 
 /// Lore's error codes OxIDE tells apart.
 pub mod code {
+    /// The server hasn't what's asked for (sign-in, for one).
+    pub const NOT_SUPPORTED: i32 = 9;
     /// The server can't be reached.
     pub const DISCONNECTED: i32 = 28;
     /// The branch has revisions the push or commit isn't on.
@@ -19,6 +21,8 @@ pub mod code {
     pub const BRANCH_EXISTS: i32 = 57;
     /// A file isn't in the revision asked for.
     pub const FILE_NOT_FOUND: i32 = 82;
+    /// A file isn't in the current revision.
+    pub const NODE_NOT_FOUND: i32 = 83;
 }
 
 /// Said when there's no `lore` to run.
@@ -111,8 +115,8 @@ fn answer(exit: Option<i32>, stdout: &str, stderr: &str) -> Result<Events, Failu
     })
 }
 
-/// Run `lore` in the repository at `root`.
-pub fn run(root: &Path, args: &[&str]) -> Result<Events, Failure> {
+/// `lore args…` in the repository at `root`, to be run.
+pub fn command(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("lore");
     command
         .args(["--json", "--non-interactive"])
@@ -125,7 +129,12 @@ pub fn run(root: &Path, args: &[&str]) -> Result<Events, Failure> {
         .env("HOME", crate::tests::home())
         .env("LORE_USE_SERVICE", "0")
         .env("LORE_LOG_FILE", "0");
-    let output = command.output().map_err(|e| Failure {
+    command
+}
+
+/// Run `lore` in the repository at `root`.
+pub fn run(root: &Path, args: &[&str]) -> Result<Events, Failure> {
+    let output = command(root, args).output().map_err(|e| Failure {
         code: -1,
         message: match e.kind() {
             io::ErrorKind::NotFound => NOT_INSTALLED.into(),

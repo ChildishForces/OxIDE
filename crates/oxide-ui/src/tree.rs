@@ -337,6 +337,23 @@ fn entry_order(
         .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
 }
 
+/// The badges of `tree`'s node `id`.
+fn badges_of<'a>(badges: &'a HashMap<String, Vec<Badge>>, tree: &FileTree, id: u32) -> &'a [Badge] {
+    if badges.is_empty() {
+        return &[];
+    }
+    badges.get(&tree.path(id)).map_or(&[], Vec::as_slice)
+}
+
+/// A small icon after a row's name ([`TreeView::set_badges`]).
+#[derive(Clone, PartialEq)]
+pub struct Badge {
+    pub icon: oxide_render::Icon,
+    /// What it says, as the row's tooltip and in its accessible
+    /// description; may be empty.
+    pub text: String,
+}
+
 /// A row's state, shown by its icon (D-1039; `TreeView::set_node_states`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeState {
@@ -1239,7 +1256,7 @@ pub struct TreeView {
     /// red wave under them, as IntelliJ's problem files and their folders.
     problems: std::collections::HashSet<String>,
     /// Small icons after paths' names (a bookmarked file's, D-733).
-    badges: HashMap<String, oxide_render::Icon>,
+    badges: HashMap<String, Vec<Badge>>,
     /// Rows' background tints by path (file colours by scope, D-736),
     /// asked for the rows drawn and cached by node.
     tint_for: Option<TintFor>,
@@ -1724,13 +1741,22 @@ impl TreeView {
         self.problems.contains(rel)
     }
 
-    /// Small icons after paths' names (D-733). Whether anything changed.
-    pub fn set_badges(&mut self, badges: HashMap<String, oxide_render::Icon>) -> bool {
+    /// Small icons after paths' names (D-733), in order. Whether anything
+    /// changed.
+    pub fn set_badges(&mut self, badges: HashMap<String, Vec<Badge>>) -> bool {
         if badges == self.badges {
             return false;
         }
         self.badges = badges;
         true
+    }
+
+    /// What a row's badges say, if anything.
+    fn badge_text(&self, id: u32) -> Option<String> {
+        let badges = badges_of(&self.badges, &self.tree, id).iter();
+        let badges = badges.filter(|b| !b.text.is_empty());
+        let texts: Vec<&str> = badges.map(|b| b.text.as_str()).collect();
+        (!texts.is_empty()).then(|| texts.join(", "))
     }
 
     /// Rows' background tints (file colours, D-736): `f` is asked for
@@ -3614,14 +3640,13 @@ impl Widget for TreeView {
                 let y0 = ((ly + line.baseline / s + 2.0) * s).round() / s;
                 wave(cx, lx, lx + line.width / s, y0);
             }
-            // A badge after the name (a bookmark, D-733).
+            // Badges after the name (a bookmark, D-733; a lock).
             let mut badge_w = 0.0;
-            if !self.badges.is_empty()
-                && let Some(icon) = self.badges.get(&self.tree.path(id))
-            {
+            for badge in badges_of(&self.badges, &self.tree, id) {
+                let x = lx + line.width / s + badge_w + 4.0;
                 cx.text
-                    .paint_icon(cx.scene, icon, (lx + line.width / s + 4.0, iy), ICON, 1.0);
-                badge_w = ICON + 4.0;
+                    .paint_icon(cx.scene, &badge.icon, (x, iy), ICON, 1.0);
+                badge_w += ICON + 4.0;
             }
             // Inline details (S22): after the name, muted.
             let mut inline_w = 0.0;
@@ -4318,16 +4343,22 @@ impl Widget for TreeView {
         })
     }
 
-    /// A row's state in words (D-1039), over its icon.
+    /// A row's state in words (D-1039), over its icon; its badges', over
+    /// the rest of it.
     fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
-        if self.node_states.is_empty() {
+        if self.node_states.is_empty() && self.badges.is_empty() {
             return None;
         }
         let id = *self.rows.get(self.row_at(pos.0, pos.1)?)?;
-        let text = &self.node_state(id)?.text;
+        let badges = self.badge_text(id);
+        let Some(state) = self.node_state(id) else {
+            return badges;
+        };
+        let text = &state.text;
         let node = &self.tree.nodes[id as usize];
         let x = self.bounds.x + LEFT + self.level(node) * INDENT - self.scroll_x + self.icon_x();
-        (!text.is_empty() && pos.0 >= x && pos.0 < x + ICON).then(|| text.clone())
+        let over = !text.is_empty() && pos.0 >= x && pos.0 < x + ICON;
+        over.then(|| text.clone()).or(badges)
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -4358,8 +4389,11 @@ impl Widget for TreeView {
             let node = &self.tree.nodes[id as usize];
             let mut item = accesskit::Node::new(Role::TreeItem);
             item.set_label(&*node.name);
-            if let Some(st) = self.node_state(id).filter(|s| !s.text.is_empty()) {
-                item.set_description(st.text.as_str());
+            let state = self.node_state(id).map(|s| s.text.clone());
+            let state = state.filter(|t| !t.is_empty());
+            let words: Vec<String> = state.into_iter().chain(self.badge_text(id)).collect();
+            if !words.is_empty() {
+                item.set_description(words.join(", "));
             }
             item.set_level(self.level(node) as usize + 1);
             item.set_selected(self.is_selected_node(id));
@@ -5825,10 +5859,29 @@ mod tests {
         assert!(v.set_problems(set.clone()));
         assert!(!v.set_problems(set));
         assert!(v.has_problem("a/x.rs") && !v.has_problem("b"));
-        let badges: HashMap<String, oxide_render::Icon> =
-            [("f.rs".to_string(), crate::icons::bookmark().clone())].into();
+        let badge = |icon: &oxide_render::Icon, text: &str| Badge {
+            icon: icon.clone(),
+            text: text.into(),
+        };
+        let both = vec![
+            badge(crate::icons::bookmark(), ""),
+            badge(crate::icons::lock_other(), "Locked by Ann"),
+        ];
+        let badges: HashMap<String, Vec<Badge>> = [("f.rs".to_string(), both)].into();
         assert!(v.set_badges(badges.clone()));
         assert!(!v.set_badges(badges));
+        // Their words are the row's tooltip; another row has none.
+        v.bounds = Rect::new(0.0, 0.0, 200.0, 400.0);
+        let rows = v.rows.clone();
+        let tip = |name: &str| {
+            let row = rows
+                .iter()
+                .position(|&id| &*v.tree.nodes[id as usize].name == name);
+            let y = v.lead() + row_height() * (row.unwrap() as f32 + 0.5);
+            Widget::tooltip(&v, (60.0, y))
+        };
+        assert_eq!(tip("f.rs").as_deref(), Some("Locked by Ann"));
+        assert_eq!(tip("a"), None);
     }
 
     #[test]

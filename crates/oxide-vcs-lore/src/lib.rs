@@ -13,6 +13,7 @@ mod blame;
 mod branches;
 mod cli;
 mod graph;
+mod locks;
 mod merging;
 mod remote;
 
@@ -20,6 +21,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use oxide_vcs::locks::Locks;
 use oxide_vcs::merge::Merging;
 use oxide_vcs::{
     Annotations, BranchOps, Changed, Commit, CommitOptions, Committed, Content, FileStatus,
@@ -116,6 +118,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// A repository, and what's been read of it.
 pub struct Lore {
     root: PathBuf,
+    /// Whether it has a server.
+    served: bool,
     state: Mutex<State>,
     nodes: Mutex<Nodes>,
     /// The files each revision changed.
@@ -138,6 +142,8 @@ struct State {
     server: Vec<branches::Branch>,
     /// Branches deleted since OxIDE started, by name: their ids.
     archived: HashMap<String, String>,
+    /// People's names on the server, by their ids.
+    names: HashMap<String, String>,
 }
 
 /// What a status said.
@@ -249,6 +255,7 @@ impl Lore {
     fn new(root: &Path) -> Lore {
         Lore {
             root: root.to_path_buf(),
+            served: setting_of(root, "remote_url").is_some(),
             state: Mutex::default(),
             nodes: Mutex::default(),
             changed: Mutex::default(),
@@ -458,8 +465,7 @@ impl Lore {
 
     /// A top setting of the repository's `config.toml`.
     fn setting(&self, name: &str) -> Option<String> {
-        let text = std::fs::read_to_string(self.root.join(FOLDER).join("config.toml")).ok()?;
-        setting(&text, name)
+        setting_of(&self.root, name)
     }
 
     /// Mark what changed on disk, for [`look`](Self::look) to list.
@@ -500,6 +506,11 @@ impl Lore {
 }
 
 /// A setting before the first table of a `config.toml`.
+fn setting_of(root: &Path, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(root.join(FOLDER).join("config.toml")).ok()?;
+    setting(&text, name)
+}
+
 fn setting(text: &str, name: &str) -> Option<String> {
     let top = text
         .lines()
@@ -908,6 +919,10 @@ impl Repository for Lore {
 
     fn annotations(&self) -> Option<&dyn Annotations> {
         Some(self)
+    }
+
+    fn locks(&self) -> Option<&dyn Locks> {
+        self.served.then_some(self as &dyn Locks)
     }
 }
 

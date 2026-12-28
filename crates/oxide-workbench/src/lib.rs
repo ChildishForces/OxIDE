@@ -227,6 +227,7 @@ pub mod trust;
 pub mod ui_language;
 mod usages;
 mod vcs_features;
+mod vcs_locks;
 pub mod viewers;
 pub mod voice;
 mod watch;
@@ -1098,6 +1099,8 @@ enum SelectedAct {
 pub(crate) enum CtxAct {
     /// An image opened in the external image editor (S25).
     EditExternally(PathBuf),
+    /// Files to lock (true) or unlock.
+    Lock(Vec<PathBuf>, bool),
     /// A language's editor command on a file (S22).
     FileCommand(PathBuf, Action),
     /// A status bar widget turned on or off (S21).
@@ -2151,6 +2154,8 @@ enum BranchAnswer {
         remote: String,
     },
     DeleteRemote(String),
+    /// Unlock files another person holds.
+    Unlock(Vec<PathBuf>),
 }
 
 /// A conflict being asked about (D-310).
@@ -2484,7 +2489,7 @@ pub struct Workbench {
     /// generations).
     banner: WidgetId,
     banner_clicks: Rc<std::cell::Cell<Option<usize>>>,
-    notices_key: Option<(Option<PathBuf>, bool, u64, u64)>,
+    notices_key: Option<(Option<PathBuf>, bool, u64, u64, u64)>,
     /// LightEdit (S23, IntelliJ's `-e`): files open without their
     /// project; nothing of a project runs.
     light_edit: bool,
@@ -4142,6 +4147,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (builds::BUILD_AGAIN, "Build Again"),
         (builds::STOP_BUILD, "Stop Build"),
         (GIT_SHOW_DIFF, "Show Diff"),
+        (vcs_locks::LOCK, "Lock"),
+        (vcs_locks::UNLOCK, "Unlock"),
         (GIT_SHOW_HISTORY, "Show History"),
         (GIT_SHOW_HISTORY_SELECTION, "Show History for Selection"),
         (GIT_COMPARE_REVISION, "Compare with Revision…"),
@@ -8670,6 +8677,7 @@ impl Workbench {
                     rows.push(MenuRow::new("Add to .git/info/exclude", acts.len() - 1).into());
                 }
             }
+            rows.extend(self.lock_rows(&files, &mut acts));
             // Create Gist… (S24): the selected files.
             if !self.git.only_shared() && files.iter().any(|p| p.is_file()) {
                 rows.push(MenuEntry::Separator);
@@ -8980,6 +8988,7 @@ impl Workbench {
             .filter(|d| d.path == path)
             .and_then(|d| tree.get_mut_quiet::<EditorView>(d.editor))
             .map(|e| e.buffer.char_to_line_col(e.buffer.caret()).0 + 1);
+        git.extend(self.lock_rows(&[path.to_path_buf()], &mut acts));
         entries.push(self.copy_path_rows(path, caret_line, &mut acts));
         // GitHub with the selected lines (S15).
         let lines = self
@@ -9629,6 +9638,7 @@ impl Workbench {
             }
             CtxAct::ShowHistory(p) => self.show_history(tree, p, None),
             CtxAct::GitFile(a) => self.git_file_act(tree, a),
+            CtxAct::Lock(files, on) => self.set_locked(tree, files, on),
             CtxAct::EditorCommand(id, choice) => self.run_editor_command(tree, id, choice),
             CtxAct::Changelist(a) => self.list_act(tree, a),
             CtxAct::Blame(editor, line, a) => self.blame_act(tree, editor, line, a),
@@ -26918,8 +26928,11 @@ impl Workbench {
     /// markers, status colours, clicks on markers and their popups.
     fn run_git(&mut self, tree: &mut WidgetTree) {
         self.background_fetch(tree);
+        self.git.show_locks(self.settings.bool(vcs_locks::SHOW_KEY));
         for done in self.git.poll(self.waker.as_ref()) {
             match done {
+                // Kept by `poll`.
+                git::Done::Locks(..) => {}
                 // A background fetch (S19): the log and branches again;
                 // files that would conflict named.
                 git::Done::Fetched(result) => {
@@ -30821,6 +30834,7 @@ impl Workbench {
                             ops::switch_and_rebase(root, &local, &remote)
                         });
                 }
+                BranchAnswer::Unlock(files) => self.unlock_anyway(&files),
                 BranchAnswer::DeleteRemote(name) => {
                     if let Some(root) = self.git.primary_root() {
                         let title = format!("Delete remote branch {name}");
@@ -36010,6 +36024,10 @@ impl Workbench {
             self.git_add_action(tree);
             return true;
         }
+        if *action == vcs_locks::LOCK || *action == vcs_locks::UNLOCK {
+            self.lock_action(tree, *action == vcs_locks::LOCK);
+            return true;
+        }
         if *action == abbreviations::SURROUND {
             self.ask_surround_with_emmet(tree);
             return true;
@@ -37807,6 +37825,8 @@ impl WindowDelegate for Workbench {
             ]
             .contains(action)
             || (*action == GIT_INIT && self.git.vcs().is_none())
+            // Offered only with a system that locks files (`vcs_offers`).
+            || [vcs_locks::LOCK, vcs_locks::UNLOCK].contains(action)
             || (self.git.vcs().is_some()
                 && [
                     GIT_FETCH,

@@ -150,7 +150,7 @@ pub(crate) fn menu() -> Menu {
 /// The system the menu bar and the windows were last made for.
 #[derive(Default)]
 pub(crate) struct Shown {
-    menu: Option<&'static str>,
+    menu: Option<(&'static str, bool)>,
     windows: Option<&'static str>,
 }
 
@@ -158,6 +158,10 @@ impl Workbench {
     /// Whether the project's version control system can do `action`; what
     /// isn't version control's, always, and everything without one.
     pub(crate) fn vcs_offers(&self, action: &Action) -> bool {
+        // Any repository in the project may have them; Git has none.
+        if [vcs_locks::LOCK, vcs_locks::UNLOCK].contains(action) {
+            return self.git.has_locks();
+        }
         self.git.vcs().is_none_or(|repo| offers(&**repo, action))
     }
 
@@ -176,12 +180,13 @@ impl Workbench {
         registry: &mut ActionRegistry,
         bar: &mut Option<MenuBar>,
     ) -> bool {
-        let system = self.git.system();
-        let before = self.vcs_shown.menu.unwrap_or(oxide_git::provider::NAME);
-        self.vcs_shown.menu = Some(system);
-        if before == system {
+        let now = (self.git.system(), self.git.has_locks());
+        let shown = self.vcs_shown.menu.replace(now);
+        let shown = shown.unwrap_or((oxide_git::provider::NAME, false));
+        if shown == now {
             return false;
         }
+        let ((before, _), (system, locks)) = (shown, now);
         for entry in &mut registry.entries {
             if entry.action == GIT_ANNOTATE {
                 entry.title = self.annotate_title().into();
@@ -191,8 +196,14 @@ impl Workbench {
         }
         let place = bar.as_mut().map(|b| b.menus.iter_mut());
         if let Some(shown) = place.and_then(|mut m| m.find(|m| m.title == before)) {
+            let mut items = menu().items;
+            if locks {
+                let both = [vcs_locks::LOCK, vcs_locks::UNLOCK].map(MenuItem::Action);
+                items.push(MenuItem::Separator);
+                items.extend(both);
+            }
             let items = kept(
-                menu().items,
+                items,
                 |i| matches!(i, MenuItem::Separator),
                 |i| !matches!(i, MenuItem::Action(a) if !self.vcs_offers(a)),
             );

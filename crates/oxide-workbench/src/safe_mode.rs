@@ -740,9 +740,9 @@ fn project_name(root: &Path) -> String {
 
 impl Workbench {
     /// The notification over the editors (D-750, D-753): Safe Mode's, else
-    /// the first a profile has for the active file. Worked out again only
-    /// when the active file, Safe Mode, the settings or a profile's
-    /// generation change (D-367); its links' clicks done.
+    /// that the active file is locked by someone else, else the first a
+    /// profile has for it. Worked out again only when the active file, Safe
+    /// Mode, the settings, the locks or a profile's generation change (D-367); its links' clicks done.
     pub(crate) fn sync_banner(&mut self, tree: &mut WidgetTree) {
         if let Some(i) = self.banner_clicks.take() {
             let link = tree
@@ -783,6 +783,7 @@ impl Workbench {
             self.safe.on || self.light_edit,
             self.settings.version(),
             generation,
+            self.git.locks.generation,
         );
         if self.notices_key.as_ref() == Some(&key) {
             return;
@@ -793,9 +794,12 @@ impl Workbench {
             Some(crate::light_edit::notice())
         } else {
             key.0.as_deref().and_then(|p| {
-                self.editor_notices
-                    .iter()
-                    .find_map(|n| (n.notice)(p, &self.settings))
+                let locked = self.git.lock_of(p).and_then(crate::vcs_locks::notice);
+                locked.or_else(|| {
+                    self.editor_notices
+                        .iter()
+                        .find_map(|n| (n.notice)(p, &self.settings))
+                })
             })
         };
         self.notices_key = Some(key);
