@@ -2202,7 +2202,7 @@ impl Run {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
-        let when = oxide_git::when(e.time, oxide_ui::local_utc_offset(), now);
+        let when = oxide_vcs::when(e.time, oxide_ui::local_utc_offset(), now);
         let config = RunConfig {
             name: format!("{} ({when})", e.config),
             cwd: self.project.clone(),

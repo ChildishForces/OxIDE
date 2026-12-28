@@ -6,7 +6,20 @@
 //!
 //! Everything here blocks: call it off the UI thread.
 
+mod annotate;
+mod dates;
+mod graph;
+mod history;
+
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+
+pub use annotate::{Annotations, Blame, BlameLine, BlameOptions, LineCommits, Movements};
+pub use dates::{date_of, pretty_dates, set_date_format, when};
+pub use graph::{GraphRow, graph};
+pub use history::{
+    CombinedFile, Commit, LogQuery, MergeFiles, Ref, RefKind, When, combined_files, merge_files,
+};
 
 /// A changed file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +39,21 @@ pub enum StatusKind {
     Conflicted,
     /// Ignored (S15: the Commit window's Ignored Files, when shown).
     Ignored,
+}
+
+impl StatusKind {
+    /// Its letter in a list of changes.
+    pub fn letter(self) -> char {
+        match self {
+            StatusKind::Modified => 'M',
+            StatusKind::Added => 'A',
+            StatusKind::Deleted => 'D',
+            StatusKind::Renamed => 'R',
+            StatusKind::Untracked => '?',
+            StatusKind::Conflicted => 'U',
+            StatusKind::Ignored => '!',
+        }
+    }
 }
 
 /// What may have changed since the last status. A system that looks at the
@@ -162,6 +190,40 @@ pub trait Repository: Send + Sync {
     /// isn't one any more, but stays on disk.
     fn revert(&self, files: &[FileStatus]) -> Result<(), String>;
 
+    /// Every branch's commits, newest first, at most `limit`.
+    fn log(&self, limit: usize) -> Result<Vec<Commit>, String>;
+
+    /// The commits `query` finds in the whole history, newest first, at
+    /// most `limit`. What the system can't search by is an error.
+    fn search(&self, query: &LogQuery, limit: usize) -> Result<Vec<Commit>, String>;
+
+    /// Branches and tags and the commits they're at.
+    fn refs(&self) -> Result<Vec<Ref>, String>;
+
+    /// The files a commit changed against the one it was committed on
+    /// (all of them, for the first): added, deleted or modified. A renamed
+    /// file is one deleted and one added.
+    fn commit_files(&self, id: &str) -> Result<Vec<FileStatus>, String>;
+
+    /// The files that differ between two commits, as
+    /// [`commit_files`](Self::commit_files) gives them.
+    fn files_between(&self, old: &str, new: &str) -> Result<Vec<FileStatus>, String>;
+
+    /// The commits that changed a file or folder (absolute), newest first,
+    /// each with the path it had there: a file is followed through its
+    /// renames, if the system can.
+    fn file_history(&self, path: &Path) -> Result<Vec<(Commit, PathBuf)>, String>;
+
+    /// The history of some of a file's lines, if the system can.
+    fn line_history(&self) -> Option<&dyn LineHistory> {
+        None
+    }
+
+    /// Who changed each line of a file, if the system can.
+    fn annotations(&self) -> Option<&dyn Annotations> {
+        None
+    }
+
     /// Committing part of a file's changes, if the system can.
     fn partial(&self) -> Option<&dyn PartialCommits> {
         None
@@ -171,6 +233,13 @@ pub trait Repository: Send + Sync {
     fn index(&self) -> Option<&dyn Index> {
         None
     }
+}
+
+/// Some lines' history ([`Repository::line_history`]).
+pub trait LineHistory {
+    /// The commits that changed `lines` (0-based) of `path` as it is in the
+    /// current revision, newest first.
+    fn commits(&self, path: &Path, lines: Range<usize>) -> Result<Vec<Commit>, String>;
 }
 
 /// Commits of files whose text isn't what's on disk

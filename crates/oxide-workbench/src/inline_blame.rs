@@ -30,7 +30,7 @@ pub struct InlineBlame {
     /// Files whose blame has been asked for (again once `HEAD` moves).
     asked: HashSet<PathBuf>,
     /// Each editor's: what it was worked out for, and its line's commit.
-    shown: HashMap<WidgetId, (Key, Option<oxide_git::Commit>)>,
+    shown: HashMap<WidgetId, (Key, Option<oxide_vcs::Commit>)>,
 }
 
 impl InlineBlame {
@@ -44,8 +44,8 @@ impl InlineBlame {
 /// words: `just now`, `5 minutes ago`, `3 hours ago`, `2 days ago`,
 /// `4 weeks ago`, `7 months ago`, `2 years ago`. With "pretty" dates off
 /// (Settings ▸ Date Formats), the date instead.
-pub fn ago(c: &oxide_git::Commit, now: i64) -> String {
-    if !oxide_git::pretty_dates() {
+pub fn ago(c: &oxide_vcs::Commit, now: i64) -> String {
+    if !oxide_vcs::pretty_dates() {
         return c.date();
     }
     let secs = (now - c.time).max(0);
@@ -62,7 +62,7 @@ pub fn ago(c: &oxide_git::Commit, now: i64) -> String {
 }
 
 /// A line's text: its commit's author, how long ago, and its summary.
-pub fn label(c: &oxide_git::Commit, now: i64) -> String {
+pub fn label(c: &oxide_vcs::Commit, now: i64) -> String {
     let mut out = format!("{}, {}", c.author, ago(c, now));
     if !c.summary.trim().is_empty() {
         out.push_str(" • ");
@@ -136,10 +136,7 @@ impl Workbench {
                 Some(h) => match git::head_line(h, line) {
                     None => (Some(NOT_COMMITTED.to_string()), None),
                     Some(at) => {
-                        let c = self
-                            .blames
-                            .get(&path)
-                            .and_then(|(lines, commits)| commits.get(*lines.get(at)?));
+                        let c = self.blames.get(&path).and_then(|blame| blame.commit(at));
                         (c.map(|c| label(c, now())), c.cloned())
                     }
                 },
@@ -161,7 +158,7 @@ impl Workbench {
     pub(crate) fn inline_blame_hovered(
         &self,
         tree: &mut WidgetTree,
-    ) -> Option<(WidgetId, usize, oxide_git::Commit, Rect)> {
+    ) -> Option<(WidgetId, usize, oxide_vcs::Commit, Rect)> {
         self.inline_blame
             .shown
             .iter()
@@ -177,8 +174,8 @@ impl Workbench {
 mod tests {
     use super::*;
 
-    fn commit(time: i64, summary: &str) -> oxide_git::Commit {
-        oxide_git::Commit {
+    fn commit(time: i64, summary: &str) -> oxide_vcs::Commit {
+        oxide_vcs::Commit {
             id: "0123456789abcdef".into(),
             parents: Vec::new(),
             author: "Ann Lee".into(),

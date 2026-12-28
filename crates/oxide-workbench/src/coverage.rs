@@ -213,7 +213,7 @@ impl Suite {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |t| t.as_secs() as i64);
-        oxide_git::when(self.time as i64, oxide_ui::local_utc_offset(), now)
+        oxide_vcs::when(self.time as i64, oxide_ui::local_utc_offset(), now)
     }
 }
 

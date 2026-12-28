@@ -192,7 +192,7 @@ fn when(t: u64, now: u64, offset: i32) -> String {
             let m = ago / 60;
             format!("{m} minute{} ago", if m == 1 { "" } else { "s" })
         }
-        _ => oxide_git::when(t as i64, offset, now as i64),
+        _ => oxide_vcs::when(t as i64, offset, now as i64),
     }
 }
 

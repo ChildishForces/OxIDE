@@ -1,14 +1,19 @@
 //! Git as a version control system the workbench's shared windows use
 //! (`oxide-vcs`, ADR 0027).
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use oxide_vcs::{
-    Changed, CommitOptions, Committed, Content, FileStatus, Index, PartialCommits, Repository,
+    Annotations, Blame, BlameOptions, Changed, Commit, CommitOptions, Committed, Content,
+    FileStatus, Index, LineCommits, LineHistory, LogQuery, PartialCommits, Ref, Repository,
     Revision, StageEntry, Status,
 };
 
-use crate::{Repo, cli, err, stage};
+use crate::{Repo, blame, cli, err, history, stage};
+
+/// Said for a file outside the repository.
+const OUTSIDE: &str = "not in the repository";
 
 impl Repository for Repo {
     fn root(&self) -> &Path {
@@ -80,6 +85,46 @@ impl Repository for Repo {
         cli::rollback(&self.root, files)
     }
 
+    fn log(&self, limit: usize) -> Result<Vec<Commit>, String> {
+        Repo::log(self, limit, true)
+    }
+
+    fn search(&self, query: &LogQuery, limit: usize) -> Result<Vec<Commit>, String> {
+        cli::log_query(&self.root, query, limit)
+    }
+
+    fn refs(&self) -> Result<Vec<Ref>, String> {
+        Repo::refs(self)
+    }
+
+    fn commit_files(&self, id: &str) -> Result<Vec<FileStatus>, String> {
+        cli::commit_files(&self.root, id)
+    }
+
+    fn files_between(&self, old: &str, new: &str) -> Result<Vec<FileStatus>, String> {
+        cli::files_between(&self.root, old, new)
+    }
+
+    fn file_history(&self, path: &Path) -> Result<Vec<(Commit, PathBuf)>, String> {
+        let rel = self.rela(path).ok_or(OUTSIDE)?;
+        // The repository's own folder.
+        let rel = if rel.is_empty() { "." } else { &rel };
+        let commits = history::file_history(&self.root, rel, !path.is_dir())?;
+        let there = |(commit, rel): (Commit, String)| match rel.as_str() {
+            "." => (commit, self.root.clone()),
+            rel => (commit, self.root.join(rel)),
+        };
+        Ok(commits.into_iter().map(there).collect())
+    }
+
+    fn line_history(&self) -> Option<&dyn LineHistory> {
+        Some(self)
+    }
+
+    fn annotations(&self) -> Option<&dyn Annotations> {
+        Some(self)
+    }
+
     fn partial(&self) -> Option<&dyn PartialCommits> {
         Some(self)
     }
@@ -98,6 +143,50 @@ impl Repo {
         let head = repo.head_commit().ok();
         let before = head.and_then(|h| h.parent_ids().next().map(|id| id.to_string()));
         Committed { said, before }
+    }
+}
+
+impl LineHistory for Repo {
+    fn commits(&self, path: &Path, lines: Range<usize>) -> Result<Vec<Commit>, String> {
+        let rel = self.rela(path).ok_or(OUTSIDE)?;
+        history::line_history(&self.root, &rel, lines)
+    }
+}
+
+impl Annotations for Repo {
+    /// With gitoxide, in this process: `annotate` runs git.
+    fn latest(&self, path: &Path) -> Result<LineCommits, String> {
+        let mut found = LineCommits::default();
+        for range in self.blame(path)? {
+            let known = found.commits.iter().position(|c| c.id == range.commit);
+            let commit = known.unwrap_or_else(|| {
+                let commit = self.commit(&range.commit);
+                found.commits.push(commit.unwrap_or_else(|_| Commit {
+                    id: range.commit.clone(),
+                    ..Default::default()
+                }));
+                found.commits.len() - 1
+            });
+            if found.lines.len() < range.lines.end {
+                found.lines.resize(range.lines.end, 0);
+            }
+            found.lines[range.lines].fill(commit);
+        }
+        Ok(found)
+    }
+
+    fn annotate(
+        &self,
+        path: &Path,
+        at: &Revision,
+        options: &BlameOptions,
+    ) -> Result<Blame, String> {
+        let rel = self.rela(path).ok_or(OUTSIDE)?;
+        let rev = match at {
+            Revision::Current => "HEAD",
+            Revision::Id(id) => id,
+        };
+        blame::blame(&self.root, Some(rev), &rel, options)
     }
 }
 
@@ -291,6 +380,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The log, a commit's files, a file's and some lines' history, and
+    /// blame, through the interface: files are named absolutely, under the
+    /// names they had.
+    #[test]
+    fn history_and_blame() {
+        let (dir, git) = repo();
+        let repo: &dyn Repository = &git;
+        let g = |args: &[&str]| cli::git(&dir, args).unwrap();
+        let (a, c) = (dir.join("a.txt"), dir.join("src/c.txt"));
+        g(&["mv", "a.txt", "src/c.txt"]);
+        g(&["commit", "-qm", "Rename"]);
+        std::fs::write(&c, "one\nTWO\nthree\n").unwrap();
+        g(&["commit", "-qam", "Change"]);
+        std::fs::write(&c, "zero\none\nTWO\nthree\n").unwrap();
+
+        let log = repo.log(10).unwrap();
+        let summaries =
+            |cs: &[Commit]| -> Vec<String> { cs.iter().map(|c| c.summary.clone()).collect() };
+        assert_eq!(repo.log(1).unwrap().len(), 1);
+        let ids: Vec<&str> = log.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids.len(), 3);
+        let id = |summary: &str| {
+            let commit = log.iter().find(|c| c.summary == summary).unwrap();
+            commit.id.clone()
+        };
+        let (first, rename, change) = (id("First"), id("Rename"), id("Change"));
+        assert_eq!(repo.refs().unwrap()[0].commit, change);
+        let query = LogQuery {
+            text: "rename".into(),
+            ..Default::default()
+        };
+        assert_eq!(summaries(&repo.search(&query, 10).unwrap()), ["Rename"]);
+
+        let file = |path: &Path, kind| FileStatus {
+            path: path.to_path_buf(),
+            kind,
+        };
+        let moved = [file(&a, StatusKind::Deleted), file(&c, StatusKind::Added)];
+        assert_eq!(repo.commit_files(&rename).unwrap(), moved);
+        assert_eq!(repo.files_between(&first, &change).unwrap(), moved);
+
+        let history = repo.file_history(&c).unwrap();
+        let paths: Vec<(&str, &Path)> = history
+            .iter()
+            .map(|(c, p)| (c.summary.as_str(), p.as_path()))
+            .collect();
+        assert_eq!(paths, [("Change", &*c), ("Rename", &*c), ("First", &*a)]);
+        let root = repo.file_history(&dir).unwrap();
+        assert!(root.len() == 3 && root.iter().all(|(_, p)| *p == dir));
+        assert!(repo.file_history(Path::new("/elsewhere/x")).is_err());
+        let lines = repo.line_history().unwrap();
+        let second = lines.commits(&c, 1..2).unwrap();
+        assert_eq!(summaries(&second), ["Change", "First"]);
+
+        // Of the current revision, whatever is on disk.
+        let blame = repo.annotations().unwrap();
+        let latest = blame.latest(&c).unwrap();
+        let who: Vec<&str> = latest
+            .lines
+            .iter()
+            .map(|&i| latest.commits[i].summary.as_str())
+            .collect();
+        assert_eq!((who.len(), who[1]), (3, "Change"));
+        let options = BlameOptions::default();
+        let full = blame.annotate(&c, &Revision::Current, &options).unwrap();
+        let changed = full.lines[1].commit;
+        assert_eq!(full.commits[changed].id, change);
+        assert_eq!(full.previous[changed], Some((rename, c.clone())));
+        let old = blame.annotate(&a, &Revision::Id(first.clone()), &options);
+        assert_eq!(old.unwrap().commits[0].id, first);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The first commit is on nothing.
     #[test]
     fn the_first_commit() {
@@ -312,6 +474,127 @@ mod tests {
         let plain = CommitOptions::default();
         let made = repo.commit(&[dir.join("a.txt")], "First", &plain).unwrap();
         assert_eq!(made.before, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A merge's files (S24): only its resolutions against both parents;
+    /// and against each parent, all it changed.
+    #[test]
+    fn a_merges_files() {
+        let dir = std::env::temp_dir().join(format!("oxide-merge-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |a: &[&str]| cli::git(&dir, a);
+        g(&["init", "-q", "-b", "main"]).unwrap();
+        g(&["config", "user.name", "t"]).unwrap();
+        g(&["config", "user.email", "t@e"]).unwrap();
+        std::fs::write(dir.join("f"), "a\nb\nc\n").unwrap();
+        std::fs::write(dir.join("g"), "x\n").unwrap();
+        g(&["add", "-A"]).unwrap();
+        g(&["commit", "-qm", "base"]).unwrap();
+        g(&["switch", "-qc", "side"]).unwrap();
+        std::fs::write(dir.join("f"), "a\nB\nc\n").unwrap();
+        std::fs::write(dir.join("s"), "s\n").unwrap();
+        g(&["add", "-A"]).unwrap();
+        g(&["commit", "-qm", "side"]).unwrap();
+        g(&["switch", "-q", "main"]).unwrap();
+        std::fs::write(dir.join("f"), "a\nb2\nc\n").unwrap();
+        std::fs::write(dir.join("g"), "y\n").unwrap();
+        g(&["commit", "-qam", "main"]).unwrap();
+        let _ = g(&["merge", "-q", "side", "-m", "merge"]);
+        std::fs::write(dir.join("f"), "a\nR\nc\n").unwrap();
+        g(&["add", "-A"]).unwrap();
+        g(&["commit", "-qm", "Merge side"]).unwrap();
+        let p1 = g(&["rev-parse", "HEAD^1"]).unwrap();
+        let p2 = g(&["rev-parse", "HEAD^2"]).unwrap();
+        let git = Repo::discover(&dir).unwrap();
+        let m = oxide_vcs::merge_files(
+            &git,
+            &g(&["rev-parse", "HEAD"]).unwrap(),
+            &[p1.clone(), p2.clone()],
+        )
+        .unwrap();
+        let names = |v: &[FileStatus]| -> Vec<(char, String)> {
+            v.iter()
+                .map(|f| {
+                    (
+                        f.kind.letter(),
+                        f.path.file_name().unwrap().to_string_lossy().into_owned(),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(names(&m.merged), [('M', "f".to_string())]);
+        assert_eq!(m.parents[0].0, p1);
+        assert_eq!(
+            names(&m.parents[0].1),
+            [('M', "f".into()), ('A', "s".into())]
+        );
+        assert_eq!(
+            names(&m.parents[1].1),
+            [('M', "f".into()), ('M', "g".into())]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Several commits' changes combined (S24): each file once, from
+    /// before the oldest that changed it to the newest; added and then
+    /// deleted left out.
+    #[test]
+    fn combines_several_commits_changes() {
+        let dir = std::env::temp_dir().join(format!("oxide-combined-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |a: &[&str]| cli::git(&dir, a).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.name", "t"]);
+        g(&["config", "user.email", "t@e"]);
+        let commit = |msg: &str| {
+            g(&["add", "-A"]);
+            g(&["commit", "-q", "-m", msg]);
+            g(&["rev-parse", "HEAD"])
+        };
+        std::fs::write(dir.join("a"), "1\n").unwrap();
+        std::fs::write(dir.join("gone"), "1\n").unwrap();
+        let c0 = commit("zero");
+        std::fs::write(dir.join("a"), "2\n").unwrap();
+        std::fs::write(dir.join("tmp"), "1\n").unwrap();
+        let c1 = commit("one");
+        std::fs::write(dir.join("a"), "3\n").unwrap();
+        std::fs::remove_file(dir.join("tmp")).unwrap();
+        std::fs::remove_file(dir.join("gone")).unwrap();
+        std::fs::write(dir.join("new"), "1\n").unwrap();
+        let c2 = commit("two");
+        let git = Repo::discover(&dir).unwrap();
+        let files = oxide_vcs::combined_files(
+            &git,
+            &[
+                (c2.clone(), Some(c1.clone())),
+                (c1.clone(), Some(c0.clone())),
+            ],
+        )
+        .unwrap();
+        let got: Vec<(char, String, &str, Option<&str>)> = files
+            .iter()
+            .map(|f| {
+                (
+                    f.kind.letter(),
+                    f.path.file_name().unwrap().to_string_lossy().into_owned(),
+                    if f.commit == c2 { "c2" } else { "c1" },
+                    f.parent
+                        .as_deref()
+                        .map(|p| if p == c0 { "c0" } else { "c1" }),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ('M', "a".into(), "c2", Some("c0")),
+                ('D', "gone".into(), "c2", Some("c1")),
+                ('A', "new".into(), "c2", Some("c1")),
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

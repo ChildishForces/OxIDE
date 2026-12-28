@@ -370,7 +370,7 @@ impl FolderHistory {
     }
 
     fn when(&self, time: u64) -> String {
-        oxide_git::when(time as i64, self.offset, self.now)
+        oxide_vcs::when(time as i64, self.offset, self.now)
     }
 
     /// Each frame: what it asks for. A diff or a revert closes it.
@@ -544,7 +544,7 @@ impl FolderHistory {
 
 /// A change's row: when, why, and how many files (a label: its name).
 pub(crate) fn change_text(c: &Change, offset: i32, now: i64) -> String {
-    let when = oxide_git::when(c.time as i64, offset, now);
+    let when = oxide_vcs::when(c.time as i64, offset, now);
     if c.is_label {
         return format!("{when}   Label: {}", c.label);
     }

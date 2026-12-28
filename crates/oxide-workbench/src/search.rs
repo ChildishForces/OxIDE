@@ -114,8 +114,8 @@ pub enum Chosen {
 /// A Git tab result (S23).
 #[derive(Clone, Debug, PartialEq)]
 enum GitHit {
-    Commit(oxide_git::Commit),
-    Ref(String, oxide_git::RefKind),
+    Commit(oxide_vcs::Commit),
+    Ref(String, oxide_vcs::RefKind),
 }
 
 #[derive(Default)]
@@ -265,6 +265,8 @@ pub struct Search {
     /// owner (`take_find_window`).
     to_find: Option<(String, Vec<crate::usages::Usage>)>,
     root: PathBuf,
+    /// The project's repository, for the Git tab.
+    pub vcs: Option<Arc<dyn oxide_vcs::Repository>>,
     excluded: Vec<String>,
     index: Arc<RwLock<FileIndex>>,
     /// To the matcher thread: (generation, query); back: hits.
@@ -316,6 +318,7 @@ impl Search {
             filter_menu: None,
             to_find: None,
             root,
+            vcs: None,
             excluded: Vec::new(),
             index: Arc::default(),
             matcher: None,
@@ -559,15 +562,17 @@ impl Search {
                 // branches and tags whose names, have the query.
                 o.git_hits.clear();
                 o.git_job = None;
-                if SearchScope::ALL[tab] == SearchScope::Git && !o.query.is_empty() {
+                if SearchScope::ALL[tab] == SearchScope::Git
+                    && !o.query.is_empty()
+                    && let Some(repo) = self.vcs.clone()
+                {
                     let (tx, rx) = channel();
-                    let (root, query, wake) =
-                        (self.root.clone(), o.query.clone(), self.wake.clone());
+                    let (query, wake) = (o.query.clone(), self.wake.clone());
                     let _ =
                         std::thread::Builder::new()
                             .name("search-git".into())
                             .spawn(move || {
-                                let _ = tx.send(git_search(&root, &query));
+                                let _ = tx.send(git_search(&*repo, &query));
                                 if let Some(w) = wake {
                                     w();
                                 }
@@ -911,9 +916,9 @@ impl Search {
                             .map(|m| m.ranges)
                             .unwrap_or_default(),
                         detail: match kind {
-                            oxide_git::RefKind::Local => "branch",
-                            oxide_git::RefKind::Remote => "remote branch",
-                            oxide_git::RefKind::Tag => "tag",
+                            oxide_vcs::RefKind::Local => "branch",
+                            oxide_vcs::RefKind::Remote => "remote branch",
+                            oxide_vcs::RefKind::Tag => "tag",
                         }
                         .into(),
                         enabled: true,
@@ -923,7 +928,7 @@ impl Search {
                         id: GIT | i as u64,
                         title: c.summary.clone(),
                         detail: format!("{} · {}", &c.id[..c.id.len().min(8)], c.author),
-                        hint: oxide_git::when(c.time, oxide_ui::local_utc_offset(), now_secs()),
+                        hint: oxide_vcs::when(c.time, oxide_ui::local_utc_offset(), now_secs()),
                         enabled: true,
                         ..Default::default()
                     }),
@@ -1301,11 +1306,8 @@ fn file_badge(name: &str) -> (char, Color) {
 /// The Git tab's search (S23), on a worker: branches and tags whose names
 /// have `query` (any case), then up to 50 commits whose message has it or
 /// whose hash starts with it.
-fn git_search(root: &Path, query: &str) -> Vec<GitHit> {
+fn git_search(repo: &dyn oxide_vcs::Repository, query: &str) -> Vec<GitHit> {
     let mut out = Vec::new();
-    let Some(repo) = oxide_git::Repo::discover(root) else {
-        return out;
-    };
     let q = query.to_lowercase();
     if let Ok(refs) = repo.refs() {
         out.extend(
@@ -1315,11 +1317,11 @@ fn git_search(root: &Path, query: &str) -> Vec<GitHit> {
                 .map(|r| GitHit::Ref(r.name, r.kind)),
         );
     }
-    let lq = oxide_git::cli::LogQuery {
+    let lq = oxide_vcs::LogQuery {
         text: query.to_string(),
         ..Default::default()
     };
-    if let Ok(commits) = oxide_git::cli::log_query(repo.root(), &lq, 50) {
+    if let Ok(commits) = repo.search(&lq, 50) {
         out.extend(commits.into_iter().map(GitHit::Commit));
     }
     out
@@ -1592,6 +1594,7 @@ mod tests {
         git(&["commit", "-qm", "Fix the parser"]);
         git(&["branch", "parser-rework"]);
         let mut search = Search::new(dir.clone());
+        search.vcs = oxide_git::Repo::discover(&dir).map(|r| Arc::new(r) as _);
         search.start(Arc::new(|| {}));
         let mut tree = WidgetTree::new();
         let root = tree.add(Panel::new(Default::default()));

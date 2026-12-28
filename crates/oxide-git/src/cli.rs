@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use oxide_vcs::{CommitOptions, FileStatus, StatusKind};
+use oxide_vcs::{CommitOptions, FileStatus, LogQuery, StatusKind, When};
 
 /// Run `git args…` in `root`. `Ok` with its output (stdout then stderr)
 /// if it succeeded, else `Err` with its error output.
@@ -493,7 +493,7 @@ pub fn new_branch(root: &Path, name: &str) -> Result<String, String> {
 /// The files a commit changed: (status letter, path). A merge's are what
 /// it changed against its first parent, as IntelliJ shows them; the first
 /// commit's, everything it added.
-pub fn commit_files(root: &Path, id: &str) -> Result<Vec<(char, PathBuf)>, String> {
+pub fn commit_files(root: &Path, id: &str) -> Result<Vec<FileStatus>, String> {
     let out = git(
         root,
         &[
@@ -508,63 +508,11 @@ pub fn commit_files(root: &Path, id: &str) -> Result<Vec<(char, PathBuf)>, Strin
             id,
         ],
     )?;
-    Ok(out
-        .lines()
-        .filter_map(|l| {
-            let (s, p) = l.split_once('\t')?;
-            Some((s.chars().next()?, root.join(p)))
-        })
-        .collect())
-}
-
-/// A merge commit's files (S24, IntelliJ's): those it changed against
-/// every parent (its resolutions, `merged`), and what it changed against
-/// each parent.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MergeFiles {
-    pub merged: Vec<(char, PathBuf)>,
-    pub parents: Vec<(String, Vec<(char, PathBuf)>)>,
-}
-
-/// Merge `id`'s files against its `parents`.
-pub fn merge_files(root: &Path, id: &str, parents: &[String]) -> Result<MergeFiles, String> {
-    let out = git(
-        root,
-        &[
-            "diff-tree",
-            "-r",
-            "-c",
-            "--name-status",
-            "--no-commit-id",
-            id,
-        ],
-    )?;
-    let merged = out
-        .lines()
-        .filter_map(|l| {
-            let (s, p) = l.split_once('\t')?;
-            let status = if s.chars().all(|c| c == 'A') {
-                'A'
-            } else if s.chars().all(|c| c == 'D') {
-                'D'
-            } else {
-                'M'
-            };
-            Some((status, root.join(p)))
-        })
-        .collect();
-    let mut per = Vec::new();
-    for p in parents {
-        per.push((p.clone(), files_between(root, p, id)?));
-    }
-    Ok(MergeFiles {
-        merged,
-        parents: per,
-    })
+    Ok(changed_files(root, &out))
 }
 
 /// The files that differ between commits `old` and `new` (absolute).
-fn files_between(root: &Path, old: &str, new: &str) -> Result<Vec<(char, PathBuf)>, String> {
+pub(crate) fn files_between(root: &Path, old: &str, new: &str) -> Result<Vec<FileStatus>, String> {
     let out = git(
         root,
         &[
@@ -577,92 +525,33 @@ fn files_between(root: &Path, old: &str, new: &str) -> Result<Vec<(char, PathBuf
             new,
         ],
     )?;
-    Ok(out
-        .lines()
+    Ok(changed_files(root, &out))
+}
+
+/// `--name-status`'s lines, without renames, as files under `root`.
+fn changed_files(root: &Path, out: &str) -> Vec<FileStatus> {
+    out.lines()
         .filter_map(|l| {
             let (s, p) = l.split_once('\t')?;
-            Some((s.chars().next()?, root.join(p)))
-        })
-        .collect())
-}
-
-/// A file in several commits' changes combined (S24, IntelliJ's for a
-/// multi-selection in the log): its status overall, and the two versions
-/// compared: `commit`'s (the newest selected commit that changed it)
-/// against `parent` (the version before the oldest that did).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CombinedFile {
-    pub status: char,
-    pub path: PathBuf,
-    pub commit: String,
-    pub parent: Option<String>,
-}
-
-/// Several commits' changes combined: each file once, from before the
-/// oldest of `commits` that changed it to the newest that did. `commits`
-/// are (id, first parent), newest first, as the log lists them; a file
-/// added and then deleted among them is left out.
-pub fn combined_files(
-    root: &Path,
-    commits: &[(String, Option<String>)],
-) -> Result<Vec<CombinedFile>, String> {
-    // Per file: its first and last status, and its versions.
-    let mut by_path: std::collections::BTreeMap<PathBuf, (char, CombinedFile)> =
-        std::collections::BTreeMap::new();
-    for (id, parent) in commits.iter().rev() {
-        for (status, path) in commit_files(root, id)? {
-            let e = by_path.entry(path.clone()).or_insert_with(|| {
-                (
-                    status,
-                    CombinedFile {
-                        status,
-                        path,
-                        commit: id.clone(),
-                        parent: parent.clone(),
-                    },
-                )
-            });
-            e.1.status = status;
-            e.1.commit = id.clone();
-        }
-    }
-    Ok(by_path
-        .into_values()
-        .filter_map(|(first, mut f)| {
-            f.status = match (first, f.status) {
-                ('A', 'D') => return None,
-                ('A', _) => 'A',
-                (_, 'D') => 'D',
-                _ => 'M',
+            let kind = match s.chars().next()? {
+                'A' => StatusKind::Added,
+                'D' => StatusKind::Deleted,
+                _ => StatusKind::Modified,
             };
-            Some(f)
+            Some(FileStatus {
+                path: root.join(p),
+                kind,
+            })
         })
-        .collect())
+        .collect()
 }
 
-/// What the log is searched for (D-312), through `git log`: the whole
-/// history, not just what's loaded.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct LogQuery {
-    /// In a commit's message (any case), or the start of its hash.
-    pub text: String,
-    /// The commits these branches reach (else every branch's; D-436).
-    pub branches: Vec<String>,
-    /// Authors' names, any of them (D-436).
-    pub users: Vec<String>,
-    /// The user git's config names (`user.name`), as an author too: the
-    /// User filter's "me" (D-436).
-    pub me: bool,
-    /// Since when and until when, as git reads them (`"1 week ago"`,
-    /// `"2026-11-01 00:00"`).
-    pub since: Option<String>,
-    pub until: Option<String>,
-    /// Commits touching any of these (relative to the repository).
-    pub paths: Vec<String>,
-    /// `text` is a regular expression (git's extended ones), and matches
-    /// case as typed (else any case) (D-428).
-    pub regex: bool,
-    pub match_case: bool,
+/// A time as `--since` and `--until` read it.
+fn when(t: &When) -> String {
+    match t {
+        When::Ago(seconds) => format!("{seconds} seconds ago"),
+        When::Local(at) => at.clone(),
+    }
 }
 
 /// `s` as a regular expression matching it exactly (git's `-E`).
@@ -811,10 +700,10 @@ pub fn log_query(root: &Path, q: &LogQuery, limit: usize) -> Result<Vec<crate::C
         }
     }
     if let Some(s) = &q.since {
-        args.push(format!("--since={s}"));
+        args.push(format!("--since={}", when(s)));
     }
     if let Some(u) = &q.until {
-        args.push(format!("--until={u}"));
+        args.push(format!("--until={}", when(u)));
     }
     let text = q.text.trim();
     if !text.is_empty() {
@@ -894,115 +783,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A merge's files (S24): only its resolutions against both parents;
-    /// and against each parent, all it changed.
-    #[test]
-    fn a_merges_files() {
-        let dir = std::env::temp_dir().join(format!("oxide-merge-files-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let g = |a: &[&str]| git(&dir, a);
-        g(&["init", "-q", "-b", "main"]).unwrap();
-        g(&["config", "user.name", "t"]).unwrap();
-        g(&["config", "user.email", "t@e"]).unwrap();
-        std::fs::write(dir.join("f"), "a\nb\nc\n").unwrap();
-        std::fs::write(dir.join("g"), "x\n").unwrap();
-        g(&["add", "-A"]).unwrap();
-        g(&["commit", "-qm", "base"]).unwrap();
-        g(&["switch", "-qc", "side"]).unwrap();
-        std::fs::write(dir.join("f"), "a\nB\nc\n").unwrap();
-        std::fs::write(dir.join("s"), "s\n").unwrap();
-        g(&["add", "-A"]).unwrap();
-        g(&["commit", "-qm", "side"]).unwrap();
-        g(&["switch", "-q", "main"]).unwrap();
-        std::fs::write(dir.join("f"), "a\nb2\nc\n").unwrap();
-        std::fs::write(dir.join("g"), "y\n").unwrap();
-        g(&["commit", "-qam", "main"]).unwrap();
-        let _ = g(&["merge", "-q", "side", "-m", "merge"]);
-        std::fs::write(dir.join("f"), "a\nR\nc\n").unwrap();
-        g(&["add", "-A"]).unwrap();
-        g(&["commit", "-qm", "Merge side"]).unwrap();
-        let p1 = g(&["rev-parse", "HEAD^1"]).unwrap();
-        let p2 = g(&["rev-parse", "HEAD^2"]).unwrap();
-        let m = merge_files(&dir, "HEAD", &[p1.clone(), p2.clone()]).unwrap();
-        let names = |v: &[(char, PathBuf)]| -> Vec<(char, String)> {
-            v.iter()
-                .map(|(s, p)| (*s, p.file_name().unwrap().to_string_lossy().into_owned()))
-                .collect()
-        };
-        assert_eq!(names(&m.merged), [('M', "f".to_string())]);
-        assert_eq!(m.parents[0].0, p1);
-        assert_eq!(
-            names(&m.parents[0].1),
-            [('M', "f".into()), ('A', "s".into())]
-        );
-        assert_eq!(
-            names(&m.parents[1].1),
-            [('M', "f".into()), ('M', "g".into())]
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Several commits' changes combined (S24): each file once, from
-    /// before the oldest that changed it to the newest; added and then
-    /// deleted left out.
-    #[test]
-    fn combines_several_commits_changes() {
-        let dir = std::env::temp_dir().join(format!("oxide-combined-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let g = |a: &[&str]| git(&dir, a).unwrap();
-        g(&["init", "-q", "-b", "main"]);
-        g(&["config", "user.name", "t"]);
-        g(&["config", "user.email", "t@e"]);
-        let commit = |msg: &str| {
-            g(&["add", "-A"]);
-            g(&["commit", "-q", "-m", msg]);
-            g(&["rev-parse", "HEAD"])
-        };
-        std::fs::write(dir.join("a"), "1\n").unwrap();
-        std::fs::write(dir.join("gone"), "1\n").unwrap();
-        let c0 = commit("zero");
-        std::fs::write(dir.join("a"), "2\n").unwrap();
-        std::fs::write(dir.join("tmp"), "1\n").unwrap();
-        let c1 = commit("one");
-        std::fs::write(dir.join("a"), "3\n").unwrap();
-        std::fs::remove_file(dir.join("tmp")).unwrap();
-        std::fs::remove_file(dir.join("gone")).unwrap();
-        std::fs::write(dir.join("new"), "1\n").unwrap();
-        let c2 = commit("two");
-        let files = combined_files(
-            &dir,
-            &[
-                (c2.clone(), Some(c1.clone())),
-                (c1.clone(), Some(c0.clone())),
-            ],
-        )
-        .unwrap();
-        let got: Vec<(char, String, &str, Option<&str>)> = files
-            .iter()
-            .map(|f| {
-                (
-                    f.status,
-                    f.path.file_name().unwrap().to_string_lossy().into_owned(),
-                    if f.commit == c2 { "c2" } else { "c1" },
-                    f.parent
-                        .as_deref()
-                        .map(|p| if p == c0 { "c0" } else { "c1" }),
-                )
-            })
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ('M', "a".into(), "c2", Some("c0")),
-                ('D', "gone".into(), "c2", Some("c1")),
-                ('A', "new".into(), "c2", Some("c1")),
-            ]
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// Text in messages (any case), a hash's start, a branch, a user, a
     /// path, and since when, each as git finds them in the whole history.
     #[test]
@@ -1066,7 +846,7 @@ mod tests {
         );
         assert!(
             find(LogQuery {
-                since: Some("1 week ago".into()),
+                since: Some(When::Ago(7 * 86_400)),
                 ..Default::default()
             })
             .len()
@@ -1075,7 +855,7 @@ mod tests {
         // Until a day long past: nothing (D-436).
         assert!(
             find(LogQuery {
-                until: Some("2001-01-01 00:00".into()),
+                until: Some(When::Local("2001-01-01 00:00:00".into())),
                 ..Default::default()
             })
             .is_empty()

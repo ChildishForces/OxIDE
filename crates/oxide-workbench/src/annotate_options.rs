@@ -6,9 +6,9 @@
 //! (Settings ▸ Version Control ▸ Git ▸ Annotate); dates follow Settings ▸
 //! Appearance's date format.
 
-use oxide_git::blame::{BlameOptions, Movements};
 use oxide_ui::kit::WidgetTree;
 use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+use oxide_vcs::{BlameOptions, Movements};
 
 use crate::Workbench;
 use crate::settings::{Scope, SettingDef};
@@ -112,12 +112,13 @@ impl Workbench {
                 "files" => Movements::AcrossFiles,
                 _ => Movements::None,
             },
+            ..Default::default()
         }
     }
 
     /// A line's annotation: what View shows of its commit (`committed`:
     /// its commit time, when known).
-    pub(crate) fn annotation_label(&self, c: &oxide_git::Commit, committed: Option<i64>) -> String {
+    pub(crate) fn annotation_label(&self, c: &oxide_vcs::Commit, committed: Option<i64>) -> String {
         let s = &self.settings;
         let mut parts: Vec<String> = Vec::new();
         if s.bool(REVISION_KEY) {
@@ -127,7 +128,7 @@ impl Workbench {
             let time = committed
                 .filter(|_| s.bool(COMMIT_TIME_KEY))
                 .unwrap_or(c.time);
-            parts.push(oxide_git::Commit { time, ..c.clone() }.date());
+            parts.push(oxide_vcs::Commit { time, ..c.clone() }.date());
         }
         if s.bool(AUTHOR_KEY) {
             parts.push(name_as(&c.author, &c.email, &s.text(NAMES_KEY)));

@@ -14,8 +14,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use oxide_git::graph::GraphRow;
-use oxide_git::{Commit, Ref, RefKind};
 use oxide_render::{Color, Icon, Quad, Rect, ShapedLine, SpanStyle};
 use oxide_ui::kit::taffy::{AlignItems, LengthPercentage};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
@@ -27,6 +25,7 @@ use oxide_ui::kit::{
 };
 use oxide_ui::theme;
 use oxide_ui::tree::FileTree;
+use oxide_vcs::{Commit, FileStatus, GraphRow, Ref, RefKind, StatusKind, When};
 
 use crate::{Anchor, ToolWindow};
 
@@ -45,7 +44,7 @@ pub enum Request {
     /// Create Git Repository… (D-158).
     Init,
     /// Search the whole history (D-312).
-    Query(oxide_git::cli::LogQuery),
+    Query(oxide_vcs::LogQuery),
     /// A branch operation from the branches pane (D-428), as the Branches
     /// popup's.
     Branch(crate::branches::popup::Outcome),
@@ -329,7 +328,7 @@ const DATE_W: f32 = 130.0;
 /// (`Commit::when`).
 pub fn relative_when(c: &Commit, now: i64) -> String {
     let ago = now - c.time;
-    if !oxide_git::pretty_dates() {
+    if !oxide_vcs::pretty_dates() {
         c.when(now)
     } else if (0..60).contains(&ago) {
         "Moments ago".into()
@@ -394,14 +393,14 @@ impl Since {
         }
     }
 
-    /// As `git log --since` and `--until` read them.
-    fn git(&self) -> (Option<String>, Option<String>) {
+    /// The search's bounds.
+    fn query(&self) -> (Option<When>, Option<When>) {
         match self {
-            Since::Day => (Some("24 hours ago".into()), None),
-            Since::Week => (Some("7 days ago".into()), None),
+            Since::Day => (Some(When::Ago(86_400)), None),
+            Since::Week => (Some(When::Ago(7 * 86_400)), None),
             Since::Range(from, to) => (
-                from.as_ref().map(|d| format!("{d} 00:00:00")),
-                to.as_ref().map(|d| format!("{d} 23:59:59")),
+                from.as_ref().map(|d| When::Local(format!("{d} 00:00:00"))),
+                to.as_ref().map(|d| When::Local(format!("{d} 23:59:59"))),
             ),
         }
     }
@@ -449,10 +448,10 @@ impl Filter {
             && self.paths.is_empty()
     }
 
-    /// The search for git.
-    pub fn query(&self) -> oxide_git::cli::LogQuery {
-        let (since, until) = self.since.as_ref().map(Since::git).unwrap_or_default();
-        oxide_git::cli::LogQuery {
+    /// The search of the whole history.
+    pub fn query(&self) -> oxide_vcs::LogQuery {
+        let (since, until) = self.since.as_ref().map(Since::query).unwrap_or_default();
+        oxide_vcs::LogQuery {
             text: self.text.clone(),
             branches: self.branches.clone(),
             users: self.users.clone(),
@@ -716,7 +715,7 @@ impl LogView {
         // Filtered, the graph joins only commits that show: edges to ones
         // left out would hang (D-309).
         self.graph = if self.filter.is_empty() {
-            oxide_git::graph::graph(&self.commits)
+            oxide_vcs::graph(&self.commits)
         } else {
             let shown: std::collections::HashSet<&str> =
                 self.commits.iter().map(|c| c.id.as_str()).collect();
@@ -733,7 +732,7 @@ impl LogView {
                     ..c.clone()
                 })
                 .collect();
-            oxide_git::graph::graph(&joined)
+            oxide_vcs::graph(&joined)
         };
         self.selected = selected.and_then(|id| self.commits.iter().position(|c| c.id == id));
         let shown: std::collections::HashSet<&str> =
@@ -923,7 +922,7 @@ impl LogView {
             .map(|id| {
                 self.all_refs
                     .iter()
-                    .filter(|r| r.kind == oxide_git::RefKind::Tag && &r.commit == id)
+                    .filter(|r| r.kind == oxide_vcs::RefKind::Tag && &r.commit == id)
                     .map(|r| (format!("Delete Tag '{}'", r.name), r.name.clone()))
                     .collect()
             })
@@ -1712,16 +1711,16 @@ pub struct ChangesTree {
 
 pub fn changes_tree(
     root: &std::path::Path,
-    files: &[(char, PathBuf)],
+    files: &[FileStatus],
     icon_for: &dyn Fn(&str) -> Icon,
 ) -> ChangesTree {
     #[derive(Default)]
     struct Dir {
         dirs: std::collections::BTreeMap<String, Dir>,
-        files: Vec<(char, String, PathBuf)>,
+        files: Vec<(StatusKind, String, PathBuf)>,
     }
     let mut top = Dir::default();
-    for (k, path) in files {
+    for FileStatus { kind, path } in files {
         // Outside the root (another repository's project): by its folder.
         let rel = path.strip_prefix(root).unwrap_or(path);
         let mut parts: Vec<String> = rel
@@ -1734,7 +1733,7 @@ pub fn changes_tree(
         for p in parts {
             d = d.dirs.entry(p).or_default();
         }
-        d.files.push((*k, name, path.clone()));
+        d.files.push((*kind, name, path.clone()));
     }
     let mut out = ChangesTree {
         tree: FileTree {
@@ -1788,13 +1787,8 @@ pub fn changes_tree(
         }
         let mut files = dir.files;
         files.sort_by_key(|f| f.1.to_lowercase());
-        for (k, name, path) in files {
+        for (kind, name, path) in files {
             let id = add(out, parent, name.clone(), false);
-            let kind = match k {
-                'A' => oxide_vcs::StatusKind::Added,
-                'D' => oxide_vcs::StatusKind::Deleted,
-                _ => oxide_vcs::StatusKind::Modified,
-            };
             out.icons[id as usize] = Some(icon_for(&name));
             out.spans[id as usize] = Some(vec![(
                 0..name.len(),
@@ -2203,7 +2197,7 @@ fn show_details(
     d: &DetailIds,
     changes: &RefCell<Changes>,
     commit: Option<Commit>,
-    files: &[(char, PathBuf)],
+    files: &[FileStatus],
 ) {
     for part in [d.changes, d.message] {
         if let Some(w) = tree.get_mut::<Details>(part) {
@@ -2867,7 +2861,7 @@ impl Log {
     }
 
     /// A commit's files arrived: show it in the details.
-    pub fn set_details(&self, tree: &mut WidgetTree, id: &str, files: Vec<(char, PathBuf)>) {
+    pub fn set_details(&self, tree: &mut WidgetTree, id: &str, files: Vec<FileStatus>) {
         let Some(ids) = *self.ids.borrow() else {
             return;
         };
@@ -3047,7 +3041,7 @@ impl Log {
         tree: &mut WidgetTree,
         history: Option<u32>,
         ids: &[String],
-        files: Vec<oxide_git::cli::CombinedFile>,
+        files: Vec<oxide_vcs::CombinedFile>,
     ) {
         let Some(top) = *self.ids.borrow() else {
             return;
@@ -3091,7 +3085,7 @@ impl Log {
         }
         // A History tab's: only its file (by any of its names) or what's
         // under its folder.
-        let files: Vec<oxide_git::cli::CombinedFile> = files
+        let files: Vec<oxide_vcs::CombinedFile> = files
             .into_iter()
             .filter(|f| match tab {
                 Some(h) if h.file => f.path == h.path || h.paths.values().any(|p| *p == f.path),
@@ -3099,7 +3093,13 @@ impl Log {
                 None => true,
             })
             .collect();
-        let list: Vec<(char, PathBuf)> = files.iter().map(|f| (f.status, f.path.clone())).collect();
+        let list: Vec<FileStatus> = files
+            .iter()
+            .map(|f| FileStatus {
+                path: f.path.clone(),
+                kind: f.kind,
+            })
+            .collect();
         show_details(tree, &details, &changes, commits.first().cloned(), &list);
         changes.borrow_mut().combined = files
             .into_iter()
@@ -3213,7 +3213,7 @@ impl Log {
         tree: &mut WidgetTree,
         history: Option<u32>,
         id: &str,
-        files: oxide_git::cli::MergeFiles,
+        files: oxide_vcs::MergeFiles,
         to_parents: bool,
     ) {
         let Some(top) = *self.ids.borrow() else {
@@ -3264,7 +3264,7 @@ impl Log {
             None => true,
         };
         let root = changes.borrow().root.clone();
-        let mut list: Vec<(char, PathBuf)> = Vec::new();
+        let mut list: Vec<FileStatus> = Vec::new();
         let mut by_shown = HashMap::new();
         if to_parents {
             for (parent, fs) in &files.parents {
@@ -3273,18 +3273,21 @@ impl Log {
                 let folder = format!("Changes to {short} {}", subject.replace('/', " "))
                     .trim()
                     .to_string();
-                for (s, real) in fs.iter().filter(|(_, p)| keep(p)) {
+                for FileStatus { path: real, kind } in fs.iter().filter(|f| keep(&f.path)) {
                     let rel = real.strip_prefix(&root).unwrap_or(real);
                     let shown = root.join(&folder).join(rel);
                     by_shown.insert(
                         shown.clone(),
                         (real.clone(), id.to_string(), Some(parent.clone())),
                     );
-                    list.push((*s, shown));
+                    list.push(FileStatus {
+                        path: shown,
+                        kind: *kind,
+                    });
                 }
             }
         } else {
-            list = files.merged.into_iter().filter(|(_, p)| keep(p)).collect();
+            list = files.merged.into_iter().filter(|f| keep(&f.path)).collect();
         }
         let parents = commit.parents.clone();
         show_details(tree, &details, &changes, Some(commit), &list);
@@ -3564,7 +3567,7 @@ impl Log {
         tree: &mut WidgetTree,
         id: u32,
         commit: &str,
-        files: Vec<(char, PathBuf)>,
+        files: Vec<FileStatus>,
     ) {
         let h = self.histories.borrow();
         let Some(h) = h.iter().find(|h| h.id == id) else {
@@ -3577,13 +3580,13 @@ impl Log {
         if c.is_none() {
             return;
         }
-        let files: Vec<(char, PathBuf)> = files
+        let files: Vec<FileStatus> = files
             .into_iter()
-            .filter(|(_, p)| {
+            .filter(|f| {
                 if h.file {
-                    h.paths.get(commit).unwrap_or(&h.path) == p
+                    *h.paths.get(commit).unwrap_or(&h.path) == f.path
                 } else {
-                    p.starts_with(&h.path)
+                    f.path.starts_with(&h.path)
                 }
             })
             .collect();
@@ -3768,12 +3771,7 @@ impl Log {
     }
 
     /// What git found for `q` (D-312): shown if it's still the filter.
-    pub fn set_found(
-        &self,
-        tree: &mut WidgetTree,
-        q: &oxide_git::cli::LogQuery,
-        commits: Vec<Commit>,
-    ) {
+    pub fn set_found(&self, tree: &mut WidgetTree, q: &oxide_vcs::LogQuery, commits: Vec<Commit>) {
         let Some(ids) = *self.ids.borrow() else {
             return;
         };
@@ -4241,12 +4239,16 @@ mod tests {
     #[test]
     fn changes_are_a_tree_by_folder() {
         let root = PathBuf::from("/repo");
-        let files = vec![
-            ('M', root.join("crates/oxide-git/src/cli.rs")),
-            ('A', root.join("crates/oxide-git/src/console.rs")),
-            ('M', root.join("crates/oxide-ui/src/tree.rs")),
-            ('D', root.join("README.md")),
-        ];
+        let files = [
+            (StatusKind::Modified, "crates/oxide-git/src/cli.rs"),
+            (StatusKind::Added, "crates/oxide-git/src/console.rs"),
+            (StatusKind::Modified, "crates/oxide-ui/src/tree.rs"),
+            (StatusKind::Deleted, "README.md"),
+        ]
+        .map(|(kind, path)| FileStatus {
+            path: root.join(path),
+            kind,
+        });
         let t = changes_tree(&root, &files, &|_| oxide_ui::icons::folder().clone());
         let name = |i: u32| t.tree.nodes[i as usize].name.to_string();
         let top: Vec<String> = t.tree.nodes[0].children.iter().map(|&c| name(c)).collect();
@@ -4258,8 +4260,8 @@ mod tests {
             .map(|&c| name(c))
             .collect();
         assert_eq!(inner, ["oxide-git/src", "oxide-ui/src"]);
-        for (_, f) in &files {
-            assert!(t.files.values().any(|v| v == f), "{f:?}");
+        for f in &files {
+            assert!(t.files.values().any(|v| *v == f.path), "{f:?}");
         }
         let shown = root.join("crates/oxide-git/src/console.rs");
         assert_eq!(t.files[&shown], shown);
@@ -4290,8 +4292,11 @@ mod tests {
         let c = commit("c1", &["p1"], "Ann", "One\n\nMore.");
         log.set_log(&mut tree, vec![c.clone()], Vec::new(), None);
         log.select(&mut tree, "c1");
-        let files: Vec<(char, PathBuf)> = (0..40)
-            .map(|i| ('M', root.join(format!("src/f{i:02}.rs"))))
+        let files: Vec<FileStatus> = (0..40)
+            .map(|i| FileStatus {
+                path: root.join(format!("src/f{i:02}.rs")),
+                kind: StatusKind::Modified,
+            })
             .collect();
         log.set_details(&mut tree, "c1", files);
         tree.layout((1200.0, 600.0), 1.0, &mut text);

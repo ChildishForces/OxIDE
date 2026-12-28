@@ -16,7 +16,7 @@ use crate::{CtxAct, Workbench};
 /// A worker's answer for an attachment.
 pub(crate) enum AttachJob {
     /// The recent commits, for a chat's menu at a point.
-    Commits(usize, (f32, f32), Result<Vec<oxide_git::Commit>, String>),
+    Commits(usize, (f32, f32), Result<Vec<oxide_vcs::Commit>, String>),
     /// A commit's text, for a chat.
     Commit(usize, String, String, Result<String, String>),
     /// A folder and its listing, for a chat (D-709).

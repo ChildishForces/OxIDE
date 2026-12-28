@@ -42,7 +42,7 @@ pub enum Item {
         title: String,
         count: usize,
     },
-    Commit(oxide_git::Commit),
+    Commit(oxide_vcs::Commit),
     /// A file's status letter and path.
     File {
         status: char,
@@ -284,7 +284,7 @@ impl Widget for CommitList {
                 }
                 Item::Commit(c) => {
                     // Hash, subject (cut at 72 characters), author, time.
-                    let time = oxide_git::when(c.time, c.offset, s.now);
+                    let time = oxide_vcs::when(c.time, c.offset, s.now);
                     let time_w = 110.0;
                     let author_w = 120.0;
                     let tx = right - time_w;
@@ -538,7 +538,7 @@ mod tests {
     use super::*;
 
     fn commit(id: &str, s: &str) -> Item {
-        Item::Commit(oxide_git::Commit {
+        Item::Commit(oxide_vcs::Commit {
             id: id.into(),
             summary: s.into(),
             author: "A".into(),
