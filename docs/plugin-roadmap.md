@@ -182,7 +182,7 @@ Nothing here is built until it's decided; each starts with an ADR or an answer.
 - [ ] **Writing outside the project** (`write`): which folders a plugin can name, and whether it's needed at all once it has a store and can run programs. *Recommended: wait for a plugin that needs it.*
 - [ ] **Programs shipped inside a plugin.** A bundled helper runs outside the sandbox with the user's permissions, must be built for each platform, and on macOS must be signed and notarized by its author. *Recommended: only programs installed separately, until the marketplace can check signatures.*
 - [ ] **Extension points declared by plugins,** for other plugins to use. ADR 0025 leaves them out until a plugin needs one. The host would pass the calls along, with neither plugin gaining the other's capabilities.
-- [ ] **Other version control systems.** OxIDE's is built on Git throughout, so a provider interface is a project of its own. *Recommended: not for now.*
+- [ ] **Other version control systems.** OxIDE's is built on Git throughout, so a provider interface is a project of its own. [ADR 0027](adr/0027-version-control-providers.md) proposes one, with Lore as the second provider. *Recommended: build and prove it inside OxIDE first, and publish it to plugins last.*
 
 ## Not planned
 
