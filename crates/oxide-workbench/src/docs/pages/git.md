@@ -71,7 +71,7 @@ The Commit tool window ({{action:toolwindow.commit}}) sits on the left with the 
 
 Each file has its icon, its name in its status color and its folder. Tick or untick files to choose what goes into the commit; a group's own box ticks or unticks all of it. Press Enter or double-click a file to see its diff, or, if **Double-click on a file** (Settings ▸ Version Control ▸ Commit) says so, to open its source.
 
-The toolbar above the list has **Refresh**, **Rollback** and **Show Diff**, then **View Options** (the eye), a menu of:
+The window's header has **Refresh**, **Rollback** and **Show Diff**, then **View Options** (the eye), while the mouse is over the window or it has the focus. In a narrow window, some of them hide until there's room again. **View Options** is a menu of:
 
 - **Group By** ▸ **Directory**, **Module** and **Repository**: the files sit under their folders, the modules they belong to (the nearest folder a project file marks) or their repositories (when the project has several), as a tree you can fold; ticking a node ticks everything under it;
 - **Show Ignored Files**: while it's on, a third group, **Ignored Files**, lists the files and folders Git ignores (a folder ignored whole shows once). They have no checkbox, since they're never committed or rolled back; double-click one to open it;
@@ -174,7 +174,9 @@ While checks run, the Commit window shows which one is running; click **Stop** t
 
 ### Writing the commit message
 
-The message box wraps long lines to fit, and shows a line at the body's right margin (72 characters to start).
+The message box fills the space below the list of files. Drag the line between them to give either one more room; OxIDE remembers the height for each project.
+
+The box wraps long lines to fit, and shows a line at the body's right margin (72 characters to start).
 
 - **Generate Commit Message with an Agent** (the sparkle beside the gear) asks your default coding agent to write a message for the ticked changes, and puts it in the box. It needs an agent turned on; see [Summaries and commit messages](doc:coding-agents#summaries-and-commit-messages).
 - **Commit Message History** ({{keys:vcs.showMessageHistory}}, or the clock icon beside the gear) lists your last 25 messages, newest first. Type to search them. The selected one shows in the box as you move through the list. Press Enter to keep it, or Escape to put back what you had.

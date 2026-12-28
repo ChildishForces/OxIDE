@@ -1040,6 +1040,8 @@ pub struct EditorView {
     /// The last line may scroll up to the middle of the view (code); off,
     /// it stops at the bottom (a log, D-182).
     scroll_past_end: bool,
+    /// The caret's line is highlighted (not in a field).
+    line_highlight: bool,
     /// The horizontal scrollbar (D-187); the vertical one is the track's.
     bars: Scrollbars,
     clicks: Vec<usize>,
@@ -3132,6 +3134,7 @@ impl EditorView {
             gutter_focus: None,
             read_only: false,
             scroll_past_end: true,
+            line_highlight: true,
             bars: Scrollbars::new(true, false),
             clicks: Vec::new(),
             drag_moved: false,
@@ -3940,6 +3943,13 @@ impl EditorView {
     /// Whether Enter was pressed to send since the last call.
     pub fn take_submit(&mut self) -> bool {
         std::mem::take(&mut self.submitted)
+    }
+
+    /// No highlight on the caret's line: a field, not a document (the
+    /// commit message).
+    pub fn no_line_highlight(mut self) -> Self {
+        self.line_highlight = false;
+        self
     }
 
     /// No scrolling past the last line (a log's view, D-182).
@@ -8157,7 +8167,7 @@ impl Widget for EditorView {
                     ),
                     EXECUTION_LINE.get(),
                 ));
-            } else if caret_rows.contains(&line) && !self.submit_on_enter {
+            } else if caret_rows.contains(&line) && self.line_highlight && !self.submit_on_enter {
                 // Through the gutter too (D-242), but not its hairline. Not
                 // in a chat's composer (D-260): a field, not a document.
                 let parts = [

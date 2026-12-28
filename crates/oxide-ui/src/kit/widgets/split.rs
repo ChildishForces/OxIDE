@@ -58,6 +58,10 @@ pub struct SplitOptions {
     pub line: theme::Paint,
     /// How wide a strip grabs the divider (the line is 1 px; D-236).
     pub grab: f32,
+    /// What the other pane keeps when there isn't room for both: the sized
+    /// pane gives way (its size kept for when there's room again), and the
+    /// divider stops there. `None`: the sized pane always has its size.
+    pub keep: Option<f32>,
 }
 
 impl SplitOptions {
@@ -71,6 +75,7 @@ impl SplitOptions {
             gap: None,
             line: theme::SHELL.into(),
             grab: GRAB,
+            keep: None,
         }
     }
 }
@@ -94,6 +99,8 @@ struct SizedPane {
     size: Rc<Cell<f32>>,
     /// The other pane is hidden: this one fills the split.
     fill: Rc<Cell<bool>>,
+    /// Gives way when there isn't room (`SplitOptions::keep`).
+    yields: bool,
 }
 
 impl Widget for SizedPane {
@@ -116,7 +123,7 @@ impl Widget for SizedPane {
         }
         Style {
             flex_direction: FlexDirection::Column,
-            flex_shrink: 0.0,
+            flex_shrink: if self.yields { 1.0 } else { 0.0 },
             size: along(
                 self.axis,
                 Dimension::length(self.size.get()),
@@ -152,11 +159,14 @@ struct PaneContent {
     /// The open size while sliding, else 0.
     sliding: Rc<Cell<f32>>,
     fill: Rc<Cell<bool>>,
+    /// Follows its pane, which may be smaller than its size
+    /// (`SplitOptions::keep`).
+    yields: bool,
 }
 
 impl Widget for PaneContent {
     fn style(&self) -> Style {
-        let main = if self.fill.get() {
+        let main = if self.fill.get() || (self.yields && self.sliding.get() == 0.0) {
             Dimension::percent(1.0)
         } else {
             Dimension::length(self.size.get().max(self.sliding.get()))
@@ -179,6 +189,8 @@ struct FlexPane {
     axis: Axis,
     /// Hidden (the sized pane fills the split).
     fill: Rc<Cell<bool>>,
+    /// The least it has (`SplitOptions::keep`).
+    keep: Option<f32>,
 }
 
 impl Widget for FlexPane {
@@ -191,9 +203,24 @@ impl Widget for FlexPane {
             },
             flex_direction: FlexDirection::Column,
             flex_grow: 1.0,
-            min_size: taffy::Size {
-                width: LengthPercentageAuto::length(0.0),
-                height: LengthPercentageAuto::length(0.0),
+            // With `keep`, its content's length mustn't squeeze the other.
+            flex_basis: match self.keep {
+                Some(_) => Dimension::length(0.0),
+                None => Dimension::auto(),
+            },
+            min_size: {
+                let zero = LengthPercentageAuto::length(0.0);
+                let keep = LengthPercentageAuto::length(self.keep.unwrap_or(0.0));
+                match self.axis {
+                    Axis::Horizontal => taffy::Size {
+                        width: keep,
+                        height: zero,
+                    },
+                    Axis::Vertical => taffy::Size {
+                        width: zero,
+                        height: keep,
+                    },
+                }
             },
             size: along(self.axis, Dimension::auto(), Dimension::percent(1.0)),
             ..Default::default()
@@ -215,6 +242,8 @@ struct Divider {
     gap: Option<f32>,
     line: theme::Paint,
     grab: f32,
+    /// What the other pane keeps (`SplitOptions::keep`).
+    keep: Option<f32>,
     /// Its thickness now: the gap (or line), shrinking to 0 over the last
     /// stretch of a collapse (the container sets it).
     thick: Rc<Cell<f32>>,
@@ -226,6 +255,16 @@ impl Divider {
             Axis::Horizontal => pos.0,
             Axis::Vertical => pos.1,
         }
+    }
+
+    /// The most the sized pane can have, the other keeping its least.
+    fn room(&self, cx: &EventCx) -> Option<f32> {
+        let split = cx.frame_of(cx.tree.parent(cx.id)?);
+        let len = match self.axis {
+            Axis::Horizontal => split.w,
+            Axis::Vertical => split.h,
+        };
+        Some((len - self.thick.get() - self.keep?).max(0.0))
     }
 }
 
@@ -263,7 +302,10 @@ impl Widget for Divider {
         match event {
             Event::MouseEntered | Event::MouseMoved { .. } | Event::MouseExited => true,
             Event::MouseDown { pos, .. } => {
-                self.drag_from = Some((self.coord(*pos), self.size.get()));
+                // From where it is, which may be less than its size.
+                let size = self.size.get();
+                let size = self.room(cx).map_or(size, |r| size.min(r));
+                self.drag_from = Some((self.coord(*pos), size));
                 true
             }
             Event::MouseDragged { pos } => {
@@ -278,6 +320,7 @@ impl Widget for Divider {
                         px as f32 / crate::zoom::ui_scale(w)
                     });
                     let max = (extent * self.max_fraction).max(self.min);
+                    let max = self.room(cx).map_or(max, |r| max.min(r));
                     let delta = self.coord(*pos) - p0;
                     // Dragging towards a trailing pane shrinks it.
                     let delta = if self.sized == Side::Leading {
@@ -285,7 +328,7 @@ impl Widget for Divider {
                     } else {
                         -delta
                     };
-                    let s = (s0 + delta).clamp(self.min, max);
+                    let s = (s0 + delta).clamp(self.min.min(max), max);
                     let s = (s * cx.scale()).round() / cx.scale();
                     if s != self.size.get() {
                         self.size.set(s);
@@ -475,6 +518,7 @@ pub fn split(
                 axis: options.axis,
                 size: shared.clone(),
                 fill: fill.clone(),
+                yields: options.keep.is_some(),
             },
         );
         t.add_child(
@@ -484,6 +528,7 @@ pub fn split(
                 size: shared.clone(),
                 sliding: sliding.clone(),
                 fill: fill.clone(),
+                yields: options.keep.is_some(),
             },
         )
     };
@@ -493,6 +538,7 @@ pub fn split(
             FlexPane {
                 axis: options.axis,
                 fill: fill.clone(),
+                keep: options.keep,
             },
         )
     };
@@ -506,6 +552,7 @@ pub fn split(
         gap: options.gap,
         line: options.line,
         grab: options.grab,
+        keep: options.keep,
         thick,
     };
     let first = match options.sized {
@@ -1117,6 +1164,57 @@ mod tests {
         layout(&mut tree);
         assert_eq!(tree.frame(bottom).h, 200.0);
         assert_eq!(tree.frame(top).h, 394.0);
+    }
+
+    /// With `keep`, a pane larger than the room gives way, the other
+    /// keeping its least however long its content; the divider is dragged
+    /// from where it is and stops there, and the size is back with the room.
+    #[test]
+    fn a_pane_gives_way_to_what_the_other_keeps() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(fill());
+        tree.set_root(root);
+        let top = tree.add(Panel::new(Style {
+            flex_shrink: 0.0,
+            size: taffy::Size {
+                width: Dimension::auto(),
+                height: Dimension::length(2000.0),
+            },
+            ..Default::default()
+        }));
+        let bottom = tree.add(fill());
+        let split = split(
+            &mut tree,
+            root,
+            top,
+            bottom,
+            SplitOptions {
+                keep: Some(60.0),
+                min: 100.0,
+                ..SplitOptions::new(Axis::Vertical, Side::Trailing, 300.0)
+            },
+        );
+        let mut text = oxide_render::TextSystem::new();
+        let mut layout = |t: &mut WidgetTree, h: f32| t.layout((400.0, h), 2.0, &mut text);
+        layout(&mut tree, 600.0);
+        assert_eq!(tree.frame(bottom).h, 300.0, "room for both");
+        layout(&mut tree, 261.0);
+        assert_eq!(tree.frame(bottom).h, 200.0, "60 and the divider kept");
+        assert_eq!(tree.frame(bottom).y, 61.0);
+        assert_eq!(pane_size(&mut tree, split), Some(300.0), "its size kept");
+        layout(&mut tree, 600.0);
+        assert_eq!(tree.frame(bottom).h, 300.0);
+        layout(&mut tree, 261.0);
+        let left = winit::event::MouseButton::Left;
+        tree.mouse_down((200.0, 60.5), left, 1);
+        tree.mouse_moved((200.0, 80.5));
+        layout(&mut tree, 261.0);
+        assert_eq!(tree.frame(bottom).h, 180.0, "from where it was");
+        tree.mouse_moved((200.0, 5.0));
+        tree.mouse_up((200.0, 5.0), left);
+        layout(&mut tree, 261.0);
+        assert_eq!(tree.frame(bottom).h, 200.0, "stops at what's kept");
+        assert_eq!(pane_size(&mut tree, split), Some(200.0));
     }
 
     #[test]

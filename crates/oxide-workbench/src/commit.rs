@@ -1,7 +1,8 @@
 //! The Commit tool window (ADR 0007, D-154), IntelliJ's non-modal one
-//! (⌘0, ⌘K to commit): a toolbar (refresh, rollback, show diff), the
+//! (⌘0, ⌘K to commit): its toolbar in the header (`commit_view`), the
 //! changed files with checkboxes in two groups (Changes, ticked; Unversioned
-//! Files, not), Amend, the message, and Commit / Commit and Push. Double-
+//! Files, not), and under a divider that can be dragged, Amend, the message
+//! (a bordered box filling the room) and Commit / Commit and Push. Double-
 //! click or Enter on a file shows its diff.
 
 use std::cell::RefCell;
@@ -12,7 +13,10 @@ use oxide_editor::EditorView;
 use oxide_git::{FileStatus, StatusKind};
 use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
-use oxide_ui::kit::widgets::{Button, IconBar, Panel, PopUpButton, Toggle, scroll_view, ui_style};
+use oxide_ui::kit::widgets::{
+    Axis, Button, IconBar, Panel, PopUpButton, ScrollView, Side, SplitOptions, Toggle, pane_size,
+    scroll_view, set_pane_size, set_pane_visible, split, ui_style,
+};
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree, actions,
 };
@@ -1442,8 +1446,15 @@ struct Ids {
     /// Refresh, Rollback, Show Diff and Show Ignored Files.
     toolbar: WidgetId,
     /// The window's parts, and what shows instead without a repository.
-    parts: [WidgetId; 3],
+    split: WidgetId,
+    /// The toolbar over the list, for the Git window's Local Changes tab:
+    /// the Commit window has it in its header (`commit_view::controls`).
+    bar: WidgetId,
     empty: WidgetId,
+    /// The message's section (Amend, the box, the buttons), and the border
+    /// around the box.
+    bottom: WidgetId,
+    message_box: WidgetId,
 }
 
 /// Show `parts` or, without a repository, `empty` (D-158).
@@ -1460,6 +1471,12 @@ pub fn show_repository(tree: &mut WidgetTree, parts: &[WidgetId], empty: WidgetI
     }
 }
 
+/// The message section's height to start with, the least the divider drags
+/// it to, and what the changes above it keep.
+const MESSAGE_HEIGHT: f32 = 200.0;
+const MESSAGE_MIN: f32 = 130.0;
+const CHANGES_MIN: f32 = 66.0;
+
 /// Show Ignored Files' place on the toolbar.
 const SHOW_IGNORED: usize = 3;
 
@@ -1468,6 +1485,8 @@ pub struct Commit {
     ids: Rc<RefCell<Option<Ids>>>,
     /// Show Ignored Files (S15): on, the list's Ignored Files group.
     show_ignored: Rc<std::cell::Cell<bool>>,
+    /// The content is in the Git window's Local Changes tab.
+    in_tab: std::cell::Cell<bool>,
     /// The changelists (D-669), shared with the list.
     pub lists: SharedLists,
     /// The commits Amend can amend (S24), newest first: id and message.
@@ -1480,6 +1499,7 @@ impl Commit {
             requests: Rc::default(),
             ids: Rc::default(),
             show_ignored: Rc::default(),
+            in_tab: Default::default(),
             lists: Rc::default(),
             amend_targets: Rc::default(),
         }
@@ -1643,7 +1663,7 @@ impl Commit {
         let lists = self.lists.clone();
         let show_ignored = self.show_ignored.clone();
         ToolWindow {
-            controls: crate::Controls::default(),
+            controls: crate::commit_view::controls(),
             id: "commit".into(),
             title: "Commit".into(),
             anchor: Anchor::Left,
@@ -1685,6 +1705,7 @@ impl Commit {
                         ..Default::default()
                     }),
                 );
+                tree.set_hidden(bar, true);
                 // Show Ignored Files (S15) last, a toggle, as IntelliJ's
                 // view option.
                 let buttons = [
@@ -1722,19 +1743,21 @@ impl Commit {
                 });
                 icon_bar.set_on(SHOW_IGNORED, show_ignored.get());
                 let toolbar = tree.add_child(bar, icon_bar);
-                let list_host = tree.add_child(
-                    col,
-                    Panel::new(Style {
-                        flex_direction: FlexDirection::Column,
-                        flex_grow: 1.0,
-                        min_size: oxide_ui::kit::taffy::Size {
-                            width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
-                            height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
-                        },
-                        ..Default::default()
-                    }),
-                );
-                let (_, doc) = scroll_view(tree, list_host, Style::default());
+                let list_host = tree.add(Panel::new(Style {
+                    flex_direction: FlexDirection::Column,
+                    flex_grow: 1.0,
+                    min_size: oxide_ui::kit::taffy::Size {
+                        width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                        height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                    },
+                    ..Default::default()
+                }));
+                let (scroll, doc) = scroll_view(tree, list_host, Style::default());
+                // A hairline under the header once the files are scrolled,
+                // as the Project view's.
+                if let Some(s) = tree.get_mut::<ScrollView>(scroll) {
+                    s.set_top_hairline(true);
+                }
                 let list = tree.add_child(
                     doc,
                     ChangesList::new(
@@ -1745,23 +1768,32 @@ impl Commit {
                     ),
                 );
                 let pad = LengthPercentage::length(8.0);
-                let bottom = tree.add_child(
+                let bottom = tree.add(Panel::new(Style {
+                    flex_direction: FlexDirection::Column,
+                    flex_grow: 1.0,
+                    gap: oxide_ui::kit::taffy::Size {
+                        width: pad,
+                        height: LengthPercentage::length(6.0),
+                    },
+                    padding: oxide_ui::kit::taffy::Rect {
+                        left: pad,
+                        right: pad,
+                        top: pad,
+                        bottom: pad,
+                    },
+                    ..Default::default()
+                }));
+                let split = split(
+                    tree,
                     col,
-                    Panel::new(Style {
-                        flex_direction: FlexDirection::Column,
-                        flex_shrink: 0.0,
-                        gap: oxide_ui::kit::taffy::Size {
-                            width: pad,
-                            height: LengthPercentage::length(6.0),
-                        },
-                        padding: oxide_ui::kit::taffy::Rect {
-                            left: pad,
-                            right: pad,
-                            top: pad,
-                            bottom: pad,
-                        },
-                        ..Default::default()
-                    }),
+                    list_host,
+                    bottom,
+                    SplitOptions {
+                        min: MESSAGE_MIN,
+                        keep: Some(CHANGES_MIN),
+                        line: theme::BORDER.into(),
+                        ..SplitOptions::new(Axis::Vertical, Side::Trailing, MESSAGE_HEIGHT)
+                    },
                 );
                 // Amend, then the message's history and the options
                 // (IntelliJ's gear) at the right (D-651).
@@ -1769,6 +1801,7 @@ impl Commit {
                     bottom,
                     Panel::new(Style {
                         flex_direction: FlexDirection::Row,
+                        flex_shrink: 0.0,
                         align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
                         size: oxide_ui::kit::taffy::Size {
                             width: Dimension::percent(1.0),
@@ -1825,20 +1858,36 @@ impl Commit {
                         });
                     }),
                 );
+                // The section's spare height is the message's; its border is
+                // a field's (`sync_focus`).
+                let inset = LengthPercentage::length(4.0);
                 let message_box = tree.add_child(
                     bottom,
                     Panel::new(Style {
                         flex_direction: FlexDirection::Column,
-                        size: oxide_ui::kit::taffy::Size {
-                            width: Dimension::percent(1.0),
-                            height: Dimension::length(110.0),
+                        flex_grow: 1.0,
+                        flex_basis: Dimension::length(0.0),
+                        min_size: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                            height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                        },
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: inset,
+                            right: inset,
+                            top: inset,
+                            bottom: inset,
                         },
                         ..Default::default()
-                    }),
+                    })
+                    .background(theme::BG)
+                    .rounded(4.0)
+                    .focus_frame(),
                 );
                 // Soft-wrapped, as IntelliJ's (`SoftWrapsEditorCustomization`).
-                let mut editor =
-                    EditorView::new("", None, Box::new(|_| Vec::new())).plain("Commit Message");
+                let mut editor = EditorView::new("", None, Box::new(|_| Vec::new()))
+                    .plain("Commit Message")
+                    .no_line_highlight()
+                    .no_scroll_past_end();
                 editor.set_soft_wrap(true);
                 let message = tree.add_child(message_box, editor);
                 // The checks' progress and problems (D-652), as IntelliJ's
@@ -1847,6 +1896,7 @@ impl Commit {
                     bottom,
                     Panel::new(Style {
                         flex_direction: FlexDirection::Column,
+                        flex_shrink: 0.0,
                         gap: oxide_ui::kit::taffy::Size {
                             width: LengthPercentage::length(0.0),
                             height: LengthPercentage::length(2.0),
@@ -1859,6 +1909,7 @@ impl Commit {
                     bottom,
                     Panel::new(Style {
                         flex_direction: FlexDirection::Row,
+                        flex_shrink: 0.0,
                         gap: oxide_ui::kit::taffy::Size {
                             width: pad,
                             height: pad,
@@ -1889,8 +1940,11 @@ impl Commit {
                     checks,
                     commit_button,
                     toolbar,
-                    parts: [bar, list_host, bottom],
+                    split,
+                    bar,
                     empty,
+                    bottom,
+                    message_box,
                 });
                 col
             }),
@@ -1901,8 +1955,38 @@ impl Commit {
     /// Repository… (D-158).
     pub fn set_repository(&self, tree: &mut WidgetTree, has: bool) {
         if let Some(ids) = *self.ids.borrow() {
-            show_repository(tree, &ids.parts, ids.empty, has);
+            show_repository(tree, &[ids.split], ids.empty, has);
+            self.sync_toolbar(tree);
         }
+    }
+
+    /// The content is in the Git window's Local Changes tab, or back in
+    /// the Commit window: its own toolbar shows only in the tab.
+    pub fn set_in_tab(&self, tree: &mut WidgetTree, on: bool) {
+        self.in_tab.set(on);
+        self.sync_toolbar(tree);
+    }
+
+    fn sync_toolbar(&self, tree: &mut WidgetTree) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        let hide = !self.in_tab.get() || tree.is_hidden(ids.split);
+        if tree.is_hidden(ids.bar) != hide {
+            tree.set_hidden(ids.bar, hide);
+            tree.set_needs_layout();
+        }
+    }
+
+    /// Ask for something, as the window's own buttons do.
+    pub fn request(&self, r: Request) {
+        self.requests.borrow_mut().push(r);
+    }
+
+    /// The toolbar over the list shows (tests).
+    #[cfg(test)]
+    pub fn toolbar_shown_for_tests(&self, tree: &WidgetTree) -> bool {
+        self.ids.borrow().is_some_and(|i| !tree.is_hidden(i.bar))
     }
 
     /// Show what the checks are doing or found (D-652); `None` hides the
@@ -2206,12 +2290,45 @@ impl Commit {
             tree.invalidate(f);
             tree.set_needs_layout();
         }
-        // Without a repository its parts stay hidden.
-        let bottom = ids.parts[2];
-        if !tree.is_hidden(ids.parts[0]) && tree.is_hidden(bottom) == controls {
-            tree.set_hidden(bottom, !controls);
-            tree.set_needs_layout();
+        if tree.is_hidden(ids.bottom) == controls {
+            tree.set_hidden(ids.bottom, !controls);
+            set_pane_visible(tree, ids.split, controls, false);
         }
+    }
+
+    /// Each frame: the message box's border as a field's, focused or not.
+    pub fn sync_focus(&self, tree: &mut WidgetTree) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        let focused = tree.focused() == Some(ids.message);
+        if tree
+            .get_mut_quiet::<Panel>(ids.message_box)
+            .is_some_and(|p| p.set_focus_shown(focused))
+        {
+            let f = tree.frame(ids.message_box);
+            tree.invalidate(f);
+        }
+    }
+
+    /// The message section's height, as the divider left it: kept with the
+    /// workspace.
+    pub fn message_height(&self, tree: &mut WidgetTree) -> Option<f32> {
+        let split = (*self.ids.borrow())?.split;
+        pane_size(tree, split)
+    }
+
+    pub fn set_message_height(&self, tree: &mut WidgetTree, height: f32) {
+        if let Some(ids) = *self.ids.borrow() {
+            set_pane_size(tree, ids.split, height.max(MESSAGE_MIN));
+        }
+    }
+
+    /// The message section and the box in it (tests).
+    #[cfg(test)]
+    pub fn message_parts_for_tests(&self) -> (WidgetId, WidgetId) {
+        let ids = self.ids.borrow().expect("built");
+        (ids.bottom, ids.message_box)
     }
 
     /// The window's content (S24: moved between the Commit window and the
@@ -2220,11 +2337,16 @@ impl Commit {
         self.ids.borrow().map(|i| i.root)
     }
 
-    /// Where View Options' menu goes: under its button.
+    /// Where View Options' menu goes: under its button in the tab's
+    /// toolbar, else (not from the header's button) at the list's top.
     pub fn view_options_at(&self, tree: &mut WidgetTree) -> (f32, f32) {
         let Some(ids) = *self.ids.borrow() else {
             return (0.0, 0.0);
         };
+        if !self.in_tab.get() {
+            let f = tree.frame(ids.root);
+            return (f.x, f.y);
+        }
         let r = tree
             .get_mut_quiet::<IconBar>(ids.toolbar)
             .map(|b| b.button_rect(SHOW_IGNORED))
@@ -2237,7 +2359,7 @@ impl Commit {
     pub fn controls_shown_for_tests(&self, tree: &WidgetTree) -> bool {
         self.ids
             .borrow()
-            .is_some_and(|ids| !tree.is_hidden(ids.parts[2]))
+            .is_some_and(|ids| !tree.is_hidden(ids.bottom))
     }
 
     /// The node rows shown (tests): label and files.
