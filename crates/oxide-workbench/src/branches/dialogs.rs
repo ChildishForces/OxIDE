@@ -170,7 +170,7 @@ fn find<T: oxide_ui::kit::Widget + 'static>(
 impl NameDialog {
     /// Show `kind`'s dialog; `b` gives the branches (names that exist,
     /// folders to suggest, the current branch).
-    pub fn show(tree: &mut WidgetTree, kind: NameKind, b: &oxide_git::Branches) -> Self {
+    pub fn show(tree: &mut WidgetTree, kind: NameKind, b: &oxide_vcs::Branches) -> Self {
         let existing: Rc<Vec<String>> = Rc::new(match kind {
             NameKind::Tag { .. } => b.tags.clone(),
             _ => b
@@ -193,7 +193,7 @@ impl NameDialog {
                 format!("Create New Branch from {f}"),
                 "Create",
                 if *remote {
-                    oxide_git::branch_ops::local_name(f).to_string()
+                    oxide_vcs::local_name(f).to_string()
                 } else {
                     format!("{f}-copy")
                 },
@@ -308,11 +308,11 @@ impl NameDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxide_git::refs::BranchRef;
     use oxide_ui::kit::{actions, view};
+    use oxide_vcs::BranchRef;
 
-    fn branches() -> oxide_git::Branches {
-        oxide_git::Branches {
+    fn branches() -> oxide_vcs::Branches {
+        oxide_vcs::Branches {
             current: Some("main".into()),
             refs: vec![
                 BranchRef {

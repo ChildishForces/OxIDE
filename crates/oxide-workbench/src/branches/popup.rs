@@ -649,7 +649,7 @@ pub struct BranchesPopup {
     submenu: Option<Submenu>,
     options: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
     /// The branches it was built from.
-    built_for: Option<oxide_git::Branches>,
+    built_for: Option<oxide_vcs::Branches>,
     /// The user moved the selection since the query last changed.
     moved: bool,
 }
@@ -829,7 +829,7 @@ impl BranchesPopup {
     fn rebuild(
         &mut self,
         tree: &mut WidgetTree,
-        b: &oxide_git::Branches,
+        b: &oxide_vcs::Branches,
         memory: &Memory,
         conflicts: bool,
     ) {
@@ -872,7 +872,7 @@ impl BranchesPopup {
     pub fn sync(
         &mut self,
         tree: &mut WidgetTree,
-        b: &oxide_git::Branches,
+        b: &oxide_vcs::Branches,
         memory: &mut Memory,
         conflicts: bool,
     ) -> Vec<Outcome> {
@@ -1076,7 +1076,7 @@ impl BranchesPopup {
         &mut self,
         tree: &mut WidgetTree,
         i: usize,
-        b: &oxide_git::Branches,
+        b: &oxide_vcs::Branches,
         memory: &mut Memory,
         conflicts: bool,
     ) -> Vec<Outcome> {
@@ -1098,7 +1098,7 @@ impl BranchesPopup {
         tree: &mut WidgetTree,
         i: usize,
         rect: Rect,
-        b: &oxide_git::Branches,
+        b: &oxide_vcs::Branches,
         memory: &mut Memory,
         conflicts: bool,
     ) -> Vec<Outcome> {
@@ -1126,7 +1126,7 @@ impl BranchesPopup {
         tree: &mut WidgetTree,
         i: usize,
         rect: Rect,
-        b: &oxide_git::Branches,
+        b: &oxide_vcs::Branches,
         memory: &Memory,
     ) {
         self.close_menus(tree);
@@ -1186,16 +1186,16 @@ fn key_of(r: &Row) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxide_git::refs::BranchRef;
+    use oxide_vcs::BranchRef;
     use winit::event::MouseButton;
 
-    fn branches() -> oxide_git::Branches {
+    fn branches() -> oxide_vcs::Branches {
         let local = |n: &str| BranchRef {
             name: n.into(),
             commit: "c".into(),
             ..Default::default()
         };
-        oxide_git::Branches {
+        oxide_vcs::Branches {
             current: Some("main".into()),
             refs: vec![local("main"), local("feat/login"), local("dev")],
             ..Default::default()

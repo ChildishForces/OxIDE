@@ -536,6 +536,7 @@ fn changed_files(root: &Path, out: &str) -> Vec<FileStatus> {
             let kind = match s.chars().next()? {
                 'A' => StatusKind::Added,
                 'D' => StatusKind::Deleted,
+                'U' => StatusKind::Conflicted,
                 _ => StatusKind::Modified,
             };
             Some(FileStatus {
@@ -620,28 +621,16 @@ pub fn log_range(root: &Path, range: &str, limit: usize) -> Result<Vec<crate::Co
     )?))
 }
 
-/// The files that differ between `rev` and the working tree: (status
-/// letter, path relative to the repository).
-pub fn diff_files(root: &Path, rev: &str) -> Result<Vec<(char, String)>, String> {
-    diff_files_in(root, rev, None)
-}
-
-/// `diff_files` under `scope` (a folder or file, relative; D-660).
-pub fn diff_files_in(
+/// The files that differ between `rev` and the working tree, under `scope`
+/// (a folder or file, relative; D-660): absolute.
+pub(crate) fn changed_since(
     root: &Path,
     rev: &str,
     scope: Option<&str>,
-) -> Result<Vec<(char, String)>, String> {
+) -> Result<Vec<FileStatus>, String> {
     let mut args = vec!["diff", "--name-status", "--no-renames", rev, "--"];
     args.extend(scope);
-    let out = git(root, &args)?;
-    Ok(out
-        .lines()
-        .filter_map(|l| {
-            let (s, p) = l.split_once('\t')?;
-            Some((s.chars().next()?, p.to_string()))
-        })
-        .collect())
+    Ok(changed_files(root, &git(root, &args)?))
 }
 
 /// The files that differ between commits `old` and `new` (D-658: Compare

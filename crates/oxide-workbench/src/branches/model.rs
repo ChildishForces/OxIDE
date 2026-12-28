@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
-use oxide_git::Branches;
-use oxide_git::refs::Operation;
+use oxide_vcs::Branches;
+use oxide_vcs::Operation;
 use serde_json::{Value, json};
 
 /// Recent branches shown at most (OpenIDEA's `MAX_RECENT`), and kept.
@@ -388,7 +388,7 @@ struct Item<'a> {
     pinned: bool,
     current: bool,
     favorite: bool,
-    r: Option<&'a oxide_git::refs::BranchRef>,
+    r: Option<&'a oxide_vcs::BranchRef>,
 }
 
 /// A branch to place and its matched bytes.
@@ -521,11 +521,11 @@ pub fn rows(input: &Input) -> Vec<Row> {
     // The tree.
     let current = b.current.as_deref();
     let fav = |name: &str, remote: bool| m.is_favorite(name, remote);
-    let ordered = |remote: bool| -> Vec<&oxide_git::refs::BranchRef> {
-        let mut v: Vec<&oxide_git::refs::BranchRef> =
+    let ordered = |remote: bool| -> Vec<&oxide_vcs::BranchRef> {
+        let mut v: Vec<&oxide_vcs::BranchRef> =
             b.refs.iter().filter(|r| r.remote == remote).collect();
         v.sort_by(|a, c| {
-            let rank = |r: &oxide_git::refs::BranchRef| {
+            let rank = |r: &oxide_vcs::BranchRef| {
                 if !r.remote && Some(r.name.as_str()) == current {
                     0
                 } else if fav(&r.name, r.remote) {
@@ -542,7 +542,7 @@ pub fn rows(input: &Input) -> Vec<Row> {
     };
     let local = ordered(false);
     let remote = ordered(true);
-    let recent: Vec<&oxide_git::refs::BranchRef> = if searching || !m.show_recent {
+    let recent: Vec<&oxide_vcs::BranchRef> = if searching || !m.show_recent {
         Vec::new()
     } else {
         m.recent
@@ -866,7 +866,7 @@ pub fn prefixes(b: &Branches) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxide_git::refs::BranchRef;
+    use oxide_vcs::BranchRef;
 
     fn local(name: &str) -> BranchRef {
         BranchRef {
@@ -1426,7 +1426,7 @@ pub fn menu(row: &RowKind, b: &Branches, memory: &Memory) -> Vec<MenuItem> {
 #[cfg(test)]
 mod menu_tests {
     use super::*;
-    use oxide_git::refs::BranchRef;
+    use oxide_vcs::BranchRef;
 
     fn titles(m: &[MenuItem]) -> Vec<String> {
         m.iter()

@@ -44,15 +44,14 @@ pub fn folder_listing(
 impl Workbench {
     /// + ▸ Commit…: the recent commits listed on a worker.
     pub(crate) fn list_commits_for(&mut self, chat: usize, at: (f32, f32)) {
-        let Some(repo) = &self.git.repo else {
+        let Some(repo) = self.git.vcs().cloned() else {
             self.notice = Some("The project isn't under version control".into());
             return;
         };
-        let root = repo.root().to_path_buf();
         let tx = self.attach_jobs.0.clone();
         let wake = self.waker.clone();
         std::thread::spawn(move || {
-            let r = oxide_git::cli::log_range(&root, "HEAD", 50);
+            let r = repo.log_of(&oxide_vcs::Revision::Current, None, 50);
             let _ = tx.send(AttachJob::Commits(chat, at, r));
             if let Some(w) = wake {
                 w.wake();

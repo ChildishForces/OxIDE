@@ -5,15 +5,24 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use oxide_vcs::{
-    Annotations, Blame, BlameOptions, Changed, Commit, CommitOptions, Committed, Content,
-    FileStatus, Index, LineCommits, LineHistory, LogQuery, PartialCommits, Ref, Repository,
-    Revision, StageEntry, Status,
+    Annotations, Blame, BlameOptions, BranchOps, Branches, Changed, Checkout, Commit,
+    CommitOptions, Committed, Content, DeletedBranch, FileStatus, Index, LineCommits, LineHistory,
+    LocalChanges, LogQuery, NewBranch, PartialCommits, Ref, Repository, Revision, StageEntry,
+    Status, Target,
 };
 
-use crate::{Repo, blame, cli, err, history, stage};
+use crate::{Repo, blame, branch_ops, cli, err, history, stage};
 
 /// Said for a file outside the repository.
 const OUTSIDE: &str = "not in the repository";
+
+/// A revision as git names it.
+fn name(at: &Revision) -> &str {
+    match at {
+        Revision::Current => "HEAD",
+        Revision::Id(id) => id,
+    }
+}
 
 impl Repository for Repo {
     fn root(&self) -> &Path {
@@ -117,6 +126,43 @@ impl Repository for Repo {
         Ok(commits.into_iter().map(there).collect())
     }
 
+    fn log_of(
+        &self,
+        to: &Revision,
+        without: Option<&Revision>,
+        limit: usize,
+    ) -> Result<Vec<Commit>, String> {
+        let range = match without {
+            Some(without) => format!("{}..{}", name(without), name(to)),
+            None => name(to).to_string(),
+        };
+        cli::log_range(&self.root, &range, limit)
+    }
+
+    fn resolve(&self, name: &str) -> Result<String, String> {
+        let commit = format!("{name}^{{commit}}");
+        let id = cli::git(&self.root, &["rev-parse", &commit])?;
+        Ok(id.trim().to_string())
+    }
+
+    fn changed_since(
+        &self,
+        at: &Revision,
+        scope: Option<&Path>,
+    ) -> Result<Vec<FileStatus>, String> {
+        let scope = match scope {
+            Some(path) => Some(self.rela(path).ok_or(OUTSIDE)?),
+            None => None,
+        };
+        // The repository's own folder is all of it.
+        let scope = scope.as_deref().filter(|rel| !rel.is_empty());
+        cli::changed_since(&self.root, name(at), scope)
+    }
+
+    fn branches(&self) -> Option<&dyn BranchOps> {
+        Some(self)
+    }
+
     fn line_history(&self) -> Option<&dyn LineHistory> {
         Some(self)
     }
@@ -143,6 +189,55 @@ impl Repo {
         let head = repo.head_commit().ok();
         let before = head.and_then(|h| h.parent_ids().next().map(|id| id.to_string()));
         Committed { said, before }
+    }
+}
+
+impl BranchOps for Repo {
+    fn list(&self) -> Result<Branches, String> {
+        Repo::branches(self)
+    }
+
+    fn checkout(&self, target: Target, changes: LocalChanges) -> Result<Checkout, String> {
+        let (name, remote, detach) = match target {
+            Target::Local(name) => (name, false, false),
+            Target::Remote(name) => (name, true, false),
+            Target::Detached(name) => (name, false, true),
+        };
+        let force = match changes {
+            LocalChanges::Carry => {
+                return branch_ops::smart_checkout(&self.root, name, remote, detach);
+            }
+            LocalChanges::Refuse => false,
+            LocalChanges::Discard => true,
+        };
+        branch_ops::checkout(&self.root, name, remote, detach, force)
+    }
+
+    fn checkout_dropping_local(&self, remote_branch: &str) -> Result<Checkout, String> {
+        branch_ops::checkout_dropping_local(&self.root, remote_branch)
+    }
+
+    fn create(&self, branch: &NewBranch) -> Result<String, String> {
+        let from = branch.from.as_deref().unwrap_or_default();
+        branch_ops::new_branch(
+            &self.root,
+            &branch.name,
+            from,
+            branch.checkout,
+            branch.overwrite,
+        )
+    }
+
+    fn rename(&self, from: &str, to: &str, unset_upstream: bool) -> Result<(), String> {
+        branch_ops::rename(&self.root, from, to, unset_upstream).map(drop)
+    }
+
+    fn delete(&self, name: &str) -> Result<DeletedBranch, String> {
+        branch_ops::delete_branch(&self.root, name)
+    }
+
+    fn restore(&self, branch: &DeletedBranch) -> Result<(), String> {
+        branch_ops::restore_branch(&self.root, branch).map(drop)
     }
 }
 
@@ -181,11 +276,7 @@ impl Repo {
         asked: bool,
     ) -> Result<Blame, String> {
         let rel = self.rela(path).ok_or(OUTSIDE)?;
-        let rev = match at {
-            Revision::Current => "HEAD",
-            Revision::Id(id) => id,
-        };
-        let mut blame = blame::blame(&self.root, Some(rev), &rel, options, asked)?;
+        let mut blame = blame::blame(&self.root, Some(name(at)), &rel, options, asked)?;
         // Blame gives a message's first line only.
         for commit in &mut blame.commits {
             if let Ok(full) = self.commit(&commit.id) {
@@ -459,6 +550,96 @@ mod tests {
         let old = blame.annotate(&a, &Revision::Id(first.clone()), &options);
         assert_eq!(old.unwrap().commits[0].id, first);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Branches through the interface: made, listed, compared, switched
+    /// with changes in the way, renamed, deleted and restored.
+    #[test]
+    fn branches_through_the_interface() {
+        let (dir, git) = repo();
+        let repo: &dyn Repository = &git;
+        let branches = repo.branches().unwrap();
+        let a = dir.join("a.txt");
+        let new = NewBranch {
+            name: "side".into(),
+            checkout: true,
+            ..Default::default()
+        };
+        branches.create(&new).unwrap();
+        std::fs::write(&a, "side\n").unwrap();
+        cli::git(&dir, &["commit", "-qam", "Side"]).unwrap();
+        let list = branches.list().unwrap();
+        assert_eq!(list.current.as_deref(), Some("side"));
+        assert_eq!(list.local, ["main", "side"]);
+
+        let main = Revision::Id("main".into());
+        let only = repo.log_of(&Revision::Current, Some(&main), 10).unwrap();
+        assert_eq!((only.len(), only[0].summary.as_str()), (1, "Side"));
+        assert_eq!(repo.log_of(&Revision::Current, None, 10).unwrap().len(), 2);
+        assert_eq!(repo.resolve("side").unwrap(), only[0].id);
+        assert!(repo.resolve("none").is_err());
+
+        // On disk against a revision, all of it and under a folder.
+        let changed = |scope| repo.changed_since(&main, scope).unwrap();
+        let modified = [FileStatus {
+            path: a.clone(),
+            kind: StatusKind::Modified,
+        }];
+        assert_eq!(changed(None), modified);
+        assert_eq!(changed(Some(&*dir)), modified);
+        assert!(changed(Some(&*dir.join("src"))).is_empty());
+        let outside = repo.changed_since(&main, Some(Path::new("/elsewhere/x")));
+        assert!(outside.is_err());
+
+        // A change in the way: refused, then discarded.
+        std::fs::write(&a, "mine\n").unwrap();
+        let to_main = |changes| branches.checkout(Target::Local("main"), changes);
+        assert_eq!(
+            to_main(LocalChanges::Refuse).unwrap(),
+            Checkout::WouldOverwrite(vec!["a.txt".into()])
+        );
+        assert_eq!(to_main(LocalChanges::Discard).unwrap(), Checkout::Done);
+        // One that isn't in the way is carried over.
+        let b = dir.join("src/b.txt");
+        std::fs::write(&b, "mine\n").unwrap();
+        let there = branches.checkout(Target::Detached("side"), LocalChanges::Carry);
+        assert_eq!(there.unwrap(), Checkout::Done);
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "mine\n");
+        assert_eq!(branches.list().unwrap().current, None);
+        assert_eq!(to_main(LocalChanges::Refuse).unwrap(), Checkout::Done);
+
+        branches.rename("side", "topic", false).unwrap();
+        let deleted = branches.delete("topic").unwrap();
+        assert!(deleted.unmerged && deleted.tip == only[0].id);
+        assert_eq!(branches.list().unwrap().local, ["main"]);
+        branches.restore(&deleted).unwrap();
+        assert_eq!(repo.resolve("topic").unwrap(), deleted.tip);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A branch that's ahead of its remote one: said, then its commits
+    /// dropped when asked.
+    #[test]
+    fn a_remote_branch_drops_local_commits() {
+        let (dir, git) = repo();
+        let up = dir.with_extension("up");
+        let _ = std::fs::remove_dir_all(&up);
+        let g = |args: &[&str]| cli::git(&dir, args).unwrap();
+        g(&["clone", "-q", "--bare", ".", &up.to_string_lossy()]);
+        g(&["remote", "add", "origin", &up.to_string_lossy()]);
+        g(&["fetch", "-q", "origin"]);
+        g(&["branch", "--set-upstream-to=origin/main"]);
+        std::fs::write(dir.join("a.txt"), "mine\n").unwrap();
+        g(&["commit", "-qam", "Mine"]);
+        let branches = Repository::branches(&git).unwrap();
+        let there = branches.checkout(Target::Remote("origin/main"), LocalChanges::Refuse);
+        let local = "main".to_string();
+        assert_eq!(there.unwrap(), Checkout::LocalAhead { local });
+        let dropped = branches.checkout_dropping_local("origin/main").unwrap();
+        assert_eq!(dropped, Checkout::Done);
+        assert_eq!(git.resolve("main"), git.resolve("origin/main"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&up);
     }
 
     /// The first commit is on nothing.

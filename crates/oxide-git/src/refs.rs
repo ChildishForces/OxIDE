@@ -6,64 +6,9 @@
 
 use std::path::Path;
 
+use oxide_vcs::{BranchRef, Operation};
+
 use crate::cli::git_unlogged;
-
-/// A branch.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BranchRef {
-    /// `main`, or `origin/main` for a remote one.
-    pub name: String,
-    pub remote: bool,
-    /// What it tracks (`origin/main`), if anything.
-    pub upstream: Option<String>,
-    /// Commits it has that its upstream hasn't, and the other way.
-    pub ahead: u32,
-    pub behind: u32,
-    pub commit: String,
-    /// Its commit's time (seconds since the epoch).
-    pub time: i64,
-}
-
-/// An operation git stopped part way through.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Operation {
-    Rebase,
-    Merge,
-    CherryPick,
-    Revert,
-    /// `git am`.
-    Am,
-}
-
-impl Operation {
-    /// "Rebasing main", or "Rebasing" without a branch (OpenIDEA's
-    /// `operationTitle`).
-    pub fn title(self, head: Option<&str>) -> String {
-        let (verb, to) = match self {
-            Operation::Rebase => ("Rebasing", false),
-            Operation::Merge => ("Merging", false),
-            Operation::CherryPick => ("Cherry-picking", false),
-            Operation::Revert => ("Reverting", false),
-            Operation::Am => ("Applying patches", true),
-        };
-        match head {
-            Some(h) if to => format!("{verb} to {h}"),
-            Some(h) => format!("{verb} {h}"),
-            None => verb.to_string(),
-        }
-    }
-
-    /// As git names it in messages (`git rebase`): "rebase", "merge"…
-    pub fn word(self) -> &'static str {
-        match self {
-            Operation::Rebase => "rebase",
-            Operation::Merge => "merge",
-            Operation::CherryPick => "cherry-pick",
-            Operation::Revert => "revert",
-            Operation::Am => "am",
-        }
-    }
-}
 
 const SEP: char = '\u{1f}';
 
@@ -179,12 +124,6 @@ mod tests {
         assert_eq!(track("behind 4"), (0, 4));
         assert_eq!(track("gone"), (0, 0));
         assert_eq!(track(""), (0, 0));
-        assert_eq!(Operation::Rebase.title(Some("main")), "Rebasing main");
-        assert_eq!(
-            Operation::Am.title(Some("main")),
-            "Applying patches to main"
-        );
-        assert_eq!(Operation::Merge.title(None), "Merging");
     }
 
     /// Branches with their upstreams and counts, tags, and a rebase

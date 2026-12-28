@@ -2190,6 +2190,27 @@ fn push_for_pr(root: &Path, repo: &github::Repo, branch: &str) -> Result<(), Str
     git(root, &["push", "--set-upstream", remote, branch]).map(|_| ())
 }
 
+/// The files on disk that differ from a commit (under `scope`, relative to
+/// the repository), as the commits popup lists them.
+fn changed_items(
+    repo: &dyn oxide_vcs::Repository,
+    commit: String,
+    scope: Option<&str>,
+) -> Result<Vec<branches::commits::Item>, String> {
+    let scope = scope.map(|s| repo.root().join(s));
+    let files = repo.changed_since(&oxide_vcs::Revision::Id(commit), scope.as_deref())?;
+    let item = |f: oxide_vcs::FileStatus| branches::commits::Item::File {
+        status: f.kind.letter(),
+        path: f
+            .path
+            .strip_prefix(repo.root())
+            .unwrap_or(&f.path)
+            .to_string_lossy()
+            .into_owned(),
+    };
+    Ok(files.into_iter().map(item).collect())
+}
+
 /// Every root's conflicted files (S16), another root's shown with its
 /// folder, and what stopped: the first root with conflicts' heading.
 fn conflicts_everywhere(
@@ -3287,7 +3308,7 @@ pub struct Workbench {
     branch_contexts: std::collections::BTreeMap<String, serde_json::Value>,
     context_branch: Option<String>,
     /// Deleted branches (S15), for their notifications' links, by key.
-    deleted_branches: Vec<(String, oxide_git::branch_ops::DeletedBranch)>,
+    deleted_branches: Vec<(String, oxide_vcs::DeletedBranch)>,
     /// Each update's commits, for its notification's View Commits (the
     /// Update Info tab), by the key it was posted with.
     update_infos: Vec<(String, String, Vec<oxide_vcs::Commit>)>,
@@ -12445,15 +12466,8 @@ impl Workbench {
                 self.ref_list = None;
                 if let Some(name) = name {
                     self.show_tool_window(tree, &Action::new("toolwindow.git"), false);
-                    self.git.spawn(move |root| {
-                        git::Done::RefCommit(
-                            oxide_git::cli::git(
-                                root,
-                                &["rev-parse", &format!("{name}^{{commit}}")],
-                            )
-                            .map(|o| o.trim().to_string()),
-                        )
-                    });
+                    self.git
+                        .spawn_primary(move |repo| git::Done::RefCommit(repo.resolve(&name)));
                 }
             }
         }
@@ -28250,9 +28264,16 @@ impl Workbench {
         // The branches popup and new branch prompt.
         if let Some(name) = self.branch_prompt.take_text(tree) {
             let name = name.trim().to_string();
-            if !name.is_empty() {
-                self.git.run(&format!("New branch {name}"), move |root| {
-                    oxide_git::cli::new_branch(root, &name)
+            if let Some(root) = self.git.primary_root()
+                && !name.is_empty()
+            {
+                let title = format!("New branch {name}");
+                self.git.run_branches(&root, &title, move |branches| {
+                    branches.create(&oxide_vcs::NewBranch {
+                        name,
+                        checkout: true,
+                        ..Default::default()
+                    })
                 });
             }
         }
@@ -30558,8 +30579,7 @@ impl Workbench {
                         name,
                         remote,
                         detach: tag,
-                        smart: false,
-                        force: false,
+                        changes: Default::default(),
                         from: cur,
                     });
                 }
@@ -30578,7 +30598,7 @@ impl Workbench {
                     let Some(onto) = cur else { return };
                     self.save_everything(tree);
                     self.branch_memory.push_recent(&onto);
-                    self.branch_memory.push_recent(ops::local_name(&name));
+                    self.branch_memory.push_recent(oxide_vcs::local_name(&name));
                     self.git.run_at(
                         &at,
                         &format!("Checkout {name} and rebase onto {onto}"),
@@ -30639,13 +30659,16 @@ impl Workbench {
                     name,
                     remote: false,
                 } => {
-                    self.git.spawn_at(&at, move |root| {
-                        let result = ops::delete_branch(root, &name);
+                    self.git.spawn_repo(&at, move |repo| {
+                        let result = match repo.branches() {
+                            Some(branches) => branches.delete(&name),
+                            None => Err(git::NO_BRANCHES.into()),
+                        };
                         git::Done::Deleted { name, result }
                     });
                 }
                 Op::Delete { name, remote: true } => {
-                    let local = ops::local_name(&name).to_string();
+                    let local = oxide_vcs::local_name(&name).to_string();
                     self.ask_branch(
                         tree,
                         "Delete Remote Branch",
@@ -30724,14 +30747,15 @@ impl Workbench {
             } else {
                 b.local.contains(&req.name)
             };
-            let local = oxide_git::branch_ops::local_name(&req.name).to_string();
+            let local = oxide_vcs::local_name(&req.name).to_string();
             if !has || b.current.as_deref() == Some(local.as_str()) {
                 continue;
             }
-            let (name, remote) = (req.name.clone(), req.remote);
+            let req = req.clone();
             let title = format!("Checkout {local}");
-            self.git.run_at(&root, &title, move |root| {
-                oxide_git::branch_ops::smart_checkout(root, &name, remote, false)
+            self.git.run_branches(&root, &title, move |branches| {
+                branches
+                    .checkout(req.target(), oxide_vcs::LocalChanges::Carry)
                     .map(|c| format!("{c:?}"))
             });
         }
@@ -30744,12 +30768,10 @@ impl Workbench {
 
     /// A checkout in `at`'s repository (S16).
     fn start_checkout_at(&mut self, at: &Path, req: git::CheckoutReq) {
-        self.git.spawn_at(at, move |root| {
-            let ops = oxide_git::branch_ops::checkout;
-            let result = if req.smart {
-                oxide_git::branch_ops::smart_checkout(root, &req.name, req.remote, req.detach)
-            } else {
-                ops(root, &req.name, req.remote, req.detach, req.force)
+        self.git.spawn_repo(at, move |repo| {
+            let result = match repo.branches() {
+                Some(branches) => branches.checkout(req.target(), req.changes),
+                None => Err(git::NO_BRANCHES.into()),
             };
             git::Done::Checkout { req, result }
         });
@@ -30759,13 +30781,13 @@ impl Workbench {
         &mut self,
         tree: &mut WidgetTree,
         req: git::CheckoutReq,
-        result: Result<oxide_git::branch_ops::Checkout, String>,
+        result: Result<oxide_vcs::Checkout, String>,
     ) {
-        use oxide_git::branch_ops::Checkout;
+        use oxide_vcs::Checkout;
         match result {
             Ok(Checkout::Done) => {
                 let to = if req.remote {
-                    oxide_git::branch_ops::local_name(&req.name).to_string()
+                    oxide_vcs::local_name(&req.name).to_string()
                 } else {
                     req.name.clone()
                 };
@@ -30793,10 +30815,13 @@ impl Workbench {
                     list.join("\n")
                 );
                 let smart = git::CheckoutReq {
-                    smart: true,
+                    changes: oxide_vcs::LocalChanges::Carry,
                     ..req.clone()
                 };
-                let force = git::CheckoutReq { force: true, ..req };
+                let force = git::CheckoutReq {
+                    changes: oxide_vcs::LocalChanges::Discard,
+                    ..req
+                };
                 self.ask_branch(
                     tree,
                     "Git Checkout Problem",
@@ -30890,9 +30915,13 @@ impl Workbench {
                             }
                             self.branch_memory.push_recent(&name);
                         }
-                        let from = from.unwrap_or_default();
-                        let (checkout, overwrite) = (a.checkout, a.overwrite);
-                        let title = if checkout {
+                        let new = oxide_vcs::NewBranch {
+                            name: name.clone(),
+                            from,
+                            checkout: a.checkout,
+                            overwrite: a.overwrite,
+                        };
+                        let title = if a.checkout {
                             format!("Created and checked out {name}")
                         } else {
                             format!("Created branch {name}")
@@ -30901,15 +30930,16 @@ impl Workbench {
                         let here = self.current_root().unwrap_or_else(|| self.root_dir.clone());
                         if self.settings.bool("git.sync_branches") {
                             for root in self.git.roots().into_iter().filter(|r| *r != here) {
-                                let name = name.clone();
-                                self.git.run_at(&root, &title, move |root| {
-                                    ops::new_branch(root, &name, "", checkout, overwrite)
-                                });
+                                let new = oxide_vcs::NewBranch {
+                                    from: None,
+                                    ..new.clone()
+                                };
+                                self.git
+                                    .run_branches(&root, &title, move |b| b.create(&new));
                             }
                         }
-                        self.git.run_at(&here, &title, move |root| {
-                            ops::new_branch(root, &name, &from, checkout, overwrite)
-                        });
+                        self.git
+                            .run_branches(&here, &title, move |b| b.create(&new));
                     }
                     NameKind::Rename { from, .. } => {
                         for r in &mut self.branch_memory.recent {
@@ -30918,10 +30948,12 @@ impl Workbench {
                             }
                         }
                         let unset = a.unset_upstream;
-                        self.git
-                            .run(&format!("Renamed branch {from} to {name}"), move |root| {
-                                ops::rename(root, &from, &name, unset)
+                        if let Some(root) = self.git.primary_root() {
+                            let title = format!("Renamed branch {from} to {name}");
+                            self.git.run_branches(&root, &title, move |b| {
+                                b.rename(&from, &name, unset).map(|()| String::new())
                             });
+                        }
                     }
                     NameKind::Worktree { chat, .. } => {
                         for e in self.agents.rename_worktree(chat, &name) {
@@ -30939,8 +30971,7 @@ impl Workbench {
                             name,
                             remote: false,
                             detach: true,
-                            smart: false,
-                            force: false,
+                            changes: Default::default(),
                             from: None,
                         });
                     }
@@ -30960,10 +30991,13 @@ impl Workbench {
                     self.start_checkout(req);
                 }
                 BranchAnswer::DropLocal { remote } => {
-                    let local = ops::local_name(&remote).to_string();
-                    self.git.run(&format!("Checkout {remote}"), move |root| {
-                        oxide_git::cli::git(root, &["switch", "-C", &local, "--track", &remote])
-                    });
+                    if let Some(root) = self.git.primary_root() {
+                        let title = format!("Checkout {remote}");
+                        self.git.run_branches(&root, &title, move |b| {
+                            let done = b.checkout_dropping_local(&remote)?.done();
+                            done.map(|()| String::new())
+                        });
+                    }
                 }
                 BranchAnswer::RebaseOntoRemote { local, remote } => {
                     self.git
@@ -31000,13 +31034,18 @@ impl Workbench {
 
     /// A Compare tab's commits (S24), read off the UI thread.
     fn load_compare(&mut self, id: u32) {
-        let Some(range) = self.git_log.compare_range(id) else {
+        let Some((branch, without)) = self.git_log.compared(id) else {
             return;
         };
-        self.git.spawn(move |r| git::Done::History {
-            id,
-            result: oxide_git::cli::log_range(r, &range, 2000)
-                .map(|cs| cs.into_iter().map(|c| (c, r.to_path_buf())).collect()),
+        self.git.spawn_primary(move |repo| {
+            let (to, without) = (git::revision(&branch), git::revision(&without));
+            git::Done::History {
+                id,
+                result: repo.log_of(&to, Some(&without), 2000).map(|cs| {
+                    let root = repo.root().to_path_buf();
+                    cs.into_iter().map(|c| (c, root.clone())).collect()
+                }),
+            }
         });
     }
 
@@ -31045,11 +31084,11 @@ impl Workbench {
             return;
         };
         let name = c.name.clone();
-        self.git.spawn(move |root| {
+        self.git.spawn_primary(move |repo| {
             use branches::commits::Item;
-            let get = |range: String| oxide_git::cli::log_range(root, &range, 2000);
-            let result = get(format!("{name}..{up}")).and_then(|ins| {
-                let outs = get(format!("{up}..{name}"))?;
+            let (ours, theirs) = (git::revision(&name), git::revision(&up));
+            let result = repo.log_of(&theirs, Some(&ours), 2000).and_then(|ins| {
+                let outs = repo.log_of(&ours, Some(&theirs), 2000)?;
                 let both = !ins.is_empty() && !outs.is_empty();
                 let mut items = Vec::new();
                 for (incoming, list) in [(true, ins), (false, outs)] {
@@ -31196,9 +31235,8 @@ impl Workbench {
         }
         let abs = |wb: &Self, path: &str| {
             wb.git
-                .repo
-                .as_ref()
-                .map_or_else(|| std::path::PathBuf::from(path), |r| r.root().join(path))
+                .primary_root()
+                .map_or_else(|| std::path::PathBuf::from(path), |r| r.join(path))
         };
         match (chosen, kind) {
             // Compare with Revision… (D-660): a file's diff with it, or a
@@ -31259,11 +31297,11 @@ impl Workbench {
         self.editors
             .active()
             .and_then(|d| self.git.root_of(&d.path))
-            .or_else(|| self.git.repo.as_ref().map(|r| r.root().to_path_buf()))
+            .or_else(|| self.git.primary_root())
     }
 
     /// The current repository's branches (the primary's if it's that).
-    fn current_branches(&self) -> &oxide_git::Branches {
+    fn current_branches(&self) -> &oxide_vcs::Branches {
         self.current_root()
             .and_then(|r| self.git.branches_of(&r))
             .unwrap_or(&self.git.branches)
@@ -31283,7 +31321,7 @@ impl Workbench {
     }
 
     fn repo_rel(&self, path: &Path) -> Option<String> {
-        let root = self.git.repo.as_ref()?.root().to_path_buf();
+        let root = self.git.primary_root()?;
         let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let canon_root = root.canonicalize().unwrap_or(root);
         let rel = canon.strip_prefix(&canon_root).ok()?;
@@ -31294,16 +31332,11 @@ impl Workbench {
     /// The files that differ between `rev` and the working tree (under
     /// `scope`), as a list to choose from (D-320, D-660).
     fn diff_working_tree(&mut self, rev: String, scope: Option<String>) {
-        self.git.spawn(move |root| {
-            let commit = oxide_git::cli::git(root, &["rev-parse", &format!("{rev}^{{commit}}")])
-                .map(|c| c.trim().to_string());
-            let result = commit.clone().and_then(|_| {
-                oxide_git::cli::diff_files_in(root, &rev, scope.as_deref()).map(|f| {
-                    f.into_iter()
-                        .map(|(status, path)| branches::commits::Item::File { status, path })
-                        .collect()
-                })
-            });
+        self.git.spawn_primary(move |repo| {
+            let commit = repo.resolve(&rev);
+            let result = commit
+                .clone()
+                .and_then(|id| changed_items(repo, id, scope.as_deref()));
             git::Done::List {
                 kind: git::ListKind::WorkingTree {
                     rev,
@@ -31317,12 +31350,8 @@ impl Workbench {
 
     /// `diff_working_tree` for a commit known, titled `title`.
     fn diff_working_tree_at(&mut self, title: String, commit: String, scope: Option<String>) {
-        self.git.spawn(move |root| {
-            let result = oxide_git::cli::diff_files_in(root, &commit, scope.as_deref()).map(|f| {
-                f.into_iter()
-                    .map(|(status, path)| branches::commits::Item::File { status, path })
-                    .collect()
-            });
+        self.git.spawn_primary(move |repo| {
+            let result = changed_items(repo, commit.clone(), scope.as_deref());
             git::Done::List {
                 kind: git::ListKind::WorkingTree {
                     rev: title,
@@ -31756,8 +31785,7 @@ impl Workbench {
                         name: id,
                         remote: false,
                         detach: true,
-                        smart: false,
-                        force: false,
+                        changes: Default::default(),
                         from,
                     },
                 );
@@ -33737,7 +33765,7 @@ impl Workbench {
     /// A branch deleted (S15), IntelliJ's notification: Restore; View
     /// Commits when unmerged commits went with it; Delete Tracked Branch
     /// when it tracked one.
-    fn branch_deleted(&mut self, d: oxide_git::branch_ops::DeletedBranch) {
+    fn branch_deleted(&mut self, d: oxide_vcs::DeletedBranch) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
@@ -33771,22 +33799,30 @@ impl Workbench {
         };
         match title {
             "Restore" => {
-                self.git.run(&format!("Restore {}", d.name), move |root| {
-                    oxide_git::branch_ops::restore_branch(root, &d)
-                });
+                if let Some(root) = self.git.primary_root() {
+                    let title = format!("Restore {}", d.name);
+                    self.git.run_branches(&root, &title, move |b| {
+                        b.restore(&d).map(|()| format!("Restored {}", d.name))
+                    });
+                }
             }
             "View Commits" => {
                 let git_window = Action(String::from("toolwindow.git").into());
                 self.show_tool_window(tree, &git_window, false);
-                let root = self.git.repo.as_ref().map(|r| r.root().to_path_buf());
-                let Some(root) = root else { return };
+                let Some(root) = self.git.primary_root() else {
+                    return;
+                };
                 let title = format!("Deleted branch {}", d.name);
                 if let Some(id) = self.git_log.open_history(tree, root.clone(), false, title) {
                     let tip = d.tip.clone();
-                    self.git.spawn(move |r| git::Done::History {
-                        id,
-                        result: oxide_git::cli::log_range(r, &format!("HEAD..{tip}"), 1000)
-                            .map(|cs| cs.into_iter().map(|c| (c, r.to_path_buf())).collect()),
+                    self.git.spawn_primary(move |repo| {
+                        let (tip, current) = (git::revision(&tip), oxide_vcs::Revision::Current);
+                        git::Done::History {
+                            id,
+                            result: repo
+                                .log_of(&tip, Some(&current), 1000)
+                                .map(|cs| cs.into_iter().map(|c| (c, root.clone())).collect()),
+                        }
                     });
                 }
             }
@@ -45348,10 +45384,11 @@ but your token has only been granted the: ['repo'] scopes."
                 Some((_, git::ListKind::Versions { .. }))
             )
         });
-        assert_eq!(
-            oxide_git::cli::diff_files_between(&dir, &first, &second).unwrap(),
-            [('M', "a.txt".to_string()), ('A', "b.txt".to_string())]
-        );
+        let repo = git::find(&dir).unwrap();
+        let files = repo.files_between(&first, &second).unwrap();
+        let letters: Vec<char> = files.iter().map(|f| f.kind.letter()).collect();
+        assert_eq!(letters, ['M', 'A']);
+        assert!(files[0].path.ends_with("a.txt") && files[1].path.ends_with("b.txt"));
         // Checkout Revision: a detached HEAD at the second.
         wb.commit_op(&mut tree, CommitOp::Checkout(second.clone()));
         pump(&mut wb, &mut tree, &|_| {

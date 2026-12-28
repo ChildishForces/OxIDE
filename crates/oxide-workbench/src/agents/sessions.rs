@@ -450,7 +450,7 @@ pub(super) fn read_recent_projects(
         .filter(|p| p.as_path() != root && p.is_dir() && trusted(p))
         .map(|p| RecentProject {
             root: p.clone(),
-            repository: oxide_git::Repo::discover(p).is_some(),
+            repository: crate::git::find(p).is_some(),
         })
         .collect()
 }

@@ -18,11 +18,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use oxide_editor::{ChangeKind, ChangeMarker};
-use oxide_git::{Branches, Repo};
+use oxide_git::Repo;
 use oxide_ui::Waker;
 use oxide_ui::kit::WidgetId;
 use oxide_vcs::{
-    Changed, FileStatus, Index, LineChangeKind, NO_LIMIT, Repository, Revision, StatusKind,
+    BranchOps, Branches, Changed, FileStatus, Index, LineChangeKind, LocalChanges, NO_LIMIT,
+    Repository, Revision, StatusKind, Target,
 };
 
 /// Said when something needs a staging area and the system has none.
@@ -45,6 +46,25 @@ pub(crate) const NO_ANNOTATIONS: &str =
     "This version control system can't say who changed each line";
 pub(crate) const NO_LINE_HISTORY: &str =
     "This version control system has no history for part of a file";
+
+/// Said when a branch is asked for, and the system has none.
+pub(crate) const NO_BRANCHES: &str = "This version control system has no branches";
+
+/// The repository `path` is in, whichever system's. Only for a project
+/// that's trusted: reading one may run what its settings say (D-750).
+pub(crate) fn find(path: &Path) -> Option<Arc<dyn Repository>> {
+    Repo::discover(path).map(|r| Arc::new(r) as _)
+}
+
+/// The branches of the repository `path` is in, for a project that isn't
+/// the window's.
+pub(crate) fn with_branches<T>(
+    path: &Path,
+    op: impl FnOnce(&dyn BranchOps) -> Result<T, String>,
+) -> Result<T, String> {
+    let repo = find(path).ok_or("Not in a repository")?;
+    op(repo.branches().ok_or(NO_BRANCHES)?)
+}
 
 /// The revision a name in the workbench means: `HEAD`, the current one.
 pub(crate) fn revision(name: &str) -> Revision {
@@ -470,7 +490,7 @@ pub enum Done {
     /// A checkout from the Branches popup (D-319), and how it went.
     Checkout {
         req: CheckoutReq,
-        result: Result<oxide_git::branch_ops::Checkout, String>,
+        result: Result<oxide_vcs::Checkout, String>,
     },
     /// A list for the commits popup (D-320): what it's for, its rows.
     List {
@@ -480,7 +500,7 @@ pub enum Done {
     /// A local branch deleted (D-319): whether forced, and its tip.
     Deleted {
         name: String,
-        result: Result<oxide_git::branch_ops::DeletedBranch, String>,
+        result: Result<oxide_vcs::DeletedBranch, String>,
     },
     /// A conflicted file's versions, for a merge (D-308), or why there are
     /// no lines to merge (D-310).
@@ -517,11 +537,22 @@ pub struct CheckoutReq {
     pub name: String,
     pub remote: bool,
     pub detach: bool,
-    /// Stash local changes around it (Smart Checkout), or discard them.
-    pub smart: bool,
-    pub force: bool,
+    /// What becomes of local changes in the way.
+    pub changes: LocalChanges,
     /// The branch it left, for the recent list.
     pub from: Option<String>,
+}
+
+impl CheckoutReq {
+    pub fn target(&self) -> Target<'_> {
+        if self.detach {
+            Target::Detached(&self.name)
+        } else if self.remote {
+            Target::Remote(&self.name)
+        } else {
+            Target::Local(&self.name)
+        }
+    }
 }
 
 /// IntelliJ's file status colours (Darcula's `FileStatus` ones).
@@ -845,9 +876,9 @@ impl Git {
                             }
                         }
                         let st = st.map(|(files, _)| files);
-                        let br = git
-                            .as_ref()
-                            .and_then(|r| r.branches().ok())
+                        let br = vcs
+                            .branches()
+                            .and_then(|b| b.list().ok())
                             .unwrap_or_default();
                         let said = match &other {
                             None => Done::Status(st, br),
@@ -1426,6 +1457,25 @@ impl Git {
             let index = repo.index().ok_or(NO_INDEX)?;
             op(repo, index).map(|()| String::new())
         });
+    }
+
+    /// [`run_repo`](Self::run_repo) on its branches.
+    pub fn run_branches(
+        &mut self,
+        path: &Path,
+        title: &str,
+        op: impl FnOnce(&dyn BranchOps) -> Result<String, String> + Send + 'static,
+    ) {
+        self.run_repo(path, title, move |repo| {
+            op(repo.branches().ok_or(NO_BRANCHES)?)
+        });
+    }
+
+    /// [`spawn_repo`](Self::spawn_repo) on the project's own repository.
+    pub fn spawn_primary(&mut self, f: impl FnOnce(&dyn Repository) -> Done + Send + 'static) {
+        if let Some(root) = self.primary_root() {
+            self.spawn_repo(&root, f);
+        }
     }
 
     /// [`spawn_at`](Self::spawn_at), on the repository `path` is in.
@@ -2128,8 +2178,80 @@ mod tests {
             Ok(log.into_iter().map(|c| (c, path.to_path_buf())).collect())
         }
 
+        fn log_of(
+            &self,
+            _to: &Revision,
+            without: Option<&Revision>,
+            limit: usize,
+        ) -> Result<Vec<oxide_vcs::Commit>, String> {
+            let mut log = self.log(limit)?;
+            log.retain(|c| without != Some(&Revision::Id(c.id.clone())));
+            Ok(log)
+        }
+
+        fn resolve(&self, name: &str) -> Result<String, String> {
+            Ok(name.to_string())
+        }
+
+        fn changed_since(
+            &self,
+            _at: &Revision,
+            _scope: Option<&Path>,
+        ) -> Result<Vec<FileStatus>, String> {
+            self.commit_files("")
+        }
+
+        fn branches(&self) -> Option<&dyn BranchOps> {
+            Some(self)
+        }
+
         fn annotations(&self) -> Option<&dyn oxide_vcs::Annotations> {
             Some(self)
+        }
+    }
+
+    /// One branch, `main`; none can be made.
+    impl BranchOps for Told {
+        fn list(&self) -> Result<Branches, String> {
+            Ok(Branches {
+                current: Some("main".into()),
+                local: vec!["main".into()],
+                ..Default::default()
+            })
+        }
+
+        fn checkout(
+            &self,
+            target: Target,
+            changes: LocalChanges,
+        ) -> Result<oxide_vcs::Checkout, String> {
+            Ok(match (target, changes) {
+                (Target::Local("main"), LocalChanges::Refuse) => {
+                    oxide_vcs::Checkout::WouldOverwrite(vec!["a.txt".into()])
+                }
+                (Target::Local("main"), _) => oxide_vcs::Checkout::Done,
+                _ => return Err("no such branch".into()),
+            })
+        }
+
+        fn checkout_dropping_local(&self, _: &str) -> Result<oxide_vcs::Checkout, String> {
+            Err("can't".into())
+        }
+
+        fn create(&self, _: &oxide_vcs::NewBranch) -> Result<String, String> {
+            Err("can't".into())
+        }
+
+        fn rename(&self, _: &str, _: &str, _: bool) -> Result<(), String> {
+            Err("can't".into())
+        }
+
+        fn delete(&self, _: &str) -> Result<oxide_vcs::DeletedBranch, String> {
+            Err("can't".into())
+        }
+
+        fn restore(&self, _: &oxide_vcs::DeletedBranch) -> Result<(), String> {
+            Err("can't".into())
         }
     }
 
@@ -2283,6 +2405,19 @@ mod tests {
         );
         git.run_index(&a, "Stage", |_, index| index.stage_all(false));
         assert_eq!(result(&mut git), Err(NO_INDEX.to_string()));
+
+        // Its branches: shown, and switched between.
+        assert_eq!(git.branches.current.as_deref(), Some("main"));
+        let checkout = |git: &mut Git, changes| {
+            git.run_branches(&a, "Checkout", move |b| {
+                let done = b.checkout(Target::Local("main"), changes)?.done();
+                done.map(|()| String::new())
+            });
+            result(git)
+        };
+        let refused = checkout(&mut git, LocalChanges::Refuse).unwrap_err();
+        assert!(refused.ends_with("a.txt"), "{refused}");
+        assert!(checkout(&mut git, LocalChanges::Carry).is_ok());
         let _ = std::fs::remove_dir(&empty);
     }
 
