@@ -1,0 +1,11 @@
+[package]
+name = "jj-spike"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# jj through its command line (ADR 0028).
+[dependencies]
+serde_json = "1"
