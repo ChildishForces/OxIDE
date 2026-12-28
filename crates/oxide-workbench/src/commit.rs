@@ -476,7 +476,7 @@ impl ChangesList {
 
     /// The staging area's files (D-655): a file with staged and unstaged
     /// changes is in both groups. Whether anything changed.
-    fn set_stage(&mut self, files: &[oxide_git::stage::StageEntry]) -> bool {
+    fn set_stage(&mut self, files: &[oxide_vcs::StageEntry]) -> bool {
         let mut entries = Vec::new();
         for f in files {
             let mut add = |group: usize, kind: StatusKind| {
@@ -2191,7 +2191,7 @@ impl Commit {
     }
 
     /// The staging area's files (D-655).
-    pub fn set_stage(&self, tree: &mut WidgetTree, files: &[oxide_git::stage::StageEntry]) {
+    pub fn set_stage(&self, tree: &mut WidgetTree, files: &[oxide_vcs::StageEntry]) {
         let Some(ids) = *self.ids.borrow() else {
             return;
         };

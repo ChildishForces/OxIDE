@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use oxide_vcs::{FileStatus, StatusKind};
+use oxide_vcs::{CommitOptions, FileStatus, StatusKind};
 
 /// Run `git args…` in `root`. `Ok` with its output (stdout then stderr)
 /// if it succeeded, else `Err` with its error output.
@@ -116,38 +116,22 @@ pub fn commit(
     )
 }
 
-/// A commit's options (D-651, IntelliJ's Commit Options): amend, sign
-/// off, another author (`Name <email>`, `--author`), and the hooks
-/// skipped (Run Git hooks off: `--no-verify`).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct CommitOptions {
-    pub amend: bool,
-    /// With `amend`, the commit to amend (S24), when not `HEAD`: the
-    /// changes committed, then folded into it with the message.
-    pub amend_target: Option<String>,
-    pub signoff: bool,
-    pub author: Option<String>,
-    pub no_verify: bool,
+/// The older commit to amend, if it's that and not `HEAD`.
+pub(crate) fn older_target(o: &CommitOptions, root: &Path) -> Option<String> {
+    let t = o.amend_target.as_ref().filter(|_| o.amend)?;
+    let head = git(root, &["rev-parse", "HEAD"]).ok()?;
+    let t = git(root, &["rev-parse", "--verify", "-q", t]).ok()?;
+    (t.trim() != head.trim()).then(|| t.trim().to_string())
 }
 
-impl CommitOptions {
-    /// The older commit to amend, if it's that and not `HEAD`.
-    pub fn older_target(&self, root: &Path) -> Option<String> {
-        let t = self.amend_target.as_ref().filter(|_| self.amend)?;
-        let head = git(root, &["rev-parse", "HEAD"]).ok()?;
-        let t = git(root, &["rev-parse", "--verify", "-q", t]).ok()?;
-        (t.trim() != head.trim()).then(|| t.trim().to_string())
-    }
-
-    /// `commit`'s arguments for amending: `--amend` for `HEAD`; for an
-    /// older commit, a commit of its own (allowed empty: only the
-    /// message may change), folded in after.
-    pub fn amend_args(&self, older: &Option<String>) -> &'static [&'static str] {
-        match (self.amend, older) {
-            (true, None) => &["--amend"],
-            (true, Some(_)) => &["--allow-empty"],
-            _ => &[],
-        }
+/// `commit`'s arguments for amending: `--amend` for `HEAD`; for an
+/// older commit, a commit of its own (allowed empty: only the
+/// message may change), folded in after.
+pub(crate) fn amend_args(o: &CommitOptions, older: &Option<String>) -> &'static [&'static str] {
+    match (o.amend, older) {
+        (true, None) => &["--amend"],
+        (true, Some(_)) => &["--allow-empty"],
+        _ => &[],
     }
 }
 
@@ -172,7 +156,7 @@ pub fn commit_with(
     o: &CommitOptions,
 ) -> Result<String, String> {
     let (amend, signoff) = (o.amend, o.signoff);
-    let older = o.older_target(root);
+    let older = older_target(o, root);
     if paths.is_empty() && !amend {
         return Err("No files selected to commit".into());
     }
@@ -199,7 +183,7 @@ pub fn commit_with(
         }
     }
     let mut args = vec!["commit", "-m", message];
-    args.extend(o.amend_args(&older));
+    args.extend(amend_args(o, &older));
     if signoff {
         args.push("--signoff");
     }
@@ -270,7 +254,7 @@ pub fn commit_parts(
     if whole.is_empty() && parts.is_empty() && !o.amend {
         return Err("No files selected to commit".into());
     }
-    let older = o.older_target(root);
+    let older = older_target(o, root);
     let git_dir = git(root, &["rev-parse", "--git-dir"])?;
     let git_dir = {
         let d = PathBuf::from(git_dir.trim());
@@ -309,7 +293,7 @@ pub fn commit_parts(
             )?;
         }
         let mut args = vec!["commit", "-m", message];
-        args.extend(o.amend_args(&older));
+        args.extend(amend_args(o, &older));
         if o.signoff {
             args.push("--signoff");
         }
@@ -889,7 +873,7 @@ mod tests {
             amend_target: Some(first.clone()),
             ..Default::default()
         };
-        assert_eq!(o.older_target(&dir).as_deref(), Some(first.trim()));
+        assert_eq!(older_target(&o, &dir).as_deref(), Some(first.trim()));
         commit_with(&dir, &[dir.join("x")], "first, amended", &o).unwrap();
         assert_eq!(g(&["log", "--format=%s"]), "second\nfirst, amended");
         assert_eq!(g(&["show", "HEAD~1:x"]), "2");
@@ -906,7 +890,7 @@ mod tests {
             amend_target: Some(head),
             ..Default::default()
         };
-        assert_eq!(o.older_target(&dir), None);
+        assert_eq!(older_target(&o, &dir), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

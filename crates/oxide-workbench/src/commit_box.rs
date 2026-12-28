@@ -863,8 +863,8 @@ impl Workbench {
     }
 
     /// The options for the commit about to be made.
-    pub(crate) fn commit_options_now(&self, amend: bool) -> oxide_git::cli::CommitOptions {
-        oxide_git::cli::CommitOptions {
+    pub(crate) fn commit_options_now(&self, amend: bool) -> oxide_vcs::CommitOptions {
+        oxide_vcs::CommitOptions {
             amend,
             signoff: self.settings.bool("git.signoff"),
             author: self.commit_author.clone(),

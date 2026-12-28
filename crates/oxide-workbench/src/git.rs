@@ -21,7 +21,21 @@ use oxide_editor::{ChangeKind, ChangeMarker};
 use oxide_git::{Branches, LineChangeKind, Repo};
 use oxide_ui::Waker;
 use oxide_ui::kit::WidgetId;
-use oxide_vcs::{Changed, FileStatus, NO_LIMIT, Repository, Revision, StatusKind};
+use oxide_vcs::{Changed, FileStatus, Index, NO_LIMIT, Repository, Revision, StatusKind};
+
+/// Said when something needs a staging area and the system has none.
+pub(crate) const NO_INDEX: &str = "This version control system has no staging area";
+
+/// `path`'s text in the current revision; `None` if it isn't there or
+/// isn't text.
+pub(crate) fn current_text(repo: &dyn Repository, path: &Path) -> Option<String> {
+    text_at(repo, path, &Revision::Current)
+}
+
+/// `path`'s text at a revision; `None` if it isn't there or isn't text.
+pub(crate) fn text_at(repo: &dyn Repository, path: &Path, at: &Revision) -> Option<String> {
+    repo.content(path, at, NO_LIMIT).ok()?.into_text()
+}
 
 /// Commits the log loads.
 const LOG_LIMIT: usize = 2_000;
@@ -155,10 +169,10 @@ pub enum Done {
         result: Result<Option<oxide_git::signing::Signature>, String>,
     },
     /// The staging area's state (D-655).
-    StageStatus(Result<Vec<oxide_git::stage::StageEntry>, String>),
+    StageStatus(Result<Vec<oxide_vcs::StageEntry>, String>),
     /// Another root's staging area (S16), merged into one
     /// [`StageStatus`](Self::StageStatus) by [`Git::poll`].
-    RootStageStatus(PathBuf, Result<Vec<oxide_git::stage::StageEntry>, String>),
+    RootStageStatus(PathBuf, Result<Vec<oxide_vcs::StageEntry>, String>),
     /// A file's texts for the three-way view (D-656).
     ThreeWayTexts {
         path: PathBuf,
@@ -607,7 +621,7 @@ pub struct Git {
     other_jobs: Vec<(PathBuf, Sender<Job>)>,
     root_files: HashMap<PathBuf, Vec<FileStatus>>,
     root_ignored: HashMap<PathBuf, Vec<PathBuf>>,
-    root_stage: HashMap<PathBuf, Vec<oxide_git::stage::StageEntry>>,
+    root_stage: HashMap<PathBuf, Vec<oxide_vcs::StageEntry>>,
     root_branches: HashMap<PathBuf, Branches>,
     detected: Vec<PathBuf>,
     mapping: Option<Vec<PathBuf>>,
@@ -732,10 +746,7 @@ impl Git {
                 let mut indexes: HashMap<PathBuf, Option<String>> = HashMap::new();
                 // The current revision, once a status has said it.
                 let mut current: Option<Option<String>> = None;
-                let text_at = |path: &Path, at: Revision| {
-                    let content = vcs.content(path, &at, NO_LIMIT);
-                    content.ok().and_then(|c| c.into_text())
-                };
+                let text_at = |path: &Path, at: Revision| text_at(&*vcs, path, &at);
                 while let Ok(first) = rx.recv() {
                     // Take everything queued: status once, the latest
                     // diff per editor.
@@ -799,8 +810,10 @@ impl Git {
                         // The staging area's state (D-655); the index may
                         // have changed: its texts read again.
                         indexes.clear();
-                        if git.is_some() && staging.load(std::sync::atomic::Ordering::Relaxed) {
-                            let st = oxide_git::stage::status(vcs.root());
+                        if staging.load(std::sync::atomic::Ordering::Relaxed)
+                            && let Some(index) = vcs.index()
+                        {
+                            let st = index.status();
                             let said = match &other {
                                 None => Done::StageStatus(st),
                                 Some(r) => Done::RootStageStatus(r.clone(), st),
@@ -932,12 +945,11 @@ impl Git {
                             .entry(path.clone())
                             .or_insert_with(|| text_at(&path, Revision::Current))
                             .clone();
-                        let staged =
-                            git.is_some() && staging.load(std::sync::atomic::Ordering::Relaxed);
-                        let index = if staged {
+                        let staged = staging.load(std::sync::atomic::Ordering::Relaxed);
+                        let index = if let (true, Some(index)) = (staged, vcs.index()) {
                             indexes
                                 .entry(path.clone())
-                                .or_insert_with(|| oxide_git::stage::index_text(vcs.root(), &path))
+                                .or_insert_with(|| index.text(&path))
                                 .clone()
                         } else {
                             None
@@ -1046,8 +1058,18 @@ impl Git {
         self.primary_root().into_iter().chain(others).collect()
     }
 
+    /// The repository `path` is in: the deepest that holds it.
+    pub fn repository(&self, path: &Path) -> Option<Arc<dyn Repository>> {
+        let root = self.root_of(path)?;
+        if self.primary_root().as_ref() == Some(&root) {
+            return self.vcs.clone();
+        }
+        let other = self.others.iter().find(|r| r.root() == root)?;
+        Some(Arc::new(other.clone()))
+    }
+
     /// The project's own repository's root.
-    fn primary_root(&self) -> Option<PathBuf> {
+    pub(crate) fn primary_root(&self) -> Option<PathBuf> {
         self.vcs.as_ref().map(|r| r.root().to_path_buf())
     }
 
@@ -1096,7 +1118,7 @@ impl Git {
     }
 
     /// Every root's staging area, merged: the primary's first.
-    fn combined_stage(&self) -> Vec<oxide_git::stage::StageEntry> {
+    fn combined_stage(&self) -> Vec<oxide_vcs::StageEntry> {
         let mut out = Vec::new();
         for r in self.roots() {
             if let Some(e) = self.root_stage.get(&r) {
@@ -1361,6 +1383,46 @@ impl Git {
             return;
         };
         self.run_in(root, title, op);
+    }
+
+    /// [`run_at`](Self::run_at), on the repository `path` is in, whichever
+    /// system's it is (ADR 0027).
+    pub fn run_repo(
+        &mut self,
+        path: &Path,
+        title: &str,
+        op: impl FnOnce(&dyn Repository) -> Result<String, String> + Send + 'static,
+    ) {
+        let Some(repo) = self.repository(path) else {
+            return;
+        };
+        let root = repo.root().to_path_buf();
+        self.run_in(root, title, move |_| op(&*repo));
+    }
+
+    /// [`run_repo`](Self::run_repo) on its staging area.
+    pub fn run_index(
+        &mut self,
+        path: &Path,
+        title: &str,
+        op: impl FnOnce(&dyn Repository, &dyn Index) -> Result<(), String> + Send + 'static,
+    ) {
+        self.run_repo(path, title, move |repo| {
+            let index = repo.index().ok_or(NO_INDEX)?;
+            op(repo, index).map(|()| String::new())
+        });
+    }
+
+    /// [`spawn_at`](Self::spawn_at), on the repository `path` is in.
+    pub fn spawn_repo(
+        &mut self,
+        path: &Path,
+        f: impl FnOnce(&dyn Repository) -> Done + Send + 'static,
+    ) {
+        let Some(repo) = self.repository(path) else {
+            return;
+        };
+        self.spawn_at(path, move |_| f(&*repo));
     }
 
     /// [`spawn`](Self::spawn) in `path`'s root (S16).
@@ -1949,6 +2011,7 @@ mod tests {
         root: PathBuf,
         told: std::sync::Mutex<Vec<Changed>>,
         current: std::sync::Mutex<&'static str>,
+        committed: std::sync::Mutex<Vec<(Vec<PathBuf>, String)>>,
     }
 
     impl Repository for Told {
@@ -1982,6 +2045,24 @@ mod tests {
             };
             Ok(oxide_vcs::Content::Text(format!("{rev}\nsame\n")))
         }
+
+        fn commit(
+            &self,
+            files: &[PathBuf],
+            message: &str,
+            _options: &oxide_vcs::CommitOptions,
+        ) -> Result<oxide_vcs::Committed, String> {
+            let mut committed = self.committed.lock().unwrap();
+            committed.push((files.to_vec(), message.to_string()));
+            Ok(oxide_vcs::Committed {
+                said: "done".into(),
+                before: Some(self.current.lock().unwrap().to_string()),
+            })
+        }
+
+        fn revert(&self, _files: &[FileStatus]) -> Result<(), String> {
+            Err("can't".into())
+        }
     }
 
     /// Status, markers and texts work for a system that isn't Git (ADR
@@ -1994,6 +2075,7 @@ mod tests {
             root: root.clone(),
             told: Default::default(),
             current: std::sync::Mutex::new("r1"),
+            committed: Default::default(),
         });
         // A folder of its own: none that a repository holds.
         let empty = std::env::temp_dir().join(format!("oxide-told-{}", std::process::id()));
@@ -2061,6 +2143,29 @@ mod tests {
             all.iter()
                 .any(|d| matches!(d, Done::Text { text: None, .. }))
         );
+
+        // It commits; what it can't do is said, not done some other way.
+        let result = |git: &mut Git| {
+            let all = wait(git, "an operation", |d| matches!(d, Done::Op(..)));
+            all.into_iter()
+                .find_map(|d| match d {
+                    Done::Op(_, result) => Some(result),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let file = a.clone();
+        git.run_repo(&a, "Commit", move |repo| {
+            let made = repo.commit(&[file], "Told", &Default::default())?;
+            Ok(made.said)
+        });
+        assert_eq!(result(&mut git), Ok("done".to_string()));
+        assert_eq!(
+            *told.committed.lock().unwrap(),
+            [(vec![a.clone()], "Told".to_string())]
+        );
+        git.run_index(&a, "Stage", |_, index| index.stage_all(false));
+        assert_eq!(result(&mut git), Err(NO_INDEX.to_string()));
         let _ = std::fs::remove_dir(&empty);
     }
 

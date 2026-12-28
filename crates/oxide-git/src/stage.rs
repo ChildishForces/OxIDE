@@ -6,20 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::cli::{CommitOptions, git};
-use oxide_vcs::StatusKind;
+use oxide_vcs::{CommitOptions, StageEntry, StatusKind};
 
-/// A file's state: what's staged (index against `HEAD`), what isn't
-/// (working tree against the index), or untracked or unmerged.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StageEntry {
-    /// Absolute.
-    pub path: PathBuf,
-    pub staged: Option<StatusKind>,
-    pub unstaged: Option<StatusKind>,
-    pub untracked: bool,
-    pub unmerged: bool,
-}
+use crate::cli::{amend_args, git, older_target};
 
 fn kind(c: u8) -> Option<StatusKind> {
     match c {
@@ -167,12 +156,12 @@ pub fn commit_staged(
     o: &CommitOptions,
     all: bool,
 ) -> Result<String, String> {
-    let older = o.older_target(root);
+    let older = older_target(o, root);
     let mut args = vec!["commit", "-m", message];
     if all {
         args.push("-a");
     }
-    args.extend(o.amend_args(&older));
+    args.extend(amend_args(o, &older));
     if o.signoff {
         args.push("--signoff");
     }

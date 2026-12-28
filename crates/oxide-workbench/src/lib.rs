@@ -2968,7 +2968,7 @@ pub struct Workbench {
     /// The staging area (D-655): whether the windows were last set up for
     /// it, and each file's staged and unstaged state.
     staging_shown: Option<bool>,
-    stage_entries: Vec<oxide_git::stage::StageEntry>,
+    stage_entries: Vec<oxide_vcs::StageEntry>,
     /// The branch the Push dialog is for (`None`: the current one).
     push_local: Option<String>,
     /// What pushing remembers per project: the Push tags mode, and the
@@ -25580,8 +25580,8 @@ impl Workbench {
                 let delete = a.dont_ask.get();
                 self.save_everything(tree);
                 for (root, files) in by_root {
-                    self.git.run_at(&root, "Rollback", move |root| {
-                        oxide_git::cli::rollback(root, &files).map(|_| {
+                    self.git.run_repo(&root, "Rollback", move |repo| {
+                        repo.revert(&files).map(|()| {
                             // Delete local copies of added files (S19).
                             if delete {
                                 for f in files
@@ -35992,9 +35992,8 @@ impl Workbench {
             let tracked = *action == STAGE_ALL_TRACKED;
             self.save_everything(tree);
             for root in self.git.roots() {
-                self.git.run_at(&root, "Stage All", move |root| {
-                    oxide_git::stage::stage_all(root, tracked)
-                });
+                self.git
+                    .run_index(&root, "Stage All", move |_, index| index.stage_all(tracked));
             }
             return true;
         }

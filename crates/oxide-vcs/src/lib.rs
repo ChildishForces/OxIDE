@@ -93,6 +93,46 @@ impl Content {
     }
 }
 
+/// How to make a commit. The default is a plain one, which every system
+/// can make; one asked for something it can't do fails and says so,
+/// rather than leave it out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CommitOptions {
+    /// Replace the current revision instead of adding one.
+    pub amend: bool,
+    /// With `amend`, the commit to amend (S24), when not the current one:
+    /// the changes committed, then folded into it with the message.
+    pub amend_target: Option<String>,
+    pub signoff: bool,
+    /// Another author: `Name <email>`.
+    pub author: Option<String>,
+    /// Skip the hooks (Run Git hooks off).
+    pub no_verify: bool,
+}
+
+/// A commit made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Committed {
+    /// What the system said.
+    pub said: String,
+    /// The id of the revision its changes are against; `None` for the
+    /// first.
+    pub before: Option<String>,
+}
+
+/// A file's state in the staging area ([`Index`]): what's staged (the
+/// index against the current revision), what isn't (the working file
+/// against the index), or untracked or unmerged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageEntry {
+    /// Absolute.
+    pub path: PathBuf,
+    pub staged: Option<StatusKind>,
+    pub unstaged: Option<StatusKind>,
+    pub untracked: bool,
+    pub unmerged: bool,
+}
+
 /// No limit on a file's size ([`Repository::content`]).
 pub const NO_LIMIT: u64 = u64::MAX;
 
@@ -108,6 +148,74 @@ pub trait Repository: Send + Sync {
     /// `path` (absolute) at a revision. A file over `limit` bytes is
     /// [`Content::TooLarge`], found without fetching it.
     fn content(&self, path: &Path, at: &Revision, limit: u64) -> Result<Content, String>;
+
+    /// Commit `files` (absolute) as they are on disk, and nothing else,
+    /// whatever is staged. None, amending: only the message changes.
+    fn commit(
+        &self,
+        files: &[PathBuf],
+        message: &str,
+        options: &CommitOptions,
+    ) -> Result<Committed, String>;
+
+    /// Put files back as they are in the current revision. An added file
+    /// isn't one any more, but stays on disk.
+    fn revert(&self, files: &[FileStatus]) -> Result<(), String>;
+
+    /// Committing part of a file's changes, if the system can.
+    fn partial(&self) -> Option<&dyn PartialCommits> {
+        None
+    }
+
+    /// The staging area, if the system has one that keeps the text staged.
+    fn index(&self) -> Option<&dyn Index> {
+        None
+    }
+}
+
+/// Commits of files whose text isn't what's on disk
+/// ([`Repository::partial`]).
+pub trait PartialCommits {
+    /// Commit `whole` as on disk and each of `parts` as given (its bytes),
+    /// and nothing else. The working files aren't touched.
+    fn commit_parts(
+        &self,
+        whole: &[PathBuf],
+        parts: &[(PathBuf, Vec<u8>)],
+        message: &str,
+        options: &CommitOptions,
+    ) -> Result<Committed, String>;
+}
+
+/// A staging area: each file's text for the next commit, apart from the
+/// disk's ([`Repository::index`]).
+pub trait Index {
+    /// Every changed file's staged and unstaged state.
+    fn status(&self) -> Result<Vec<StageEntry>, String>;
+
+    /// A file's staged text, with `\n` line ends; `None` if it isn't in the
+    /// index or isn't text.
+    fn text(&self, path: &Path) -> Option<String>;
+
+    /// Stage `bytes` as the file's content.
+    fn set(&self, path: &Path, bytes: &[u8]) -> Result<(), String>;
+
+    /// Stage files as they are on disk, deletions too.
+    fn stage(&self, paths: &[PathBuf]) -> Result<(), String>;
+
+    /// Stage every change; with `tracked_only`, not new files.
+    fn stage_all(&self, tracked_only: bool) -> Result<(), String>;
+
+    /// Put files' staged state back to the current revision's.
+    fn unstage(&self, paths: &[PathBuf]) -> Result<(), String>;
+
+    /// Commit what's staged; with `all`, every tracked change instead.
+    fn commit(
+        &self,
+        message: &str,
+        options: &CommitOptions,
+        all: bool,
+    ) -> Result<Committed, String>;
 }
 
 #[cfg(test)]

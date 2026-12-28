@@ -25,6 +25,7 @@ use oxide_editor::EditorView;
 use oxide_lsp::{Diagnostic, Severity};
 use oxide_ui::kit::widgets::{Dialog, Panel};
 use oxide_ui::kit::{Action, WidgetId, WidgetTree};
+use oxide_vcs::{CommitOptions, Committed, Repository, Revision};
 
 use crate::commit::ChecksRow;
 use crate::profile::CheckFailure;
@@ -182,8 +183,9 @@ pub struct CheckRun {
     /// The commit to make after (`None`: they run after the commit).
     req: Option<CommitRequest>,
     files: Vec<PathBuf>,
-    /// The revision the commit's changes are against (TODO's old text).
-    base: String,
+    /// The revision the commit's changes are against (TODO's old text);
+    /// `None` for the first.
+    base: Option<Revision>,
     stage: Stage,
     since: Instant,
     reformat: bool,
@@ -214,15 +216,9 @@ pub struct CheckRun {
 /// checks wait for `base`, which only its own commit sets.
 pub struct Committing {
     files: Vec<PathBuf>,
-    /// Once it's made: the revision its changes are against.
-    base: Arc<OnceLock<String>>,
-}
-
-/// The revision before the commit just made in `root`, by the commit's
-/// own id: `HEAD` may move on before it's read.
-fn base_of_commit(root: &Path) -> String {
-    let head = oxide_git::cli::git(root, &["rev-parse", "HEAD"]);
-    format!("{}~1", head.as_deref().unwrap_or("HEAD").trim())
+    /// Once it's made: the id of the revision its changes are against
+    /// (`None`: the first).
+    base: Arc<OnceLock<Option<String>>>,
 }
 
 impl CheckRun {
@@ -291,7 +287,7 @@ impl Workbench {
             id: self.next_check_run(),
             req: Some(req),
             files,
-            base: "HEAD".into(),
+            base: Some(Revision::Current),
             stage: Stage::Opening,
             since: Instant::now(),
             reformat,
@@ -315,8 +311,9 @@ impl Workbench {
     /// The last commit started, once it's made: its files, and the
     /// revision its changes are against. `None` while it's being made,
     /// whatever other commit has just ended.
-    pub(crate) fn committed(&mut self) -> Option<(Vec<PathBuf>, String)> {
+    pub(crate) fn committed(&mut self) -> Option<(Vec<PathBuf>, Option<Revision>)> {
         let base = self.committing.as_ref()?.base.get()?.clone();
+        let base = base.map(Revision::Id);
         Some((self.committing.take()?.files, base))
     }
 
@@ -348,7 +345,7 @@ impl Workbench {
         &mut self,
         tree: &mut WidgetTree,
         files: Vec<PathBuf>,
-        base: String,
+        base: Option<Revision>,
     ) {
         let s = &self.settings;
         if !s.bool("commit.postpone_slow_checks") || self.check_run.is_some() {
@@ -674,9 +671,11 @@ impl Workbench {
                         .map(|p| (p.clone(), self.todo_comments(p)))
                         .collect();
                     let (id, base) = (run.id, run.base.clone());
-                    self.git.spawn(move |root| {
-                        git::Done::TodoChecked(id, find_todos(root, &base, &jobs))
-                    });
+                    if let Some(root) = self.git.primary_root() {
+                        self.git.spawn_repo(&root, move |repo| {
+                            git::Done::TodoChecked(id, find_todos(repo, base.as_ref(), &jobs))
+                        });
+                    }
                     run.stage = Stage::TodoWaiting;
                     return true;
                 }
@@ -1024,7 +1023,7 @@ impl Workbench {
         // Several Git roots (S16): each root's files committed there, with
         // the same message (and, Commit and Push, the other roots pushed
         // after; the primary's push is the Push dialog's).
-        let primary = self.git.repo.as_ref().map(|r| r.root().to_path_buf());
+        let primary = self.git.primary_root();
         let mut by_root: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
         for f in &files {
             let root = self.git.root_of(f).or(primary.clone());
@@ -1034,64 +1033,58 @@ impl Workbench {
                 None => by_root.push((root, vec![f.clone()])),
             }
         }
-        // With the staging area, each root's index is committed there.
-        if by_root.iter().any(|(r, _)| Some(r) != primary.as_ref()) {
-            let push = title == "Commit and Push";
-            let has_primary = by_root.iter().any(|(r, _)| Some(r) == primary.as_ref());
-            for (root, files) in by_root {
-                let is_primary = Some(&root) == primary.as_ref();
-                let (message, options, made) = (message.clone(), options.clone(), made.clone());
-                let parts: Vec<_> = parts
-                    .iter()
-                    .filter(|(p, _)| files.contains(p))
-                    .cloned()
-                    .collect();
-                self.git.run_at(&root, title, move |root| {
-                    let out = if let Some(all) = stage {
-                        oxide_git::stage::commit_staged(root, &message, &options, all)?
-                    } else if parts.is_empty() {
-                        oxide_git::cli::commit_with(root, &files, &message, &options)?
-                    } else {
-                        commit_partly(root, &files, &parts, &message, &options)?
-                    };
-                    // The checks read the primary root's old texts.
-                    if is_primary {
-                        let _ = made.set(base_of_commit(root));
-                    } else if !has_primary {
-                        let _ = made.set("HEAD~1".into());
-                    }
-                    if push && !is_primary {
-                        oxide_git::cli::push(root)?;
-                    }
-                    Ok(out.lines().next().unwrap_or("").to_string())
-                });
-            }
-            return;
+        // No files (only the message amended): the primary's.
+        if by_root.is_empty() {
+            by_root.extend(primary.clone().map(|p| (p, Vec::new())));
         }
-        self.git.run(title, move |root| {
-            let out = if let Some(all) = stage {
-                oxide_git::stage::commit_staged(root, &message, &options, all)?
-            } else if parts.is_empty() {
-                oxide_git::cli::commit_with(root, &files, &message, &options)?
-            } else {
-                commit_partly(root, &files, &parts, &message, &options)?
-            };
-            let _ = made.set(base_of_commit(root));
-            Ok(out.lines().next().unwrap_or("").to_string())
-        });
+        let push = title == "Commit and Push";
+        let has_primary = by_root.iter().any(|(r, _)| Some(r) == primary.as_ref());
+        for (root, files) in by_root {
+            let is_primary = Some(&root) == primary.as_ref();
+            let (message, options, made) = (message.clone(), options.clone(), made.clone());
+            let parts: Vec<_> = parts
+                .iter()
+                .filter(|(p, _)| files.contains(p))
+                .cloned()
+                .collect();
+            self.git.run_repo(&root, title, move |repo| {
+                // With the staging area, each root's index is committed.
+                let commit = if let Some(all) = stage {
+                    let index = repo.index().ok_or(git::NO_INDEX)?;
+                    index.commit(&message, &options, all)?
+                } else if parts.is_empty() {
+                    repo.commit(&files, &message, &options)?
+                } else {
+                    commit_partly(repo, &files, &parts, &message, &options)?
+                };
+                // The checks read the primary root's old texts.
+                if is_primary {
+                    let _ = made.set(commit.before);
+                } else if !has_primary {
+                    let _ = made.set(None);
+                }
+                if push && !is_primary {
+                    oxide_git::cli::push(repo.root())?;
+                }
+                Ok(commit.said.lines().next().unwrap_or("").to_string())
+            });
+        }
     }
 }
 
 /// A commit with files only partly ticked (D-653), off the UI thread:
-/// each one's text to commit is `HEAD`'s with what's ticked of its
+/// each one's text to commit is the current revision's with what's ticked of its
 /// changes, in the file's own line ends; the rest go whole.
 fn commit_partly(
-    root: &Path,
+    repo: &dyn Repository,
     files: &[PathBuf],
     parts: &[(PathBuf, crate::partial::Selection)],
     message: &str,
-    options: &oxide_git::cli::CommitOptions,
-) -> Result<String, String> {
+    options: &CommitOptions,
+) -> Result<Committed, String> {
+    let partial = repo
+        .partial()
+        .ok_or("This version control system can't commit part of a file")?;
     let mut whole = Vec::new();
     let mut contents = Vec::new();
     for f in files {
@@ -1099,7 +1092,7 @@ fn commit_partly(
             whole.push(f.clone());
             continue;
         };
-        let head = oxide_git::cli::text_at_rev(root, "HEAD", f).unwrap_or_default();
+        let head = git::current_text(repo, f).unwrap_or_default();
         let (now, format) =
             oxide_text::read_text(f).map_err(|e| format!("can't read {}: {e}", f.display()))?;
         let text = crate::partial::content(&head, &now, sel);
@@ -1108,7 +1101,7 @@ fn commit_partly(
         }
         contents.push((f.clone(), oxide_text::encode(&text, &format)));
     }
-    oxide_git::cli::commit_parts(root, &whole, &contents, message, options)
+    partial.commit_parts(&whole, &contents, message, options)
 }
 
 /// A profile check failed (`RustfmtCheckinFactory.showErrorMessage`):
@@ -1137,14 +1130,18 @@ fn ask_commit_anyway(
 
 /// Check TODO's work, off the UI thread: each file's items sorted
 /// against `base`.
-pub fn find_todos(root: &Path, base: &str, jobs: &[(PathBuf, todo::Comments)]) -> TodoFound {
+pub fn find_todos(
+    repo: &dyn Repository,
+    base: Option<&Revision>,
+    jobs: &[(PathBuf, todo::Comments)],
+) -> TodoFound {
     let mut out = TodoFound::default();
     for (path, comments) in jobs {
         let Ok((new, _)) = oxide_text::read_text(path) else {
             out.skipped += 1;
             continue;
         };
-        let old = oxide_git::cli::text_at_rev(root, base, path);
+        let old = base.and_then(|at| git::text_at(repo, path, at));
         let sorted = todo::sort(old.as_deref(), &new, comments);
         let lines: Vec<&str> = new.split('\n').collect();
         let utf16 = |line: usize, byte: usize| -> u32 {
