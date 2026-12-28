@@ -8,7 +8,9 @@
 //! was made (so a push in the seconds before the run isn't what gets merged).
 //! It then approves that commit as `github-actions[bot]`, standing in for the
 //! review `main`'s ruleset requires, waits for the ruleset's required checks
-//! on it, and squash-merges exactly that commit. If anything fails, the
+//! on it, and merges exactly that commit: squashed, or with a merge commit
+//! while another open pull request shares its commits (a stack), which a
+//! squash would leave in conflict (D-1798480300). If anything fails, the
 //! head moves or the checks fail, it dismisses the approval again, so it
 //! never counts for anything but the commit the admin asked for. After the
 //! merge it starts PR Checks on `main`, which a merge made with the
@@ -136,13 +138,9 @@ impl Context {
             return Err(e);
         }
         match self.merge_when_green(&pr) {
-            Ok(merged) => {
+            Ok((method, merged)) => {
                 self.react("rocket");
-                self.reply(&format!(
-                    "Squash-merged {} as {}.",
-                    short(&pr.sha),
-                    short(&merged)
-                ));
+                self.reply(&method.report(&pr.sha, &merged));
                 // The merge was made with the workflow's token, which starts
                 // no workflows: start main's PR Checks run (D-1164).
                 if let Err(e) = output(Command::new("gh").args([
@@ -167,8 +165,8 @@ impl Context {
     }
 
     /// Waits for the required checks on the approved commit, then merges
-    /// exactly it; returns the merge's commit.
-    fn merge_when_green(&self, pr: &PullRequest) -> Result<String> {
+    /// exactly it; returns how, and the merge's commit.
+    fn merge_when_green(&self, pr: &PullRequest) -> Result<(Method, String)> {
         let required = self.required_checks(&pr.base)?;
         let started = Instant::now();
         loop {
@@ -201,12 +199,15 @@ impl Context {
                 Checks::Pending => std::thread::sleep(POLL),
             }
         }
+        // Asked only now: a pull request may have been stacked on this one
+        // while its checks ran.
+        let method = Method::for_stack(self.stacked_with()?);
         let merged = self.api(&[
             "--method",
             "PUT",
             &format!("repos/{}/pulls/{}/merge", self.repo, self.pr),
             "-f",
-            "merge_method=squash",
+            &format!("merge_method={}", method.name()),
             "-f",
             &format!("sha={}", pr.sha),
             "-f",
@@ -214,7 +215,41 @@ impl Context {
             "--jq",
             ".sha",
         ])?;
-        Ok(merged.trim().to_string())
+        Ok((method, merged.trim().to_string()))
+    }
+
+    /// The other open pull requests that share commits with this one: those
+    /// built on it, or that it's built on.
+    fn stacked_with(&self) -> Result<Vec<u64>> {
+        let open = self.api(&[
+            "--paginate",
+            &format!("repos/{}/pulls?state=open&per_page=100", self.repo),
+            "--jq",
+            ".[].number",
+        ])?;
+        let ours = self.commits(self.pr)?;
+        let mut others = Vec::new();
+        for number in open.split_whitespace() {
+            let number = number
+                .parse()
+                .map_err(|_| format!("{number:?} isn't a pull request's number"))?;
+            if number != self.pr {
+                others.push((number, self.commits(number)?));
+            }
+        }
+        Ok(sharing(&ours, &others))
+    }
+
+    /// A pull request's commits that its base doesn't have (GitHub lists
+    /// the first 250).
+    fn commits(&self, pr: u64) -> Result<Vec<String>> {
+        let shas = self.api(&[
+            "--paginate",
+            &format!("repos/{}/pulls/{pr}/commits?per_page=100", self.repo),
+            "--jq",
+            ".[].sha",
+        ])?;
+        Ok(shas.split_whitespace().map(String::from).collect())
     }
 
     /// Dismisses the workflow's approvals on the pull request.
@@ -329,6 +364,59 @@ impl Context {
     fn api(&self, args: &[&str]) -> Result<String> {
         output(Command::new("gh").arg("api").args(args))
     }
+}
+
+/// How a pull request is merged.
+#[derive(Debug, PartialEq)]
+enum Method {
+    /// One commit on `main`.
+    Squash,
+    /// A merge commit, keeping the commits these open pull requests share
+    /// with it: squashed, their copies would conflict with `main`'s.
+    Merge(Vec<u64>),
+}
+
+impl Method {
+    fn for_stack(stacked: Vec<u64>) -> Method {
+        if stacked.is_empty() {
+            Method::Squash
+        } else {
+            Method::Merge(stacked)
+        }
+    }
+
+    /// GitHub's `merge_method`.
+    fn name(&self) -> &'static str {
+        match self {
+            Method::Squash => "squash",
+            Method::Merge(_) => "merge",
+        }
+    }
+
+    /// The reply once it's merged.
+    fn report(&self, head: &str, merged: &str) -> String {
+        let (head, merged) = (short(head), short(merged));
+        match self {
+            Method::Squash => format!("Squash-merged {head} as {merged}."),
+            Method::Merge(stacked) => {
+                let stacked: Vec<String> = stacked.iter().map(|n| format!("#{n}")).collect();
+                format!(
+                    "Merged {head} as {merged}, with a merge commit: open pull requests share its \
+                     commits ({}), and a squash would leave them in conflict.",
+                    stacked.join(", ")
+                )
+            }
+        }
+    }
+}
+
+/// The pull requests in `others` with any of the commits `ours`.
+fn sharing(ours: &[String], others: &[(u64, Vec<String>)]) -> Vec<u64> {
+    others
+        .iter()
+        .filter(|(_, commits)| commits.iter().any(|c| ours.contains(c)))
+        .map(|(number, _)| *number)
+        .collect()
 }
 
 struct PullRequest {
@@ -524,6 +612,25 @@ mod tests {
         assert!(pr.refusal().is_none());
         let draft = PullRequest::parse("open\ntrue\na\nb\nc\nmain\nt").unwrap();
         assert!(draft.refusal().is_some());
+    }
+
+    #[test]
+    fn a_stack_is_merged_with_a_merge_commit_and_the_rest_squashed() {
+        let shas = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        // 2 is built on 1, which gained `d` since; 3 is on its own.
+        let (one, two, three) = (shas("a d"), shas("a b"), shas("c"));
+        let of_one = sharing(&one, &[(2, two.clone()), (3, three.clone())]);
+        assert_eq!(of_one, [2]);
+        assert_eq!(Method::for_stack(of_one).name(), "merge");
+        // 1 merged, so no longer open: the last of the stack is squashed.
+        let of_two = sharing(&two, &[(3, three)]);
+        assert_eq!(Method::for_stack(of_two), Method::Squash);
+        assert_eq!(Method::Squash.name(), "squash");
+        assert!(
+            Method::Merge(vec![2, 5])
+                .report("abc1234def", "1234567890")
+                .starts_with("Merged abc1234 as 1234567, with a merge commit: open pull requests share its commits (#2, #5)")
+        );
     }
 
     #[test]
