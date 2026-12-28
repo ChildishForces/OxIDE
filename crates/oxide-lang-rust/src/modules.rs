@@ -397,8 +397,11 @@ mod tests {
 
     #[test]
     fn a_crates_modules() {
-        let dir =
-            std::env::temp_dir().join(format!("oxide-modules-{:?}", std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-modules-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src/net")).unwrap();
         std::fs::write(
