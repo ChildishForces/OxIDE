@@ -1064,7 +1064,7 @@ impl Workbench {
                     let _ = made.set(None);
                 }
                 if push && !is_primary {
-                    oxide_git::cli::push(repo.root())?;
+                    git::remote(repo)?.push_current()?;
                 }
                 Ok(commit.said.lines().next().unwrap_or("").to_string())
             });

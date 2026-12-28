@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use oxide_vcs::{
     Annotations, Blame, BlameOptions, BranchOps, Branches, Changed, Checkout, Commit,
     CommitOptions, Committed, Content, DeletedBranch, FileStatus, Index, LineCommits, LineHistory,
-    LocalChanges, LogQuery, NewBranch, PartialCommits, Ref, Repository, Revision, StageEntry,
-    Status, Target,
+    LocalChanges, LogQuery, NewBranch, PartialCommits, PushError, PushInfo, PushRequest, Ref,
+    Remote, Repository, Revision, StageEntry, Status, Target, UpdateMethod, UpdateOptions, Updated,
 };
 
-use crate::{Repo, blame, branch_ops, cli, err, history, stage};
+use crate::{Repo, blame, branch_ops, cli, err, history, push, stage};
 
 /// Said for a file outside the repository.
 const OUTSIDE: &str = "not in the repository";
@@ -163,6 +163,10 @@ impl Repository for Repo {
         Some(self)
     }
 
+    fn remote(&self) -> Option<&dyn Remote> {
+        Some(self)
+    }
+
     fn line_history(&self) -> Option<&dyn LineHistory> {
         Some(self)
     }
@@ -238,6 +242,57 @@ impl BranchOps for Repo {
 
     fn restore(&self, branch: &DeletedBranch) -> Result<(), String> {
         branch_ops::restore_branch(&self.root, branch).map(drop)
+    }
+}
+
+impl Remote for Repo {
+    fn fetch(&self) -> Result<String, String> {
+        cli::fetch(&self.root)
+    }
+
+    fn incoming_conflicts(&self) -> Vec<PathBuf> {
+        branch_ops::incoming_conflicts(&self.root)
+    }
+
+    fn update(&self, options: &UpdateOptions) -> Result<Updated, String> {
+        branch_ops::update_project(&self.root, options.method, options.shelf.as_deref())
+    }
+
+    fn pull(&self) -> Result<String, String> {
+        cli::pull(&self.root)
+    }
+
+    fn update_branch(&self, name: &str) -> Result<String, String> {
+        branch_ops::update_branch(&self.root, name)
+    }
+
+    fn outgoing(
+        &self,
+        branch: Option<&str>,
+        remote: Option<&str>,
+        target: Option<&str>,
+    ) -> Result<PushInfo, String> {
+        push::info(&self.root, branch, remote, target)
+    }
+
+    fn push(&self, request: &PushRequest) -> Result<String, PushError> {
+        push::push(&self.root, request)
+    }
+
+    fn push_current(&self) -> Result<String, String> {
+        cli::push(&self.root)
+    }
+
+    fn update_and_push(
+        &self,
+        request: &PushRequest,
+        method: UpdateMethod,
+    ) -> Result<String, PushError> {
+        push::update_and_push(&self.root, request, method)
+    }
+
+    fn delete_branch(&self, remote_branch: &str) -> Result<String, String> {
+        branch_ops::delete_remote(&self.root, remote_branch)
     }
 }
 
@@ -632,6 +687,95 @@ mod tests {
         assert_eq!(git.resolve("main"), git.resolve("origin/main"));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&up);
+    }
+
+    /// A server through the interface: what's new fetched, a branch that
+    /// isn't current updated, a push told what it would send, rejected,
+    /// then made after an update; a branch deleted there.
+    #[test]
+    fn a_server_through_the_interface() {
+        let (dir, _) = repo();
+        let (up, work) = (dir.with_extension("up"), dir.with_extension("work"));
+        let folder = |p: &Path| p.to_string_lossy().into_owned();
+        let _ = std::fs::remove_dir_all(&up);
+        let _ = std::fs::remove_dir_all(&work);
+        let g = |d: &Path, args: &[&str]| cli::git(d, args).unwrap();
+        g(&dir, &["clone", "-q", "--bare", ".", &folder(&up)]);
+        g(&dir, &["remote", "add", "origin", &folder(&up)]);
+        g(&dir, &["push", "-q", "-u", "origin", "main"]);
+        g(&dir, &["clone", "-q", &folder(&up), &folder(&work)]);
+        for (key, value) in [("user.name", "Me"), ("user.email", "m@example.com")] {
+            g(&work, &["config", key, value]);
+        }
+        let git = Repo::discover(&work).unwrap();
+        let work = git.root().to_path_buf();
+        let repo: &dyn Repository = &git;
+        let remote = repo.remote().unwrap();
+        let theirs = |text: &str| {
+            std::fs::write(dir.join("a.txt"), text).unwrap();
+            g(&dir, &["commit", "-qam", text.trim()]);
+            g(&dir, &["push", "-q"]);
+        };
+
+        // Fetched: the working file stays; both sides' changes named.
+        theirs("theirs\n");
+        std::fs::write(work.join("a.txt"), "mine\n").unwrap();
+        remote.fetch().unwrap();
+        assert_eq!(remote.incoming_conflicts(), [work.join("a.txt")]);
+        g(&work, &["checkout", "-q", "a.txt"]);
+        assert!(remote.incoming_conflicts().is_empty());
+
+        // Updated where it isn't current.
+        g(&work, &["switch", "-qc", "side"]);
+        remote.update_branch("main").unwrap();
+        assert_eq!(repo.resolve("main"), repo.resolve("origin/main"));
+        assert!(remote.update_branch("side").is_err());
+
+        // A new branch pushed, and deleted there.
+        let info = remote.outgoing(None, None, None).unwrap();
+        assert_eq!((info.target.as_str(), info.has_upstream), ("side", false));
+        let request = |info: &PushInfo| PushRequest {
+            remote: info.remote.clone().unwrap(),
+            branch: info.branch.clone().unwrap(),
+            target: info.target.clone(),
+            set_upstream: !info.has_upstream,
+            force: None,
+            tags: None,
+            no_verify: false,
+        };
+        remote.push(&request(&info)).unwrap();
+        assert!(repo.resolve("origin/side").is_ok());
+        remote.delete_branch("origin/side").unwrap();
+        assert!(repo.resolve("origin/side").is_err());
+
+        // Rejected, then pushed on top of theirs.
+        g(&work, &["switch", "-q", "main"]);
+        std::fs::write(work.join("src/b.txt"), "mine\n").unwrap();
+        g(&work, &["commit", "-qam", "Mine"]);
+        theirs("theirs again\n");
+        let info = remote.outgoing(None, None, None).unwrap();
+        assert_eq!(info.commits.len(), 1);
+        let push = request(&info);
+        assert!(matches!(remote.push(&push), Err(PushError::Rejected(_))));
+        remote.update_and_push(&push, UpdateMethod::Rebase).unwrap();
+        assert_eq!(repo.resolve("main"), repo.resolve("origin/main"));
+
+        // Update says what arrived; pull does the same without saying.
+        g(&dir, &["pull", "-q"]);
+        theirs("once more\n");
+        let updated = remote.update(&UpdateOptions::default()).unwrap();
+        assert_eq!(updated.commits.len(), 1);
+        assert_eq!(updated.files[0].path, work.join("a.txt"));
+        theirs("and again\n");
+        remote.pull().unwrap();
+        assert_eq!(repo.resolve("main"), repo.resolve("origin/main"));
+        std::fs::write(work.join("src/b.txt"), "last\n").unwrap();
+        g(&work, &["commit", "-qam", "Last"]);
+        remote.push_current().unwrap();
+        assert_eq!(repo.resolve("main"), repo.resolve("origin/main"));
+        for d in [&dir, &up, &work] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     /// The first commit is on nothing.

@@ -11,7 +11,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use oxide_git::push::{PushInfo, PushRequest, TagMode};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Size, Style};
 use oxide_ui::kit::widgets::{
     Button, ContextMenu, Dialog, Label, ListView, MenuEntry, MenuRow, Panel, PopUpButton,
@@ -19,6 +18,7 @@ use oxide_ui::kit::widgets::{
 };
 use oxide_ui::kit::{OverlayOptions, Placement, WidgetId, WidgetTree};
 use oxide_ui::theme;
+use oxide_vcs::{PushInfo, PushRequest, Repository, TagMode};
 
 /// Each outgoing commit's files: (status letter, path in the repository).
 pub type CommitFiles = HashMap<String, Vec<(char, String)>>;
@@ -33,31 +33,32 @@ pub struct Loaded {
 }
 
 /// Read what a push to `remote`'s `target` would send (`None`s: the
-/// branch's own), its commits' files, and GitHub's rules if `github`.
+/// branch's own), its commits' files, and GitHub's rules if `github` (a Git
+/// repository's).
 pub fn load(
-    root: &std::path::Path,
+    repo: &dyn Repository,
     local: Option<&str>,
     remote: Option<&str>,
     target: Option<&str>,
     github: bool,
 ) -> Result<Loaded, String> {
-    let info = oxide_git::push::info(root, local, remote, target)?;
+    let info = crate::git::remote(repo)?.outgoing(local, remote, target)?;
     let mut files = CommitFiles::new();
     for c in &info.commits {
-        let f = oxide_git::cli::commit_files(root, &c.id).unwrap_or_default();
+        let f = repo.commit_files(&c.id).unwrap_or_default();
         files.insert(
             c.id.clone(),
             f.into_iter()
                 .map(|f| {
                     // From the repository's folder, as the dialog lists them.
-                    let p = f.path.strip_prefix(root).unwrap_or(&f.path);
+                    let p = f.path.strip_prefix(repo.root()).unwrap_or(&f.path);
                     (f.kind.letter(), p.to_string_lossy().into_owned())
                 })
                 .collect(),
         );
     }
     let github = match (&info.remote, github) {
-        (Some(r), true) => oxide_git::push::github_protected(root, r),
+        (Some(r), true) => oxide_git::push::github_protected(repo.root(), r),
         _ => Vec::new(),
     };
     Ok(Loaded {
@@ -65,6 +66,28 @@ pub fn load(
         files,
         github,
     })
+}
+
+/// Whether `branch` (a remote branch's name, without its remote) is
+/// protected by `patterns` (IntelliJ's: each a whole-name regular
+/// expression; an invalid one is skipped).
+pub(crate) fn is_protected(branch: &str, patterns: &[String]) -> bool {
+    patterns.iter().any(|p| {
+        let p = p.trim();
+        !p.is_empty()
+            && regex::Regex::new(&format!("^(?:{p})$")).is_ok_and(|re| re.is_match(branch))
+    })
+}
+
+/// The protected branch patterns a setting holds: comma- or
+/// semicolon-separated, IntelliJ's field's way.
+pub(crate) fn patterns(setting: &str) -> Vec<String> {
+    setting
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// What the dialog asks.
@@ -569,6 +592,17 @@ mod tests {
             summary: summary.into(),
             message: summary.into(),
         }
+    }
+
+    #[test]
+    fn protected_branches() {
+        let p = patterns("master, main; release/.*");
+        assert!(is_protected("main", &p) && is_protected("release/1.0", &p));
+        assert!(!is_protected("main2", &p) && !is_protected("feature", &p));
+        assert!(
+            !is_protected("x", &patterns("[")),
+            "an invalid pattern is skipped"
+        );
     }
 
     /// The dialog (D-650): its title and target; the target edited asks

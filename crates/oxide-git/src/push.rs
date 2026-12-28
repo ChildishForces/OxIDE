@@ -2,53 +2,20 @@
 //! current branch would send and where (`PushInfo`), the push itself
 //! with its options (`push`: a target branch, upstream, force with lease,
 //! tags, hooks), a rejection told apart from other failures, and
-//! protected branches (`is_protected`, and GitHub's rules through `gh`).
+//! GitHub's rules for protected branches (through `gh`).
 
 use std::path::Path;
 use std::process::Command;
 
+use oxide_vcs::{PushError, PushInfo, PushRequest, TagMode, UpdateMethod};
+
 use crate::cli::git;
 
-/// IntelliJ's Push tags modes (`GitPushTagMode`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TagMode {
-    /// All (`--tags`).
-    All,
-    /// Current Branch (`--follow-tags`).
-    Follow,
-}
-
-impl TagMode {
-    pub fn argument(self) -> &'static str {
-        match self {
-            TagMode::All => "--tags",
-            TagMode::Follow => "--follow-tags",
-        }
+fn tags_argument(mode: TagMode) -> &'static str {
+    match mode {
+        TagMode::All => "--tags",
+        TagMode::Follow => "--follow-tags",
     }
-}
-
-/// What pushing the current branch would do.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct PushInfo {
-    /// The current branch (none: a detached `HEAD`).
-    pub branch: Option<String>,
-    /// The remotes, by name, and the one pushed to.
-    pub remotes: Vec<String>,
-    pub remote: Option<String>,
-    /// The branch pushed to there (the upstream's, else the same name).
-    pub target: String,
-    /// The branch has an upstream (else pushing sets it, as IntelliJ's
-    /// "New" target does).
-    pub has_upstream: bool,
-    /// The target exists at the remote (as last fetched).
-    pub target_exists: bool,
-    /// The commits pushed, newest first.
-    pub commits: Vec<crate::Commit>,
-    /// The remote's commits the branch hasn't (as last fetched): a push
-    /// would be rejected.
-    pub diverged: usize,
-    /// The repository has a `pre-push` hook (the Run Git hooks option).
-    pub pre_push_hook: bool,
 }
 
 /// What pushing `local` (`None`: the current branch) to `remote`'s
@@ -151,30 +118,6 @@ fn hooks_dir(root: &Path) -> Option<std::path::PathBuf> {
     Some(if d.is_absolute() { d } else { root.join(d) })
 }
 
-/// A push of the current branch, as the dialog's choices say.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PushRequest {
-    pub remote: String,
-    pub branch: String,
-    pub target: String,
-    /// Set the upstream (a branch without one, IntelliJ's "New").
-    pub set_upstream: bool,
-    /// Force, with `--force-with-lease` (IntelliJ's default) or `--force`.
-    pub force: Option<bool>,
-    pub tags: Option<TagMode>,
-    /// Skip the hooks (Run Git hooks off: `--no-verify`).
-    pub no_verify: bool,
-}
-
-/// Why a push failed.
-#[derive(Clone, Debug, PartialEq)]
-pub enum PushError {
-    /// The remote has commits the branch hasn't (`[rejected]`, fetch
-    /// first or non-fast-forward): IntelliJ's Push Rejected.
-    Rejected(String),
-    Other(String),
-}
-
 /// The arguments `push` runs `git` with.
 pub fn push_args(r: &PushRequest) -> Vec<String> {
     let mut a = vec!["push".to_string(), "--porcelain".to_string()];
@@ -187,7 +130,7 @@ pub fn push_args(r: &PushRequest) -> Vec<String> {
         a.push("--set-upstream".into());
     }
     if let Some(t) = r.tags {
-        a.push(t.argument().into());
+        a.push(tags_argument(t).into());
     }
     if r.no_verify {
         a.push("--no-verify".into());
@@ -235,28 +178,6 @@ fn summary(out: &str, r: &PushRequest) -> String {
     } else {
         format!("Pushed {} to {to}", r.branch)
     }
-}
-
-/// Whether `branch` (a remote branch's name, without its remote) is
-/// protected by `patterns` (IntelliJ's: each a whole-name regular
-/// expression; an invalid one is skipped).
-pub fn is_protected(branch: &str, patterns: &[String]) -> bool {
-    patterns.iter().any(|p| {
-        let p = p.trim();
-        !p.is_empty()
-            && regex::Regex::new(&format!("^(?:{p})$")).is_ok_and(|re| re.is_match(branch))
-    })
-}
-
-/// The protected branch patterns a setting holds: comma- or
-/// semicolon-separated, IntelliJ's field's way.
-pub fn patterns(setting: &str) -> Vec<String> {
-    setting
-        .split([',', ';'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 /// GitHub's protected branches for `remote`'s repository (IntelliJ's
@@ -307,16 +228,19 @@ pub fn github_repo(url: &str) -> Option<String> {
 
 /// After a rejection, update the branch from its target (IntelliJ's
 /// Merge or Rebase in Push Rejected), then push again.
-pub fn update_and_push(root: &Path, r: &PushRequest, rebase: bool) -> Result<String, PushError> {
+pub fn update_and_push(
+    root: &Path,
+    r: &PushRequest,
+    method: UpdateMethod,
+) -> Result<String, PushError> {
     let fetched = git(root, &["fetch", &r.remote, &r.target]);
     if let Err(e) = fetched {
         return Err(PushError::Other(e));
     }
     let upstream = format!("{}/{}", r.remote, r.target);
-    let update = if rebase {
-        git(root, &["rebase", &upstream])
-    } else {
-        git(root, &["merge", "--no-edit", &upstream])
+    let update = match method {
+        UpdateMethod::Rebase => git(root, &["rebase", &upstream]),
+        UpdateMethod::Merge => git(root, &["merge", "--no-edit", &upstream]),
     };
     if let Err(e) = update {
         return Err(PushError::Other(e));
@@ -435,7 +359,7 @@ mod tests {
         let r = req(&i);
         assert!(matches!(push(&a, &r), Err(PushError::Rejected(_))));
         assert_eq!(
-            update_and_push(&a, &r, true),
+            update_and_push(&a, &r, UpdateMethod::Rebase),
             Ok("Pushed main to origin/main".into())
         );
         assert!(a.join("g").is_file(), "rebased onto theirs");
@@ -472,14 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn protected_branches_and_github_remotes() {
-        let p = patterns("master, main; release/.*");
-        assert!(is_protected("main", &p) && is_protected("release/1.0", &p));
-        assert!(!is_protected("main2", &p) && !is_protected("feature", &p));
-        assert!(
-            !is_protected("x", &patterns("[")),
-            "an invalid pattern is skipped"
-        );
+    fn github_remotes_and_arguments() {
         assert_eq!(
             github_repo("git@github.com:o/r.git").as_deref(),
             Some("o/r")

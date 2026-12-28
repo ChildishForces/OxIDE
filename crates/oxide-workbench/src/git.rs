@@ -23,7 +23,7 @@ use oxide_ui::Waker;
 use oxide_ui::kit::WidgetId;
 use oxide_vcs::{
     BranchOps, Branches, Changed, FileStatus, Index, LineChangeKind, LocalChanges, NO_LIMIT,
-    Repository, Revision, StatusKind, Target,
+    Remote, Repository, Revision, StatusKind, Target,
 };
 
 /// Said when something needs a staging area and the system has none.
@@ -49,6 +49,14 @@ pub(crate) const NO_LINE_HISTORY: &str =
 
 /// Said when a branch is asked for, and the system has none.
 pub(crate) const NO_BRANCHES: &str = "This version control system has no branches";
+
+/// Said when something needs a server, and the system has none.
+pub(crate) const NO_REMOTE: &str = "This version control system has no remotes";
+
+/// `repo`'s server side, or why there's none.
+pub(crate) fn remote(repo: &dyn Repository) -> Result<&dyn Remote, String> {
+    repo.remote().ok_or_else(|| NO_REMOTE.to_string())
+}
 
 /// The repository `path` is in, whichever system's. Only for a project
 /// that's trusted: reading one may run what its settings say (D-750).
@@ -337,7 +345,7 @@ pub enum Done {
     /// How many files `.worktreeinclude` names (New Worktree, S15).
     WorktreeIncludes(usize),
     /// Update Project's result (S15).
-    Updated(Result<oxide_git::branch_ops::Updated, String>),
+    Updated(Result<oxide_vcs::Updated, String>),
     /// The remotes (Manage Remotes, S15): for the dialog to open with
     /// (`open`), or after a change it asked for (the change's error, if
     /// it failed).
@@ -397,10 +405,7 @@ pub enum Done {
     /// What Check TODO found (D-652).
     TodoChecked(u64, crate::commit_checks::TodoFound),
     /// A push's result (D-650), and what it was.
-    Pushed(
-        Result<String, oxide_git::push::PushError>,
-        oxide_git::push::PushRequest,
-    ),
+    Pushed(Result<String, oxide_vcs::PushError>, oxide_vcs::PushRequest),
     /// The repository's worktrees (D-428).
     Worktrees(Result<Vec<oxide_git::worktree::Listed>, String>),
     /// `HEAD` moved (a commit, a checkout, a pull): what was worked out
@@ -1444,6 +1449,22 @@ impl Git {
         });
     }
 
+    /// [`run_repo`](Self::run_repo) on its server side.
+    pub fn run_remote(
+        &mut self,
+        path: &Path,
+        title: &str,
+        op: impl FnOnce(&dyn Remote) -> Result<String, String> + Send + 'static,
+    ) {
+        self.run_repo(path, title, move |repo| op(remote(repo)?));
+    }
+
+    /// Every repository: the primary first, then the others.
+    pub fn repositories(&self) -> Vec<Arc<dyn Repository>> {
+        let others = self.others.iter().map(|r| Arc::new(r.clone()) as _);
+        self.vcs.iter().cloned().chain(others).collect()
+    }
+
     /// [`spawn_repo`](Self::spawn_repo) on the project's own repository.
     pub fn spawn_primary(&mut self, f: impl FnOnce(&dyn Repository) -> Done + Send + 'static) {
         if let Some(root) = self.primary_root() {
@@ -2391,6 +2412,10 @@ mod tests {
         let refused = checkout(&mut git, LocalChanges::Refuse).unwrap_err();
         assert!(refused.ends_with("a.txt"), "{refused}");
         assert!(checkout(&mut git, LocalChanges::Carry).is_ok());
+
+        // It has no server: said.
+        git.run_remote(&a, "Fetch", |remote| remote.fetch());
+        assert_eq!(result(&mut git), Err(NO_REMOTE.to_string()));
         let _ = std::fs::remove_dir(&empty);
     }
 
