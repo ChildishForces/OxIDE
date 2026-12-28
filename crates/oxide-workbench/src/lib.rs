@@ -45005,10 +45005,11 @@ but your token has only been granted the: ['repo'] scopes."
             panic!("the stash dialog");
         };
         d.answer_for_tests("work in progress", false);
+        // Git lists the stash before it puts the files back.
         pump(&mut wb, &mut tree, &|_| {
             out(&["stash", "list"]).contains("work in progress")
+                && out(&["status", "--porcelain"]).is_empty()
         });
-        assert_eq!(out(&["status", "--porcelain"]), "");
         // Unstash: the stash and its file; Pop.
         perform(&mut wb, &mut tree, &GIT_UNSTASH);
         pump(
