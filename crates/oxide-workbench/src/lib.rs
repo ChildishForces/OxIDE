@@ -53631,8 +53631,11 @@ but your token has only been granted the: ['repo'] scopes."
     /// Startup Tasks run their configurations, waiting for late ones.
     #[test]
     fn restore_invalidate_launch_and_start() {
-        let dir =
-            std::env::temp_dir().join(format!("oxide-s19-app-{:?}", std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-s19-app-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("history")).unwrap();
         let settings = dir.join("settings.toml");

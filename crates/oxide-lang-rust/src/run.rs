@@ -3685,8 +3685,11 @@ pub fn five() {}
                 ("/a".into(), "/b".into())
             ]
         );
-        let dir =
-            std::env::temp_dir().join(format!("oxide-remote-{:?}", std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-remote-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("app"), "").unwrap();
         let values: Values = [

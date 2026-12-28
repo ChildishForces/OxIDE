@@ -1708,8 +1708,11 @@ mod tests {
 
     #[test]
     fn modules_names_and_paths() {
-        let dir =
-            std::env::temp_dir().join(format!("oxide-model-{:?}", std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-model-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"my-pkg\"\n").unwrap();
