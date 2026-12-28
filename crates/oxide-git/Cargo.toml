@@ -9,7 +9,7 @@ license.workspace = true
 # Git (ADR 0007): gitoxide (pure Rust) for reads, the user's `git` for
 # writes and the network.
 [dependencies]
-gix = { version = "0.90", default-features = false, features = ["status", "blame", "revision", "blob-diff", "dirwalk", "index", "excludes", "attributes", "sha1", "parallel"] }
+gix = { version = "0.90", default-features = false, features = ["status", "revision", "blob-diff", "dirwalk", "index", "excludes", "attributes", "sha1", "parallel"] }
 oxide-text.workspace = true
 oxide-vcs.workspace = true
 regex = "1"

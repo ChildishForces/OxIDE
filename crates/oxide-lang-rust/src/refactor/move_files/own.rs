@@ -116,7 +116,11 @@ fn edition_2015_is_a_plain_move() {
 /// workspace's when it inherits it, else 2015.
 #[test]
 fn editions_are_read_as_cargo_does() {
-    let dir = std::env::temp_dir().join(format!("oxide-ed-{:?}", std::thread::current().id()));
+    let dir = std::env::temp_dir().join(format!(
+        "oxide-ed-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("member")).unwrap();
     std::fs::write(
@@ -194,7 +198,11 @@ fn file_references_follow() {
 /// module's file moved, its declaration follows.
 #[test]
 fn file_references_follow_a_plain_move() {
-    let dir = std::env::temp_dir().join(format!("oxide-fr-{:?}", std::thread::current().id()));
+    let dir = std::env::temp_dir().join(format!(
+        "oxide-fr-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src/data")).unwrap();
     std::fs::write(

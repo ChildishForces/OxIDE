@@ -53,8 +53,8 @@ fn case(src: &str) -> Case {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "oxide-cs-{:?}-{}",
-        std::thread::current().id(),
+        "oxide-cs-{}-{}",
+        std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(dir.join("src")).unwrap();

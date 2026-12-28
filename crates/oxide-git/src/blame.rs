@@ -8,14 +8,16 @@ use std::path::Path;
 
 use oxide_vcs::{Blame, BlameLine, BlameOptions, Commit, Movements};
 
-use crate::cli::git_raw;
+use crate::cli::{git_raw, git_unlogged};
 
-/// Blame `rel` at `rev` (`None`: the working tree's file).
+/// Blame `rel` at `rev` (`None`: the working tree's file). `asked`: the
+/// user asked for it, so the Git console shows it.
 pub fn blame(
     root: &Path,
     rev: Option<&str>,
     rel: &str,
     options: &BlameOptions,
+    asked: bool,
 ) -> Result<Blame, String> {
     let mut args: Vec<String> = vec!["blame".into(), "--porcelain".into()];
     if options.ignore_whitespace {
@@ -35,7 +37,8 @@ pub fn blame(
     args.push("--".into());
     args.push(rel.to_string());
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    Ok(parse(root, &git_raw(root, &argv)?))
+    let run = if asked { git_raw } else { git_unlogged };
+    Ok(parse(root, &run(root, &argv)?))
 }
 
 /// `git blame --porcelain`'s output read, its files under `root`.
@@ -137,7 +140,7 @@ mod tests {
         std::fs::write(dir.join("f"), moved.join("\n") + "\n").unwrap();
         g(&["commit", "-qam", "second"]);
         let who = |b: &Blame, line: usize| b.commits[b.lines[line].commit].id.clone();
-        let plain = blame(&dir, None, "f", &BlameOptions::default()).unwrap();
+        let plain = blame(&dir, None, "f", &BlameOptions::default(), true).unwrap();
         assert_ne!(who(&plain, 3), first, "the reindented line is the second's");
         assert!(plain.committed.iter().all(|t| *t > 0));
         let opts = BlameOptions {
@@ -145,7 +148,7 @@ mod tests {
             movements: Movements::WithinFile,
             ..Default::default()
         };
-        let b = blame(&dir, None, "f", &opts).unwrap();
+        let b = blame(&dir, None, "f", &opts, true).unwrap();
         assert_eq!(who(&b, 3), first, "whitespace ignored");
         assert_eq!(who(&b, 0), first, "moved within the file");
         let _ = std::fs::remove_dir_all(&dir);
@@ -170,7 +173,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "zero\none\nTWO\n").unwrap();
         g(&["commit", "-qam", "second"]);
         let second = g(&["rev-parse", "HEAD"]).trim().to_string();
-        let b = blame(&dir, Some("HEAD"), "a.txt", &BlameOptions::default()).unwrap();
+        let b = blame(&dir, Some("HEAD"), "a.txt", &BlameOptions::default(), true).unwrap();
         let who: Vec<(&str, usize)> = b
             .lines
             .iter()
@@ -185,7 +188,7 @@ mod tests {
         assert_eq!(b.commits[s].author, "Ann Lee");
         assert_eq!(b.commits[s].email, "ann@x");
         // At the first revision: its two lines.
-        let old = blame(&dir, Some(&first), "a.txt", &BlameOptions::default()).unwrap();
+        let old = blame(&dir, Some(&first), "a.txt", &BlameOptions::default(), true).unwrap();
         assert_eq!(old.lines.len(), 2);
         assert!(old.lines.iter().all(|l| old.commits[l.commit].id == first));
         // Hiding the second: `TWO` goes to the first (where `two` was).
@@ -193,7 +196,7 @@ mod tests {
             hidden: vec![second.clone()],
             ..Default::default()
         };
-        let hidden = blame(&dir, Some("HEAD"), "a.txt", &hide).unwrap();
+        let hidden = blame(&dir, Some("HEAD"), "a.txt", &hide, true).unwrap();
         let c = &hidden.commits[hidden.lines[2].commit];
         assert_eq!(c.id, first);
         let _ = std::fs::remove_dir_all(&dir);
