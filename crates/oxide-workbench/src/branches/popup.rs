@@ -210,7 +210,7 @@ impl Widget for BranchesBox {
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Dialog);
-        cx.node.set_label("Git Branches");
+        cx.node.set_label("Branches");
     }
 
     oxide_ui::impl_as_any!();
@@ -652,6 +652,8 @@ pub struct BranchesPopup {
     built_for: Option<oxide_vcs::Branches>,
     /// The user moved the selection since the query last changed.
     moved: bool,
+    /// A Git repository's: what only Git does is offered.
+    pub git: bool,
 }
 
 impl BranchesPopup {
@@ -804,6 +806,7 @@ impl BranchesPopup {
             options: None,
             built_for: None,
             moved: false,
+            git: true,
         }
     }
 
@@ -1131,7 +1134,7 @@ impl BranchesPopup {
     ) {
         self.close_menus(tree);
         let kind = self.shared.borrow().rows[i].kind.clone();
-        let items = model::menu(&kind, b, memory);
+        let items = model::menu_for(self.git, &kind, b, memory);
         let mut ops = Vec::new();
         let entries: Vec<MenuEntry> = items
             .into_iter()

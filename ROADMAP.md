@@ -132,7 +132,6 @@ Low gaps placed here by S19 (D-918):
 
 OxIDE has to support version control systems other than Git (maintainer, D-1798453037). [ADR 0027](docs/adr/0027-version-control-providers.md) has the design and the rules; the items are in order, each its own PR. Up to the Lore provider they change nothing a user sees, and Git's tests and timings hold before and after.
 
-- [ ] **Git-only features shown only for Git** (rebase, stash, worktrees, signing, GitHub, GitLab), and shared windows that don't say Git where another system is active.
 - [ ] **Lore** (`oxide-vcs-lore`), through its CLI. First test a server on another machine, signing in, and large files fetched on demand.
 - [ ] **Locks:** a badge in the Project view, "Locked by …" over the editor, Lock and Unlock.
 

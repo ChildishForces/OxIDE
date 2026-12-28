@@ -1735,6 +1735,8 @@ pub struct Agents {
     presets: Vec<Preset>,
     /// The project's Git branch (chats' headers).
     branch: Option<String>,
+    /// The project's version control system has no worktrees.
+    pub no_worktrees: bool,
     /// Each agent's account limits, as it last reported them (D-264).
     limits: Vec<Option<Vec<Limit>>>,
     /// References' titles and states from the code host (D-265), by URL
@@ -5248,7 +5250,7 @@ impl Agents {
     /// Whether a new session here can work in a worktree: the project is
     /// in a repository.
     pub fn can_make_worktrees(&self) -> bool {
-        self.branch.is_some()
+        self.branch.is_some() && !self.no_worktrees
     }
 
     /// Where a new chat's session works (D-267): the project, or a new
@@ -6292,7 +6294,7 @@ impl Agents {
         }
         // Another project's session works in its project (D-1084): its
         // worktrees are made from its own window.
-        let no_place = self.branch.is_none() || c.home.is_some();
+        let no_place = self.branch.is_none() || self.no_worktrees || c.home.is_some();
         if tree.is_hidden(c.place) != no_place {
             tree.set_hidden(c.place, no_place);
             tree.set_needs_layout();

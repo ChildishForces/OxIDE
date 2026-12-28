@@ -1187,6 +1187,27 @@ pub fn remotes(b: &Branches) -> Vec<String> {
     r
 }
 
+/// [`menu`], without what only Git does in another system's repository
+/// (`git` false).
+pub fn menu_for(git: bool, row: &RowKind, b: &Branches, memory: &Memory) -> Vec<MenuItem> {
+    let only_git = |item: &MenuItem| match item {
+        MenuItem::Item { op, .. } => matches!(
+            op,
+            Op::CheckoutAndRebase { .. }
+                | Op::RebaseOnto(_)
+                | Op::Merge(_)
+                | Op::Pull { .. }
+                | Op::PushTag { .. }
+                | Op::DeleteTag(_)
+                | Op::NewWorktree(_)
+        ),
+        MenuItem::Separator => false,
+    };
+    let separator = |item: &MenuItem| *item == MenuItem::Separator;
+    let items = menu(row, b, memory);
+    crate::vcs_features::kept(items, separator, |i| git || !only_git(i))
+}
+
 /// A branch row's or tag row's submenu (OpenIDEA's `branchMenu` and
 /// `tagMenu`), in order; doubled and end separators left out.
 pub fn menu(row: &RowKind, b: &Branches, memory: &Memory) -> Vec<MenuItem> {
@@ -1462,6 +1483,39 @@ mod menu_tests {
     }
 
     /// OpenIDEA's submenus, item for item.
+    /// Another system's branch: nothing only Git does, no separator left
+    /// over.
+    #[test]
+    fn a_shared_submenu() {
+        let row = branch("dev", false, false, Some("origin/dev"));
+        let b = Branches {
+            current: Some("main".into()),
+            ..Default::default()
+        };
+        let m = Memory::default();
+        assert_eq!(menu_for(true, &row, &b, &m), menu(&row, &b, &m));
+        assert_eq!(
+            titles(&menu_for(false, &row, &b, &m)),
+            [
+                "Checkout",
+                "Checkout and Update",
+                "New Branch from 'dev'…",
+                "---",
+                "Compare with 'main'",
+                "Show Diff with Working Tree",
+                "Show History",
+                "---",
+                "Update",
+                "Push…",
+                "---",
+                "Rename…",
+                "Add to Favorites",
+                "Copy Branch Name",
+                "Delete !",
+            ]
+        );
+    }
+
     #[test]
     fn submenus_in_openideas_order() {
         let b = Branches {

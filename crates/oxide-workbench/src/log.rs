@@ -574,6 +574,7 @@ pub fn filtered(
 pub struct LogView {
     /// The repository has a GitHub remote (S15): Open on GitHub enabled.
     github: Rc<std::cell::Cell<bool>>,
+    shared_only: Rc<std::cell::Cell<bool>>,
     /// The signed commits (S24) and each one's `%G?`, shared by the log
     /// and its tabs.
     signed: Signed,
@@ -606,15 +607,37 @@ pub struct LogView {
     now: i64,
 }
 
+/// Whether a row of the commits' menu is only Git's: history rewritten,
+/// patches, tags, GitHub.
+fn only_git(title: &str) -> bool {
+    const TITLES: &[&str] = &[
+        "Create Patch\u{2026}",
+        "Cherry-Pick",
+        "Reset Current Branch to Here\u{2026}",
+        "Revert Commit",
+        "Undo Commit\u{2026}",
+        "Edit Commit Message\u{2026}",
+        "Fixup\u{2026}",
+        "Squash Into\u{2026}",
+        "Drop Commits",
+        "Squash Commits\u{2026}",
+        "Interactively Rebase from Here\u{2026}",
+        "New Tag\u{2026}",
+        "Open on GitHub",
+    ];
+    TITLES.contains(&title) || title.starts_with("Delete Tag '")
+}
+
 impl LogView {
     fn new(
         requests: Requests,
-        github: Rc<std::cell::Cell<bool>>,
+        (github, shared_only): (Rc<std::cell::Cell<bool>>, Rc<std::cell::Cell<bool>>),
         signed: Signed,
         look: Look,
     ) -> Self {
         LogView {
             github,
+            shared_only,
             signed,
             seen: look.options.get(),
             seen_gen: look.generation.get(),
@@ -976,7 +999,10 @@ impl LogView {
         ]);
         let mut choices = Vec::new();
         let mut entries = Vec::new();
-        for r in rows {
+        let git = !self.shared_only.get();
+        for r in crate::vcs_features::kept(rows, Option::is_none, |r| {
+            git || !r.as_ref().is_some_and(|(title, _)| only_git(title))
+        }) {
             match r {
                 None => entries.push(MenuEntry::Separator),
                 Some((title, choice)) => {
@@ -1399,7 +1425,7 @@ impl Widget for LogView {
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::List);
         cx.node
-            .set_label(format!("Git log, {} commits", self.commits.len()));
+            .set_label(format!("Log, {} commits", self.commits.len()));
     }
 
     oxide_ui::impl_as_any!();
@@ -2338,6 +2364,9 @@ pub struct Log {
     next_history: std::cell::Cell<u32>,
     /// The repository has a GitHub remote (S15), for the commits' menus.
     github: Rc<std::cell::Cell<bool>>,
+    /// Another system's repository: what only Git does isn't offered in
+    /// the commits' menus.
+    shared_only: Rc<std::cell::Cell<bool>>,
     /// The signed commits (S24), for every commit list.
     signed: Signed,
     /// The View Options (S24), for every commit list.
@@ -2400,6 +2429,7 @@ impl Log {
             histories: RefCell::default(),
             next_history: Default::default(),
             github: Rc::default(),
+            shared_only: Rc::default(),
             signed: Rc::default(),
             look: Look::default(),
             linker: Rc::default(),
@@ -2413,6 +2443,7 @@ impl Log {
         *self.icon_for.borrow_mut() = Some(icon_for.clone());
         let (requests, ids) = (self.requests.clone(), self.ids.clone());
         let github = self.github.clone();
+        let shared_only = self.shared_only.clone();
         let signed = self.signed.clone();
         let look = self.look.clone();
         let linker = self.linker.clone();
@@ -2714,7 +2745,7 @@ impl Log {
                     doc,
                     LogView::new(
                         requests.clone(),
-                        github.clone(),
+                        (github.clone(), shared_only.clone()),
                         signed.clone(),
                         look.clone(),
                     ),
@@ -3475,7 +3506,7 @@ impl Log {
             doc,
             LogView::new(
                 requests.clone(),
-                github.clone(),
+                (github.clone(), self.shared_only.clone()),
                 self.signed.clone(),
                 self.look.clone(),
             ),
@@ -3607,6 +3638,23 @@ impl Log {
     /// Open on GitHub.
     pub fn set_github(&self, on: bool) {
         self.github.set(on);
+    }
+
+    /// Whether it's a Git repository: another system's has no Console or
+    /// Worktrees, nor what only Git does in its menus.
+    pub fn set_git(&self, git: bool) {
+        self.shared_only.set(!git);
+        self.pane.borrow_mut().shared_only = !git;
+        let only_git = [Page::Console, Page::Worktrees];
+        let mut t = self.tabs.borrow_mut();
+        t.0.retain(|p| !only_git.contains(p));
+        if git {
+            t.0.extend(only_git);
+            t.0.sort_by_key(|p| p.order());
+        } else if only_git.contains(&t.1) {
+            t.1 = Page::Log;
+        }
+        self.tabs_dirty.set(true);
     }
 
     /// Select rows of a History or Compare tab (tests), as clicks would.

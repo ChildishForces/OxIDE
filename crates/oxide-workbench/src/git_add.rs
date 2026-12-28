@@ -98,7 +98,10 @@ impl Workbench {
             .filter(|p| self.unversioned(p))
             .collect();
         if targets.is_empty() {
-            self.notice = Some("Nothing to add: the files are in Git already".into());
+            self.notice = Some(format!(
+                "Nothing to add: the files are in {} already",
+                self.git.system()
+            ));
             return;
         }
         self.git_add(tree, targets);
@@ -114,11 +117,17 @@ impl Workbench {
         if ignored.is_empty() {
             return;
         }
+        if self.git.only_shared() {
+            // Only Git adds what it ignores.
+            self.notice = Some("Ignored files weren't added".into());
+            return;
+        }
         let root = self.root_dir.clone();
         let message = format!(
-            "{} {} ignored by Git. Add {} anyway?",
+            "{} {} ignored by {}. Add {} anyway?",
             names(&root, &ignored),
             if ignored.len() == 1 { "is" } else { "are" },
+            self.git.system(),
             if ignored.len() == 1 { "it" } else { "them" }
         );
         let (overlay, choice) = Dialog::show(
@@ -140,7 +149,10 @@ impl Workbench {
     pub(crate) fn git_files_created(&mut self, tree: &mut WidgetTree, paths: Vec<PathBuf>) {
         let paths: Vec<PathBuf> = paths
             .into_iter()
-            .filter(|p| self.git.root_of(p).is_some() && !self.git_ignored(p))
+            .filter(|p| {
+                let repo = self.git.repository(p);
+                repo.is_some_and(|r| r.index().is_some()) && !self.git_ignored(p)
+            })
             .collect();
         if paths.is_empty() || self.git_asking.is_some() {
             return;
@@ -150,13 +162,13 @@ impl Workbench {
             "silently" => self.git_file_act(tree, crate::GitFileAct::Add(paths)),
             _ => {
                 let root = self.root_dir.clone();
-                let message = format!("Do you want to add {} to Git?", names(&root, &paths));
+                let system = self.git.system();
+                let message = format!("Do you want to add {} to {system}?", names(&root, &paths));
                 let (overlay, choice) = Dialog::show(
                     tree,
-                    if paths.len() == 1 {
-                        "Add File to Git"
-                    } else {
-                        "Add Files to Git"
+                    &match paths.len() {
+                        1 => format!("Add File to {system}"),
+                        _ => format!("Add Files to {system}"),
                     },
                     &[&message],
                     &["Add", "Cancel"],

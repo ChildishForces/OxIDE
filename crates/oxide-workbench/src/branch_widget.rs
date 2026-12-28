@@ -44,6 +44,8 @@ fn height() -> f32 {
 /// What the widget shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shown {
+    /// The version control system's name.
+    pub system: &'static str,
     /// The branch, a detached commit's start, or an operation's title.
     pub text: String,
     /// `HEAD` is detached: a commit icon instead of the branch's.
@@ -308,7 +310,8 @@ impl Widget for BranchWidget {
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Button);
         if let Some(s) = &self.shown {
-            cx.node.set_label(format!("Git branch: {}", s.text));
+            cx.node
+                .set_label(format!("{} branch: {}", s.system, s.text));
         }
     }
 
@@ -318,7 +321,7 @@ impl Widget for BranchWidget {
 /// What the widget shows for `b` (OpenIDEA's): the branch, a detached
 /// commit, or the operation stopped part way; and its tooltip, one fact
 /// a line (IntelliJ's; OpenIDEA's run together on one).
-pub fn shown(b: &oxide_vcs::Branches) -> Shown {
+pub fn shown(system: &'static str, b: &oxide_vcs::Branches) -> Shown {
     let head = b.current.clone().or_else(|| b.rebasing.clone());
     let label = b.head_label();
     let text = match b.operation {
@@ -329,8 +332,8 @@ pub fn shown(b: &oxide_vcs::Branches) -> Shown {
         .current_ref()
         .map_or((None, 0, 0), |r| (r.upstream.clone(), r.ahead, r.behind));
     let mut lines = vec![match b.operation {
-        Some(op) => format!("Git branch: {label} ({})", op.word()),
-        None => format!("Git branch: {label}"),
+        Some(op) => format!("{system} branch: {label} ({})", op.word()),
+        None => format!("{system} branch: {label}"),
     }];
     if let Some(u) = upstream {
         lines.push(format!("Tracking {u}"));
@@ -342,6 +345,7 @@ pub fn shown(b: &oxide_vcs::Branches) -> Shown {
         (b, a) => lines.push(format!("{b} incoming, {a} outgoing commits")),
     }
     Shown {
+        system,
         text,
         detached: b.current.is_none() && b.head_commit.is_some(),
         behind,
@@ -371,7 +375,7 @@ mod tests {
             head_commit: Some("0123456789abcdef".into()),
             ..Default::default()
         };
-        let s = shown(&b);
+        let s = shown("Git", &b);
         assert_eq!(
             (s.text.as_str(), s.detached, s.behind, s.ahead),
             ("main", false, 1, 2)
@@ -381,16 +385,16 @@ mod tests {
             "Git branch: main\nTracking origin/main\n1 incoming, 2 outgoing commits"
         );
         b.current = None;
-        let s = shown(&b);
+        let s = shown("Git", &b);
         assert_eq!((s.text.as_str(), s.detached), ("01234567", true));
         assert_eq!(s.tooltip, "Git branch: 01234567");
         b.operation = Some(Operation::Rebase);
         b.rebasing = Some("main".into());
-        let s = shown(&b);
+        let s = shown("Git", &b);
         assert_eq!(s.text, "Rebasing main");
         assert_eq!(s.tooltip, "Git branch: 01234567 (rebase)");
         b.head_commit = None;
         b.operation = None;
-        assert_eq!(shown(&b).text, "No commits");
+        assert_eq!(shown("Git", &b).text, "No commits");
     }
 }

@@ -225,6 +225,7 @@ mod tool_runs;
 pub mod trust;
 pub mod ui_language;
 mod usages;
+mod vcs_features;
 pub mod viewers;
 pub mod voice;
 mod watch;
@@ -282,6 +283,8 @@ pub mod workbench_actions {
     pub const PROJECT_NEW: Action = Action::new("project.new");
     /// The Git window's Console and Worktrees tabs, shown (opened again if
     /// closed, D-428).
+    /// The log's window shown or hidden.
+    pub const GIT_WINDOW: Action = Action::new("toolwindow.git");
     pub const GIT_SHOW_CONSOLE: Action = Action::new("git.showConsole");
     pub const GIT_SHOW_WORKTREES: Action = Action::new("git.showWorktrees");
     /// View ▸ Minimap: show or hide the editors' minimap (D-147).
@@ -3017,6 +3020,7 @@ pub struct Workbench {
     run: run::Run,
     /// The project's Git repository (ADR 0007, D-152).
     git: git::Git,
+    vcs_shown: vcs_features::Shown,
     hunk_popup: git::HunkPopup,
     /// The Commit tool window (D-154), and the file icons it shows.
     commit: commit::Commit,
@@ -5322,6 +5326,7 @@ impl Workbench {
             problem_tabs_saves: 0,
             run,
             git,
+            vcs_shown: Default::default(),
             hunk_popup: git::HunkPopup::default(),
             commit,
             file_icons,
@@ -8665,14 +8670,14 @@ impl Workbench {
                 }
             }
             // Create Gist… (S24): the selected files.
-            if files.iter().any(|p| p.is_file()) {
+            if !self.git.only_shared() && files.iter().any(|p| p.is_file()) {
                 rows.push(MenuEntry::Separator);
                 acts.push(CtxAct::Action(github_gist::GIST));
                 rows.push(MenuRow::new("Create Gist…", acts.len() - 1).into());
                 acts.push(CtxAct::Action(gitlab_ui::SNIPPET));
                 rows.push(MenuRow::new("Create Snippet…", acts.len() - 1).into());
             }
-            entries.push(MenuRow::submenu("Git", rows).into());
+            entries.push(MenuRow::submenu(self.git.system(), rows).into());
         }
         // Local History ▸, Reload from Disk, Compare With… (D-734).
         entries.extend(self.project_menu_tail(path, &files, &mut acts));
@@ -8960,11 +8965,14 @@ impl Workbench {
                 GIT_COMPARE_BRANCH,
             )
             .into(),
-            row(tr, wb, "Annotate with Git Blame", "", GIT_ANNOTATE).into(),
-            MenuEntry::Separator,
-            row(tr, wb, "Create Gist…", "", github_gist::GIST).into(),
-            row(tr, wb, "Create Snippet…", "", gitlab_ui::SNIPPET).into(),
+            row(tr, wb, self.annotate_title(), "", GIT_ANNOTATE).into(),
         ];
+        let mut git = git;
+        if !self.git.only_shared() {
+            git.push(MenuEntry::Separator);
+            git.push(row(tr, wb, "Create Gist…", "", github_gist::GIST).into());
+            git.push(row(tr, wb, "Create Snippet…", "", gitlab_ui::SNIPPET).into());
+        }
         let caret_line = self
             .editors
             .active()
@@ -8985,7 +8993,7 @@ impl Workbench {
         entries.push(Self::open_in_rows(path, &mut acts, github, gitlab));
         entries.push(MenuEntry::Separator);
         entries.push(MenuRow::submenu("Local History", history).into());
-        entries.push(MenuRow::submenu("Git", git).into());
+        entries.push(MenuRow::submenu(self.git.system(), git).into());
         // External Tools (D-818): those shown in the editor's menu.
         let tools = self.tool_menu_rows(true, |a| {
             acts.push(CtxAct::Action(a));
@@ -12594,7 +12602,7 @@ impl Workbench {
         match bar {
             bar_focus::Bar::Title => {
                 single(tree, self.project_widget, "Project", &mut out);
-                single(tree, self.branch_widget, "Git branch", &mut out);
+                single(tree, self.branch_widget, "Branch", &mut out);
                 single(tree, self.profile_picker, "Profile", &mut out);
                 if let Some(b) = self.safe.button {
                     single(tree, b, "Safe Mode", &mut out);
@@ -12678,6 +12686,9 @@ impl Workbench {
         } else if action.as_str() == "toolwindow.commit" {
             // Not while its changes are the Git window's (S24).
             self.local_changes_home.is_none()
+        } else if *action == pull_requests::PullRequests::action() {
+            // Pull requests are the Git hosts' (ADR 0027).
+            self.vcs_offers(action)
         } else if action.as_str() == "toolwindow.endpoints" {
             // Endpoints (D-914): once some are found.
             self.endpoints_window.any()
@@ -16136,7 +16147,7 @@ impl Workbench {
         let shown = self
             .git
             .vcs()
-            .map(|_| branch_widget::shown(self.current_branches()));
+            .map(|repo| branch_widget::shown(repo.system(), self.current_branches()));
         let changed = tree
             .get_mut_quiet::<branch_widget::BranchWidget>(self.branch_widget)
             .is_some_and(|w| w.set(shown));
@@ -18380,6 +18391,7 @@ impl Workbench {
                 .unwrap_or_else(|| "detached".into())
         });
         self.agents.set_branch(branch);
+        self.agents.no_worktrees = self.git.only_shared();
         for effect in self.agents.poll(tree, wake) {
             self.agent_effect(tree, effect);
         }
@@ -24262,59 +24274,7 @@ impl Workbench {
                     .iter()
                     .find_map(|t| bar.menus.iter().position(|m| m.title == *t))
                     .map_or(bar.menus.len(), |i| i + 1);
-                bar.menus.insert(
-                    at,
-                    oxide_ui::kit::Menu::new(
-                        "Git",
-                        vec![
-                            MenuItem::Action(GIT_COMMIT),
-                            // Add (S24), IntelliJ's ⌥⌘A.
-                            MenuItem::Action(git_add::ADD),
-                            MenuItem::Action(GIT_SHOW_DIFF),
-                            MenuItem::Action(GIT_SHOW_HISTORY),
-                            MenuItem::Action(GIT_SHOW_HISTORY_SELECTION),
-                            MenuItem::Action(GIT_COMPARE_REVISION),
-                            MenuItem::Action(GIT_COMPARE_BRANCH),
-                            MenuItem::Separator,
-                            MenuItem::Action(GIT_STASH),
-                            MenuItem::Action(GIT_UNSTASH),
-                            MenuItem::Action(GIT_SHELVE),
-                            MenuItem::Action(GIT_UNSHELVE),
-                            MenuItem::Separator,
-                            MenuItem::Action(GIT_CREATE_PATCH),
-                            MenuItem::Action(GIT_COPY_PATCH),
-                            MenuItem::Action(GIT_APPLY_PATCH),
-                            MenuItem::Action(GIT_APPLY_PATCH_CLIPBOARD),
-                            MenuItem::Separator,
-                            MenuItem::Action(GIT_ANNOTATE),
-                            MenuItem::Action(GIT_RESOLVE),
-                            MenuItem::Action(GIT_BRANCHES),
-                            MenuItem::Action(GIT_GO_TO_REF),
-                            MenuItem::Separator,
-                            MenuItem::Action(GIT_UPDATE_PROJECT),
-                            MenuItem::Action(GIT_FETCH),
-                            MenuItem::Action(GIT_PULL),
-                            MenuItem::Action(GIT_MERGE),
-                            MenuItem::Action(GIT_REBASE),
-                            MenuItem::Action(GIT_PUSH),
-                            MenuItem::Separator,
-                            MenuItem::Action(GIT_MANAGE_REMOTES),
-                            MenuItem::Action(GIT_UNSHALLOW),
-                            MenuItem::Action(GIT_INIT),
-                            MenuItem::Separator,
-                            MenuItem::Action(github_share::SHARE),
-                            MenuItem::Action(github_gist::GIST),
-                            MenuItem::Action(GITHUB_OPEN),
-                            MenuItem::Action(GITHUB_SYNC_FORK),
-                            MenuItem::Action(GITHUB_ACCOUNTS),
-                            MenuItem::Separator,
-                            MenuItem::Action(gitlab_ui::SHARE),
-                            MenuItem::Action(gitlab_ui::OPEN),
-                            MenuItem::Action(gitlab_ui::SNIPPET),
-                            MenuItem::Action(gitlab_ui::ACCOUNTS),
-                        ],
-                    ),
-                );
+                bar.menus.insert(at, vcs_features::menu());
             }
             // View › Minimap, after Tool Windows.
             for m in &mut bar.menus {
@@ -24420,12 +24380,6 @@ impl Workbench {
                     "Navigate",
                     &|i| matches!(i, MenuItem::Action(a) if *a == GOTO_LINE),
                     vec![MenuItem::Action(SELECT_IN)],
-                );
-                place(
-                    bar,
-                    "Git",
-                    &|_| false,
-                    vec![MenuItem::Action(VCS_OPERATIONS)],
                 );
                 // Window ▸ Editor Tabs (S23): windows and the groups'
                 // commands, once.
@@ -27158,10 +27112,12 @@ impl Workbench {
                     let id = self.git.branches.head_commit.clone();
                     self.git_log.set_head_commit(tree, id);
                 }
-                git::Done::Log(Err(e)) => self.notice = Some(format!("Git log: {e}")),
+                git::Done::Log(Err(e)) => {
+                    self.notice = Some(format!("{} log: {e}", self.git.system()))
+                }
                 git::Done::LogQuery(q, found) => match found {
                     Ok(commits) => self.git_log.set_found(tree, &q, commits),
-                    Err(e) => self.notice = Some(format!("Git log: {e}")),
+                    Err(e) => self.notice = Some(format!("{} log: {e}", self.git.system())),
                 },
                 git::Done::CommitFiles(id, files) => self.git_log.set_details(tree, &id, files),
                 git::Done::GpgKeys(root, keys, config) => {
@@ -27292,7 +27248,9 @@ impl Workbench {
                     );
                     self.set_diff_revs(before_count, &path, old_rev, Some(new_rev));
                 }
-                git::Done::Status(Err(e), _) => self.notice = Some(format!("Git: {e}")),
+                git::Done::Status(Err(e), _) => {
+                    self.notice = Some(format!("{}: {e}", self.git.system()))
+                }
                 git::Done::Diff {
                     editor,
                     version,
@@ -27893,6 +27851,7 @@ impl Workbench {
         self.commit.set_repository(tree, has);
         self.sync_commit_controls(tree, has);
         self.git_log.set_repository(tree, has);
+        self.sync_vcs_windows(tree);
         self.run_commit(tree);
         self.run_commit_box(tree);
         self.run_remotes_dialog(tree);
@@ -29501,6 +29460,7 @@ impl Workbench {
             .blame_views
             .get(&editor)
             .is_some_and(|v| !v.hidden.is_empty());
+        let select = format!("Select in {} Log", self.git.system());
         let rows: Vec<Option<(&str, BlameAct, bool)>> = vec![
             Some(("Annotate Revision", BlameAct::AnnotateRevision, true)),
             Some((
@@ -29513,7 +29473,7 @@ impl Workbench {
             None,
             Some(("Copy Revision Number", BlameAct::CopyRevision, true)),
             Some(("Show Diff", BlameAct::ShowDiff, true)),
-            Some(("Select in Git Log", BlameAct::SelectInLog, true)),
+            Some((select.as_str(), BlameAct::SelectInLog, true)),
             Some((
                 "Open on GitHub",
                 BlameAct::OpenOnGitHub,
@@ -29875,11 +29835,10 @@ impl Workbench {
             p.close(tree);
             return;
         }
-        self.branches_popup = Some(branches::popup::BranchesPopup::open(
-            tree,
-            anchor,
-            &self.branch_memory,
-        ));
+        let memory = &self.branch_memory;
+        let mut popup = branches::popup::BranchesPopup::open(tree, anchor, memory);
+        popup.git = !self.git.only_shared();
+        self.branches_popup = Some(popup);
     }
 
     /// The title bar's gear (D-327): its menu under it, OpenIDEA's (with
@@ -30661,7 +30620,7 @@ impl Workbench {
                 };
                 self.ask_branch(
                     tree,
-                    "Git Checkout Problem",
+                    &format!("{} Checkout Problem", self.git.system()),
                     &message,
                     &["Smart Checkout", "Force Checkout", "Don't Checkout"],
                     vec![
@@ -30973,6 +30932,7 @@ impl Workbench {
         if let Some((p, _)) = self.commits_popup.take() {
             tree.close_overlay(p.overlay);
         }
+        let open_in_log = format!("Open in {} Log", self.git.system());
         let (title, empty, width, footer) = match &kind {
             git::ListKind::Sync { upstream } => {
                 let ins = items.iter().any(|i| {
@@ -31006,7 +30966,7 @@ impl Workbench {
                 } else {
                     format!("Up to date with {upstream}")
                 };
-                (title.to_string(), empty, 560.0, Some("Open in Git Log"))
+                (title.to_string(), empty, 560.0, Some(open_in_log.as_str()))
             }
             git::ListKind::WorkingTree { rev, scope, .. } => (
                 match scope {
@@ -31525,8 +31485,12 @@ impl Workbench {
         ];
         let mut acts = acts;
         let mut entries = entries;
-        entries.push(MenuEntry::Separator);
-        for (act, title, enabled) in extra {
+        // Rewriting history is only Git's.
+        let extra = (!self.git.only_shared()).then_some(extra);
+        if extra.is_some() {
+            entries.push(MenuEntry::Separator);
+        }
+        for (act, title, enabled) in extra.into_iter().flatten() {
             acts.push(act);
             entries.push(MenuRow::new(title, acts.len() - 1).enabled(enabled).into());
         }
@@ -33839,7 +33803,8 @@ impl Workbench {
         if self.update_dialog.is_some() || self.git.vcs().is_none() {
             return;
         }
-        if self.settings.bool("git.update_dialog") {
+        // Merge or rebase, stash or shelve: the dialog's choices are Git's.
+        if self.settings.bool("git.update_dialog") && !self.git.only_shared() {
             let method = self.settings.text("git.update_method");
             let save = self.settings.text("git.update_save");
             self.update_dialog = Some(git_op_dialog::UpdateDialog::show(tree, &method, &save));
@@ -35099,7 +35064,7 @@ impl Workbench {
         }
         // Git operations (push, pull, commit…) while they run (D-156).
         running.extend(self.git.running.iter().map(|t| profile::TaskProgress {
-            title: format!("Git: {t}"),
+            title: format!("{}: {t}", self.git.system()),
             detail: None,
             fraction: None,
         }));
@@ -35723,6 +35688,11 @@ impl Workbench {
         }
         if *action == recent_menu::CLEAR {
             let _ = self.recent_menu.clear();
+            return true;
+        }
+        // What the version control system can't do isn't tried.
+        if !self.vcs_offers(action) {
+            self.notice = Some(format!("{} can't do this", self.git.system()));
             return true;
         }
         // The Problems list's (S23): copy, Jump to Source, its tabs.
@@ -37511,7 +37481,9 @@ impl WindowDelegate for Workbench {
         let recent = self
             .recent_menu
             .install(registry, menu, Some(self.root_dir.as_path()));
-        tools || intentions || recent
+        // The version control menu, as its system's.
+        let vcs = self.sync_vcs_menu(registry, menu);
+        tools || intentions || recent || vcs
     }
 
     fn keymap(&mut self, keymap: &mut Keymap, registry: &ActionRegistry) -> bool {
@@ -37553,6 +37525,9 @@ impl WindowDelegate for Workbench {
     fn validate_action(&self, action: &Action) -> bool {
         if let Some(ok) = self.recent_menu.validate(action) {
             return ok;
+        }
+        if !self.vcs_offers(action) {
+            return false;
         }
         if *action == problems::JUMP_TO_SOURCE || (self.problems_focus && *action == actions::COPY)
         {
