@@ -54,6 +54,9 @@ const FORBIDDEN: &[&str] = &[
     "oxide-vcs-lore",
     "oxide_vcs_lore",
     "\"lore\"",
+    "oxide-vcs-jj",
+    "oxide_vcs_jj",
+    "\"jj\"",
 ];
 const ALLOWED_FILES: &[&str] = &[
     "oxide-lsp/src/tests.rs",

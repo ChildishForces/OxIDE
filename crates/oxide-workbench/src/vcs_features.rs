@@ -280,6 +280,16 @@ mod tests {
     /// enabled and is refused; the menu and the window have its name. Git
     /// back, everything's as it was.
     #[test]
+    fn a_rejected_push_offers_what_the_system_can() {
+        use oxide_vcs::UpdateMethod::{Merge, Rebase};
+        let of = crate::rejected_buttons;
+        assert_eq!(of(None, true), ["Merge", "Rebase", "Cancel", "Force Push"]);
+        assert_eq!(of(None, false), ["Merge", "Rebase", "Cancel"]);
+        assert_eq!(of(Some(Merge), false), ["Merge", "Cancel"]);
+        assert_eq!(of(Some(Rebase), true), ["Rebase", "Cancel", "Force Push"]);
+    }
+
+    #[test]
     fn only_what_the_system_can_do() {
         let dir = std::env::temp_dir().join(format!("oxide-vcs-shown-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

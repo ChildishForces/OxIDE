@@ -389,6 +389,14 @@ mod tests {
             Path::new("/p/.git/refs/heads/main")
         ));
         assert!(oxide_git::files::is_state(root, Path::new("/p/.git/index")));
+        assert!(oxide_git::files::is_state(
+            root,
+            Path::new("/p/.git/refs/stash")
+        ));
+        assert!(!oxide_git::files::is_state(
+            root,
+            Path::new("/p/.git/refs/other/keep/12ab")
+        ));
         assert!(!oxide_git::files::is_state(
             root,
             Path::new("/p/.git/objects/ab/cd")

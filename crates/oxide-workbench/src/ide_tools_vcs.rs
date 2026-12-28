@@ -1313,8 +1313,15 @@ impl Ask {
                         "rebase" => UpdateMethod::Rebase,
                         other => return Err(format!("No method {other}: merge or rebase.")),
                     };
+                    let only = self.repo.remote().and_then(|r| r.only_method());
+                    let method = only.unwrap_or(method);
                     let current = self.branches()?.list()?.current;
-                    row("Branch", current.ok_or("On no branch: check one out.")?);
+                    let current = match current {
+                        // Its change goes on the server's main one.
+                        None if self.repo.working_change().is_some() => "none".to_string(),
+                        current => current.ok_or("On no branch: check one out.")?,
+                    };
+                    row("Branch", current);
                     let how = if method == UpdateMethod::Merge {
                         "Merge"
                     } else {

@@ -136,10 +136,10 @@ OxIDE has to support version control systems other than Git (maintainer, D-17984
 
 **jj** (maintainer, D-1798494839): [ADR 0028](docs/adr/0028-jj.md) has the design and the rules. In order:
 
-- [ ] `oxide-vcs-jj`: finding it, status, diffs, log, annotate, describe, new change, bookmarks (and the branch widget where none is current, which says "No commits" today), fetch and push.
-- [ ] Split and squash, by file and by line; editing and rebasing changes in the log.
+- [ ] Editing, squashing and rebasing any change from the log.
 - [ ] Conflicts kept in commits, in the log and the merge tool.
 - [ ] Undo, and the list of operations: `Operations` in `oxide-vcs`, and jj's.
+- [ ] GitHub's and GitLab's features in a jj repository that's also Git's: they ask for `Git::git_root` and a current branch today.
 
 The plugin interface comes after this, in [`docs/plugin-roadmap.md`](docs/plugin-roadmap.md).
 

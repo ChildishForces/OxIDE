@@ -1,0 +1,808 @@
+//! Against a real `jj` (0.48.0) and `git`, which CI's `jj` isn't there for:
+//!
+//! ```sh
+//! PATH=<jj's folder>:$PATH cargo test -p oxide-vcs-jj -- --ignored
+//! ```
+//!
+//! The server is a folder. Settings are in a temporary folder, not the
+//! user's.
+
+use std::process::Command;
+use std::sync::OnceLock;
+
+use oxide_vcs::{
+    BlameOptions, Branches, Checkout, LocalChanges, NewBranch, Part, PushError, PushRequest,
+    RefKind, TagMode, Target, UpdateMethod, UpdateOptions,
+};
+
+use super::*;
+
+/// Where the tests' `jj` keeps its settings.
+pub fn home() -> &'static Path {
+    static HOME: OnceLock<PathBuf> = OnceLock::new();
+    HOME.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("oxide-jj-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = "user.name = \"Ann\"\nuser.email = \"ann@example.test\"\n";
+        std::fs::write(dir.join("jj.toml"), settings).unwrap();
+        dir.canonicalize().unwrap()
+    })
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let who = ["-c", "user.name=Bo", "-c", "user.email=bo@example.test"];
+    let out = Command::new("git")
+        .args(who)
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "git {args:?}: {err}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A server's folder, `up.git`, somebody else's clone of it, `theirs`, and
+/// ours, `ours`: on `main`, with one commit, "Start".
+struct Bench {
+    dir: PathBuf,
+    jj: Arc<Jj>,
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const ALL: Changed = Changed::Everything;
+
+impl Bench {
+    fn new(name: &str) -> Bench {
+        let dir = home().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "--bare", "-b", "main", "up.git"]);
+        git(&dir, &["clone", "-q", "up.git", "theirs"]);
+        let theirs = dir.join("theirs");
+        std::fs::create_dir_all(theirs.join("src")).unwrap();
+        std::fs::write(theirs.join("a.txt"), "1\n2\n3\n4\n5\n").unwrap();
+        std::fs::write(theirs.join("src/b c.txt"), "b\n").unwrap();
+        git(&theirs, &["add", "."]);
+        git(&theirs, &["commit", "-qm", "Start\n\nMore"]);
+        git(&theirs, &["push", "-q", "origin", "HEAD:main"]);
+        let up = dir.join("up.git");
+        let args = ["git", "clone", "--colocate", up.to_str().unwrap(), "ours"];
+        cli::run(&dir, How::Write, &args).unwrap();
+        let jj = Arc::new(Jj::new(&dir.join("ours")));
+        Bench { dir, jj }
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.jj.root.join(name), text).unwrap();
+    }
+
+    /// Somebody else commits and pushes.
+    fn theirs(&self, name: &str, text: &str) {
+        let theirs = self.dir.join("theirs");
+        git(&theirs, &["pull", "-q", "--rebase", "origin", "main"]);
+        std::fs::write(theirs.join(name), text).unwrap();
+        git(&theirs, &["add", "."]);
+        git(&theirs, &["commit", "-qm", &format!("Theirs: {name}")]);
+        git(&theirs, &["push", "-q", "origin", "HEAD:main"]);
+    }
+
+    fn files(&self) -> Vec<(String, StatusKind)> {
+        self.names(self.jj.status(&ALL).unwrap().files)
+    }
+
+    fn names(&self, files: Vec<FileStatus>) -> Vec<(String, StatusKind)> {
+        let each = files.into_iter();
+        each.map(|f| (self.jj.rel(&f.path).unwrap(), f.kind))
+            .collect()
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.jj.root.join(name)
+    }
+
+    fn summaries(&self) -> Vec<String> {
+        let log = self.jj.log(100).unwrap();
+        log.into_iter().map(|c| c.summary).collect()
+    }
+
+    fn operations(&self) -> usize {
+        let args = ["op", "log", "--no-graph", "-T", r#""x\n""#];
+        self.jj.run(How::Seen, &args).unwrap().out.len()
+    }
+
+    fn change(&self) -> oxide_vcs::Change {
+        WorkingChange::current(&*self.jj).unwrap()
+    }
+
+    fn text(&self, name: &str, at: &str) -> Content {
+        let at = Revision::Id(at.into());
+        let path = self.path(name);
+        self.jj.content(&path, &at, oxide_vcs::NO_LIMIT).unwrap()
+    }
+}
+
+fn kinds(all: &[(&str, StatusKind)]) -> Vec<(String, StatusKind)> {
+    all.iter().map(|(n, k)| (n.to_string(), *k)).collect()
+}
+
+#[test]
+fn a_repository_is_found_by_its_folder() {
+    let dir = home().join("found");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("deep/repo/.jj/repo")).unwrap();
+    assert!(!JJ.is_root(&dir.join("deep/repo")));
+    std::fs::create_dir_all(dir.join("deep/repo/.jj/working_copy")).unwrap();
+    assert!(JJ.is_root(&dir.join("deep/repo")));
+    assert_eq!(JJ.inside(&dir), [dir.join("deep/repo")]);
+    let root = Path::new("/p");
+    let state = |p: &str| JJ.is_state(root, Path::new(p));
+    assert!(state("/p/.jj/repo/op_heads/heads/12ab"));
+    assert!(!state("/p/.jj/working_copy/tree_state") && !state("/p/a"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn searches_as_revsets() {
+    let set = |query: &LogQuery| sought(query, true).unwrap();
+    let mut query = LogQuery {
+        text: "say \"hi\"".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        set(&query),
+        r#"(all()) & (description(substring-i:"say \"hi\""))"#
+    );
+    query.text = "beef".into();
+    query.branches = vec!["main".into(), "origin/x".into()];
+    query.users = vec!["Ann".into()];
+    query.me = true;
+    query.paths = vec!["src".into()];
+    query.since = Some(When::Local("2026-01-02 00:00:00".into()));
+    let found = set(&query);
+    assert!(found.contains(r#"(::("main"|coalesce(present("origin/x"), present("x"@"origin"))))"#));
+    assert!(found.contains("| commit_id(beef)") || found.contains("|commit_id(beef)"));
+    assert!(found.contains(r#"(author(substring-i:"Ann")|mine())"#));
+    assert!(found.contains(r#"files(root:"src")"#) && found.contains("author_date(after:\"2026-"));
+    assert!(!sought(&query, false).unwrap().contains("commit_id"));
+    query.regex = true;
+    query.match_case = true;
+    assert!(set(&query).contains(r#"(description(regex:"(?m)beef"))"#));
+    query.since = Some(When::Local("soon".into()));
+    assert!(sought(&query, true).is_err());
+}
+
+#[test]
+fn times_and_files_as_jj_prints_them() {
+    assert_eq!(moment("1700000000 +0130"), (1_700_000_000, 5400));
+    assert_eq!(moment("1700000000 -0800"), (1_700_000_000, -28_800));
+    let file = |status: &str, conflict: bool| serde_json::json!({ "path": "b", "from": "a", "status": status, "conflict": conflict });
+    let of = |status, conflict| {
+        let files = changes(Path::new("/p"), &[file(status, conflict)]).into_iter();
+        files
+            .map(|f| (f.path.display().to_string(), f.kind))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of("renamed", false),
+        kinds(&[("/p/a", StatusKind::Deleted), ("/p/b", StatusKind::Added)])
+    );
+    assert_eq!(
+        of("removed", false),
+        kinds(&[("/p/b", StatusKind::Deleted)])
+    );
+    assert_eq!(of("copied", false), kinds(&[("/p/b", StatusKind::Added)]));
+    assert_eq!(
+        of("modified", true),
+        kinds(&[("/p/b", StatusKind::Conflicted)])
+    );
+}
+
+/// Reading the files adds nothing to the user's operations, and doesn't
+/// look like one to the watcher.
+#[test]
+#[ignore = "needs jj"]
+fn the_status_and_files() {
+    let b = Bench::new("status");
+    let before = b.operations();
+    let start = b.jj.resolve("main").unwrap();
+    let status = b.jj.status(&ALL).unwrap();
+    assert_eq!(
+        (status.current, status.files.len()),
+        (Some(start.clone()), 0)
+    );
+    b.write("a.txt", "1\nTWO\n3\n4\n5\n");
+    b.write("new \"one\".txt", "new\n");
+    std::fs::rename(b.path("src/b c.txt"), b.path("src/d.txt")).unwrap();
+    assert_eq!(
+        b.files(),
+        kinds(&[
+            ("a.txt", StatusKind::Modified),
+            ("new \"one\".txt", StatusKind::Added),
+            ("src/b c.txt", StatusKind::Deleted),
+            ("src/d.txt", StatusKind::Added),
+        ])
+    );
+    let at = |name: &str, limit| {
+        let path = b.path(name);
+        b.jj.content(&path, &Revision::Current, limit).unwrap()
+    };
+    let text = |t: &str| Content::Text(t.into());
+    assert_eq!(at("a.txt", u64::MAX), text("1\n2\n3\n4\n5\n"));
+    assert_eq!(at("a.txt", 3), Content::TooLarge(10));
+    assert_eq!(at("new \"one\".txt", u64::MAX), Content::Missing);
+    let since = |scope: Option<&Path>| {
+        let files =
+            b.jj.changed_since(&Revision::Id("origin/main".into()), scope);
+        b.names(files.unwrap()).len()
+    };
+    assert_eq!(since(None), 4);
+    assert_eq!(since(Some(&b.path("src"))), 2);
+    assert_eq!(since(Some(&b.jj.root)), 4);
+    assert_eq!(b.jj.user_email().as_deref(), Some("ann@example.test"));
+    assert_eq!(b.operations(), before, "nothing in the operation log");
+
+    // The current change's commit in the log: its files from the disk.
+    let now = b.jj.log(10).unwrap()[0].id.clone();
+    assert_eq!(b.jj.commit_files(&now).unwrap().len(), 4);
+    assert_eq!(b.text("a.txt", &now), text("1\nTWO\n3\n4\n5\n"));
+    assert_eq!(b.jj.files_between(&start, &now).unwrap().len(), 4);
+    // Answers are kept until there's another operation, by anybody.
+    assert!(lock(&b.jj.answers).said.len() > 3);
+    let main = || b.jj.resolve("elsewhere");
+    assert!(main().is_err());
+    let elsewhere = Jj::new(&b.jj.root);
+    let args = ["bookmark", "create", "elsewhere", "-r", "@-"];
+    elsewhere.run(How::Write, &args).unwrap();
+    assert_eq!(main().unwrap(), start);
+    let before = b.operations();
+    assert_eq!(b.operations(), before);
+
+    let deleted = FileStatus {
+        path: b.path("src/b c.txt"),
+        kind: StatusKind::Deleted,
+    };
+    let added = FileStatus {
+        path: b.path("src/d.txt"),
+        kind: StatusKind::Added,
+    };
+    b.jj.revert(&[deleted, added.clone()]).unwrap();
+    assert!(b.path("src/b c.txt").exists() && added.path.exists());
+    b.jj.revert(&[added]).unwrap();
+}
+
+#[test]
+#[ignore = "needs jj"]
+fn a_git_commit_is_taken_in() {
+    let b = Bench::new("beside");
+    b.write("a.txt", "one\n");
+    b.files();
+    git(&b.jj.root, &["commit", "-qam", "By git"]);
+    b.write("a.txt", "two\n");
+    assert_eq!(b.files(), kinds(&[("a.txt", StatusKind::Modified)]));
+    assert!(b.summaries().contains(&"By git".to_string()));
+    let on = b.change().parents;
+    assert_eq!(on[0].description, "By git");
+
+    // A second workspace, with a current change of its own.
+    let second = b.dir.join("second");
+    let add = ["workspace", "add", second.to_str().unwrap()];
+    b.jj.run(How::Write, &add).unwrap();
+    assert!(JJ.is_root(&second));
+    let two = Jj::new(&second);
+    assert!(latest(&two.operations).is_some());
+    std::fs::write(second.join("a.txt"), "three\n").unwrap();
+    assert_eq!(two.status(&ALL).unwrap().files.len(), 1);
+    assert_ne!(WorkingChange::current(&two).unwrap().id, b.change().id);
+}
+
+#[test]
+#[ignore = "needs jj"]
+fn changes_are_made_split_and_squashed() {
+    let b = Bench::new("changes");
+    let jj = &*b.jj;
+    let first = b.change();
+    assert_eq!(first.description, "");
+    assert_eq!(first.parents[0].description, "Start\n\nMore");
+    assert!(first.squashes_into().is_err(), "the server has it");
+    b.write("a.txt", "1\nTWO\n3\n4\nFIVE\n");
+    b.write("n.txt", "n\n");
+    b.write("m.txt", "m\n");
+    jj.describe("-Work \"here\"\n\nAnd more").unwrap();
+    assert_eq!(b.change().description, "-Work \"here\"\n\nAnd more");
+
+    // Whole files, and one of a file's two changes.
+    let options = CommitOptions::default();
+    let base = jj.before().unwrap();
+    let part = (b.path("a.txt"), b"1\nTWO\n3\n4\n5\n".to_vec());
+    let made = jj
+        .partial()
+        .unwrap()
+        .commit_parts(&[b.path("n.txt")], &[part], "Two", &options)
+        .unwrap();
+    assert_eq!(made.before, base);
+    assert!(made.said.ends_with("] Two"), "{}", made.said);
+    let now = b.change();
+    assert_eq!(
+        (now.id.clone(), now.description),
+        (first.id, "-Work \"here\"\n\nAnd more".into())
+    );
+    assert_eq!(now.parents[0].description, "Two");
+    let two = now.parents[0].id.clone();
+    assert_eq!(
+        b.names(jj.commit_files(&two).unwrap()),
+        kinds(&[
+            ("a.txt", StatusKind::Modified),
+            ("n.txt", StatusKind::Added)
+        ])
+    );
+    assert_eq!(
+        b.text("a.txt", &two),
+        Content::Text("1\nTWO\n3\n4\n5\n".into())
+    );
+    let on_disk = std::fs::read_to_string(b.path("a.txt")).unwrap();
+    assert_eq!(on_disk, "1\nTWO\n3\n4\nFIVE\n");
+    assert_eq!(
+        b.files(),
+        kinds(&[
+            ("a.txt", StatusKind::Modified),
+            ("m.txt", StatusKind::Added)
+        ])
+    );
+
+    // Some of it, then all of it, into the one before.
+    b.write("a.txt", "1\nTWO\nTHREE\n4\nFIVE\n");
+    let some = Part {
+        whole: Vec::new(),
+        texts: vec![(b.path("a.txt"), b"1\nTWO\nTHREE\n4\n5\n".to_vec())],
+    };
+    jj.squash(Some(&some), "Two and three").unwrap();
+    let now = b.change();
+    assert_eq!(now.parents[0].description, "Two and three");
+    let two = now.parents[0].id.clone();
+    assert_eq!(
+        b.text("a.txt", &two),
+        Content::Text("1\nTWO\nTHREE\n4\n5\n".into())
+    );
+    assert_eq!(b.files().len(), 2);
+    let into = now.squashes_into().unwrap();
+    jj.squash(None, &into.described_with(&now.description))
+        .unwrap();
+    assert!(b.files().is_empty());
+    assert_eq!(b.change().description, "");
+    let before = &b.change().parents[0].description;
+    assert_eq!(before, "Two and three\n\n-Work \"here\"\n\nAnd more");
+
+    b.write("z.txt", "z\n");
+    jj.start_new("").unwrap();
+    assert_eq!(b.summaries()[..2], ["(no description)", "(no description)"]);
+    assert!(jj.commit(&[], "x", &options).is_err());
+    let amend = CommitOptions {
+        amend: true,
+        ..Default::default()
+    };
+    assert!(jj.commit(&[b.path("z.txt")], "x", &amend).is_err());
+}
+
+#[test]
+#[ignore = "needs jj"]
+fn the_history() {
+    let b = Bench::new("history");
+    let jj = &*b.jj;
+    b.write("a.txt", "1\nTWO\n3\n4\n5\n");
+    jj.start_new("Second (it's)").unwrap();
+    std::fs::rename(b.path("a.txt"), b.path("src/moved.txt")).unwrap();
+    jj.start_new("Move").unwrap();
+    b.write("src/moved.txt", "1\nTWO\n3\n4\n5\n6\n");
+    jj.start_new("Third").unwrap();
+    assert_eq!(
+        b.summaries(),
+        [
+            "(no description)",
+            "Third",
+            "Move",
+            "Second (it's)",
+            "Start"
+        ]
+    );
+    let log = jj.log(100).unwrap();
+    let start = &log[4];
+    assert_eq!(
+        (start.author.as_str(), start.email.as_str()),
+        ("Bo", "bo@example.test")
+    );
+    assert_eq!(start.message, "Start\n\nMore");
+    assert!(start.parents.is_empty() && start.time > 1_700_000_000);
+    assert_eq!(log[3].parents, std::slice::from_ref(&start.id));
+    assert_eq!(jj.log(2).unwrap().len(), 2);
+    let own = jj
+        .log_of(
+            &Revision::Current,
+            Some(&Revision::Id("origin/main".into())),
+            100,
+        )
+        .unwrap();
+    assert_eq!(own.len(), 3);
+
+    let history = jj.file_history(&b.path("src/moved.txt")).unwrap();
+    let history: Vec<_> = history
+        .iter()
+        .map(|(c, p)| (c.summary.as_str(), jj.rel(p).unwrap()))
+        .collect();
+    let (new, old) = ("src/moved.txt".to_string(), "a.txt".to_string());
+    assert_eq!(
+        history,
+        [
+            ("Third", new.clone()),
+            ("Move", new),
+            ("Second (it's)", old.clone()),
+            ("Start", old)
+        ]
+    );
+    assert_eq!(jj.file_history(&b.path("src")).unwrap().len(), 3);
+    assert_eq!(jj.file_history(&jj.root).unwrap().len(), 4);
+
+    let find = |query: LogQuery| -> Vec<String> {
+        let found = jj.search(&query, 100).unwrap();
+        found.into_iter().map(|c| c.summary).collect()
+    };
+    let text = |text: &str| LogQuery {
+        text: text.into(),
+        ..Default::default()
+    };
+    assert_eq!(find(text("second (IT'S)")), ["Second (it's)"]);
+    assert_eq!(find(text(&start.id[..10])), ["Start"]);
+    let mut query = text("^(Third|Move)$");
+    query.regex = true;
+    assert_eq!(find(query), ["Third", "Move"]);
+    let mut query = text("");
+    query.users = vec!["bo".into()];
+    assert_eq!(find(query.clone()), ["Start"]);
+    query.me = true;
+    assert_eq!(find(query).len(), 5);
+    let mut query = text("");
+    query.paths = vec!["a.txt".into()];
+    query.since = Some(When::Ago(86_400));
+    assert_eq!(find(query), ["Move", "Second (it's)", "Start"]);
+    let mut query = text("");
+    query.branches = vec!["origin/main".into()];
+    query.until = Some(When::Ago(0));
+    assert_eq!(find(query), ["Start"]);
+
+    let blame = jj
+        .annotate(
+            &b.path("src/moved.txt"),
+            &Revision::Current,
+            &BlameOptions::default(),
+        )
+        .unwrap();
+    let who: Vec<_> = blame
+        .lines
+        .iter()
+        .map(|l| &blame.commits[l.commit].summary)
+        .collect();
+    assert_eq!(
+        who,
+        ["Start", "Second (it's)", "Start", "Start", "Start", "Third"]
+    );
+    assert_eq!(blame.lines[5].orig_line, 5);
+    let previous = |summary: &str| {
+        let i = blame
+            .commits
+            .iter()
+            .position(|c| c.summary == summary)
+            .unwrap();
+        blame.previous[i].clone()
+    };
+    assert_eq!(previous("Start"), None);
+    // As it was called there.
+    assert_eq!(
+        previous("Second (it's)"),
+        Some((start.id.clone(), b.path("a.txt")))
+    );
+    assert_eq!(
+        previous("Third"),
+        Some((log[2].id.clone(), b.path("src/moved.txt")))
+    );
+
+    assert_eq!(jj.resolve(&start.id[..8]).unwrap(), start.id);
+    assert!(jj.resolve("nope").is_err() && jj.resolve("no/pe").is_err());
+    assert!(jj.commit_text(&log[3].id).unwrap().contains("+TWO"));
+}
+
+#[test]
+#[ignore = "needs jj"]
+fn bookmarks_as_branches() {
+    let b = Bench::new("bookmarks");
+    let ops = b.jj.branches().unwrap();
+    let list = ops.list().unwrap();
+    assert_eq!(list.current.as_deref(), Some("main"));
+    assert_eq!(
+        (list.local, list.remote),
+        (vec!["main".to_string()], vec!["origin/main".to_string()])
+    );
+    assert_eq!(list.refs[0].upstream.as_deref(), Some("origin/main"));
+
+    // On the change while there's something in it, and it goes along.
+    let new = |name: &str| NewBranch {
+        name: name.into(),
+        ..Default::default()
+    };
+    b.write("a.txt", "x\n");
+    ops.create(&new("feat/x")).unwrap();
+    b.jj.start_new("X").unwrap();
+    let list = ops.list().unwrap();
+    assert_eq!(list.current.as_deref(), Some("feat/x"));
+    assert_eq!(
+        b.jj.resolve("feat/x").unwrap(),
+        list.head_commit.clone().unwrap()
+    );
+    // Empty: on the one before.
+    ops.create(&new("same")).unwrap();
+    assert_eq!(b.jj.resolve("same"), b.jj.resolve("feat/x"));
+    assert!(ops.create(&new("same")).is_err());
+    ops.create(&NewBranch {
+        name: "same".into(),
+        from: Some("main".into()),
+        checkout: true,
+        overwrite: true,
+    })
+    .unwrap();
+    assert_eq!(b.jj.resolve("same"), b.jj.resolve("main"));
+    assert_eq!(
+        std::fs::read_to_string(b.path("a.txt")).unwrap(),
+        "1\n2\n3\n4\n5\n"
+    );
+
+    // What's on disk stays in its change.
+    b.write("a.txt", "mine\n");
+    let done = ops.checkout(Target::Local("feat/x"), LocalChanges::Refuse);
+    assert_eq!(done, Ok(Checkout::Done));
+    assert_eq!(std::fs::read_to_string(b.path("a.txt")).unwrap(), "x\n");
+    assert_eq!(ops.list().unwrap().current.as_deref(), Some("feat/x"));
+
+    ops.rename("same", "other", false).unwrap();
+    let gone = ops.delete("feat/x").unwrap();
+    assert!(!gone.unmerged, "the current change is on it");
+    ops.restore(&gone).unwrap();
+    assert_eq!(b.jj.resolve("feat/x").unwrap(), gone.tip);
+    ops.checkout(Target::Detached("main"), LocalChanges::Refuse)
+        .unwrap();
+    assert!(ops.delete("feat/x").unwrap().unmerged);
+
+    // The server's stays when ours goes, and comes back followed.
+    let gone = ops.delete("main").unwrap();
+    assert_eq!(gone.upstream.as_deref(), Some("origin/main"));
+    let list = ops.list().unwrap();
+    assert_eq!(
+        (list.local, list.remote),
+        (vec!["other".to_string()], vec!["origin/main".to_string()])
+    );
+    let done = ops.checkout(Target::Remote("origin/main"), LocalChanges::Refuse);
+    assert_eq!(done, Ok(Checkout::Done));
+    let list = ops.list().unwrap();
+    let main = list.refs.iter().find(|r| r.name == "main").unwrap();
+    assert_eq!(main.upstream.as_deref(), Some("origin/main"));
+    b.write("a.txt", "more\n");
+    b.jj.start_new("Own").unwrap();
+    ops.create(&NewBranch {
+        overwrite: true,
+        ..new("main")
+    })
+    .unwrap();
+    let main = |list: Branches| list.refs.into_iter().find(|r| r.name == "main").unwrap();
+    let now = main(ops.list().unwrap());
+    assert_eq!((now.ahead, now.behind), (1, 0));
+    let ahead = ops.checkout(Target::Remote("origin/main"), LocalChanges::Refuse);
+    assert_eq!(
+        ahead,
+        Ok(Checkout::LocalAhead {
+            local: "main".into()
+        })
+    );
+    ops.checkout_dropping_local("origin/main").unwrap();
+    assert_eq!(main(ops.list().unwrap()).ahead, 0);
+    b.jj.run(How::Write, &["tag", "set", "v1", "-r", "main"])
+        .unwrap();
+    assert_eq!(ops.list().unwrap().tags, ["v1"]);
+    let tag = b.jj.refs().unwrap().into_iter().find(|r| r.name == "v1");
+    assert_eq!(tag.unwrap().kind, RefKind::Tag);
+}
+
+fn push(branch: &str) -> PushRequest {
+    PushRequest {
+        remote: "origin".into(),
+        branch: branch.into(),
+        target: branch.into(),
+        set_upstream: false,
+        force: None,
+        tags: None,
+        no_verify: false,
+    }
+}
+
+#[test]
+#[ignore = "needs jj"]
+fn updating_and_pushing() {
+    let b = Bench::new("pushing");
+    let (remote, ops) = (b.jj.remote().unwrap(), b.jj.branches().unwrap());
+    let set = |name: &str| {
+        ops.create(&NewBranch {
+            name: name.into(),
+            overwrite: true,
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let there = |branch: &str| git(&b.dir.join("up.git"), &["log", "-1", "--format=%s", branch]);
+    assert_eq!(remote.addresses().unwrap()[0].0, "origin");
+    assert!(
+        remote
+            .update(&UpdateOptions::default())
+            .unwrap()
+            .commits
+            .is_empty()
+    );
+
+    // Only theirs: the change being worked on goes on top.
+    b.write("mine.txt", "mine\n");
+    b.theirs("t1.txt", "1\n");
+    let updated = remote.update(&UpdateOptions::default()).unwrap();
+    assert_eq!(
+        (updated.branch.as_str(), updated.commits.len()),
+        ("origin/main", 1)
+    );
+    assert_eq!(
+        b.names(updated.files),
+        kinds(&[("t1.txt", StatusKind::Added)])
+    );
+    assert_ne!(updated.before, updated.after);
+    assert_eq!(b.files(), kinds(&[("mine.txt", StatusKind::Added)]));
+
+    // Both sides: refused, then updated and pushed.
+    b.jj.start_new("Mine").unwrap();
+    set("main");
+    b.write("later.txt", "later\n");
+    let info = remote.outgoing(None, None, None).unwrap();
+    assert_eq!(info.branch.as_deref(), Some("main"));
+    assert_eq!((info.commits.len(), info.diverged), (1, 0));
+    assert!(info.has_upstream && info.target_exists);
+    b.theirs("t2.txt", "2\n");
+    assert!(matches!(
+        remote.push(&push("main")),
+        Err(PushError::Rejected(_))
+    ));
+    remote.fetch().unwrap();
+    // Moved here and there, by name still ours.
+    let info = remote.outgoing(Some("main"), None, None).unwrap();
+    assert_eq!((info.commits.len(), info.diverged), (1, 1));
+    let list = ops.list().unwrap();
+    assert_eq!(list.current.as_deref(), Some("main"));
+    let main = list.refs.iter().find(|r| r.name == "main").unwrap();
+    assert_eq!((main.ahead, main.behind), (1, 1));
+    assert!(matches!(
+        remote.push(&push("main")),
+        Err(PushError::Rejected(_))
+    ));
+    let done = remote
+        .update_and_push(&push("main"), UpdateMethod::Merge)
+        .unwrap();
+    assert_eq!(done, "Pushed 1 commit to origin/main");
+    assert_eq!(there("main"), "Mine");
+    assert_eq!(b.files(), kinds(&[("later.txt", StatusKind::Added)]));
+    assert_eq!(remote.push(&push("main")).unwrap(), "main is up to date");
+
+    // The same, by an update.
+    b.jj.start_new("Later").unwrap();
+    set("main");
+    b.theirs("t3.txt", "3\n");
+    assert_eq!(remote.pull().unwrap(), "1 commits brought in");
+    let list = ops.list().unwrap();
+    let main = list.refs.iter().find(|r| r.name == "main").unwrap();
+    assert_eq!((main.ahead, main.behind), (1, 0));
+    assert_eq!(
+        remote.push_current().unwrap(),
+        "Pushed 1 commit to origin/main"
+    );
+
+    // A new one, rewritten after: only by force, and not under another
+    // name. Tags on what's sent go with it.
+    b.write("f.txt", "f\n");
+    b.jj.start_new("Feature").unwrap();
+    set("feat/x");
+    b.jj.run(How::Write, &["tag", "set", "v1", "-r", "feat/x"])
+        .unwrap();
+    let info = remote.outgoing(Some("feat/x"), None, None).unwrap();
+    assert_eq!(
+        (info.commits.len(), info.target_exists, info.has_upstream),
+        (1, false, false)
+    );
+    let mut request = push("feat/x");
+    request.tags = Some(TagMode::Follow);
+    remote.push(&request).unwrap();
+    assert_eq!(
+        (there("feat/x"), there("v1")),
+        ("Feature".into(), "Feature".into())
+    );
+    b.jj.run(
+        How::Write,
+        &[
+            "describe",
+            "--ignore-immutable",
+            "-r",
+            "feat/x",
+            "-m",
+            "Feature 2",
+        ],
+    )
+    .unwrap();
+    let mut request = push("feat/x");
+    assert!(matches!(remote.push(&request), Err(PushError::Rejected(_))));
+    request.force = Some(true);
+    remote.push(&request).unwrap();
+    assert_eq!(there("feat/x"), "Feature 2");
+    request.target = "y".into();
+    assert!(matches!(remote.push(&request), Err(PushError::Other(_))));
+
+    // Moved here and there, and ours wanted.
+    let theirs = b.dir.join("theirs");
+    git(&theirs, &["fetch", "-q"]);
+    git(&theirs, &["switch", "-q", "feat/x"]);
+    git(&theirs, &["commit", "-q", "--allow-empty", "-m", "Theirs"]);
+    git(&theirs, &["push", "-q", "origin", "feat/x"]);
+    let describe = [
+        "describe",
+        "--ignore-immutable",
+        "-r",
+        "feat/x",
+        "-m",
+        "Feature 3",
+    ];
+    b.jj.run(How::Write, &describe).unwrap();
+    request.target = "feat/x".into();
+    remote.fetch().unwrap();
+    remote.push(&request).unwrap();
+    assert_eq!(there("feat/x"), "Feature 3");
+
+    // At the server alone.
+    remote.delete_branch("origin/feat/x").unwrap();
+    assert!(!git(&b.dir.join("up.git"), &["branch"]).contains("feat/x"));
+    assert!(b.jj.resolve("feat/x").is_ok());
+    remote.delete_branch("origin/feat/x").unwrap_err();
+
+    // No description, and none of its own.
+    b.write("g.txt", "g\n");
+    b.jj.start_new("").unwrap();
+    set("nameless");
+    let failed = remote.push(&push("nameless"));
+    assert!(matches!(failed, Err(PushError::Other(e)) if e.contains("no description")));
+    b.jj.start_new("").unwrap();
+    b.jj.start_new("").unwrap();
+    assert_eq!(ops.list().unwrap().current, None);
+    assert!(remote.push_current().unwrap_err().contains("bookmark"));
+}
+
+/// An update that conflicts succeeds, and the change says which files.
+#[test]
+#[ignore = "needs jj"]
+fn conflicts_stay_in_the_change() {
+    let b = Bench::new("conflicts");
+    b.write("a.txt", "1\nMINE\n3\n4\n5\n");
+    b.theirs("a.txt", "1\nTHEIRS\n3\n4\n5\n");
+    let updated = b.jj.remote().unwrap().update(&UpdateOptions::default());
+    assert_eq!(updated.unwrap().commits.len(), 1);
+    assert_eq!(b.files(), kinds(&[("a.txt", StatusKind::Conflicted)]));
+    assert!(
+        std::fs::read_to_string(b.path("a.txt"))
+            .unwrap()
+            .contains("<<<<<<<")
+    );
+    b.write("a.txt", "1\nBOTH\n3\n4\n5\n");
+    assert_eq!(b.files(), kinds(&[("a.txt", StatusKind::Modified)]));
+}

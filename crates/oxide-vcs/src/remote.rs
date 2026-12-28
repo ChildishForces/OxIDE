@@ -102,6 +102,18 @@ pub trait Remote {
     /// The servers set up, by name, and their addresses.
     fn addresses(&self) -> Result<Vec<(String, String)>, String>;
 
+    /// The one way it brings in the server's commits, whatever's asked for;
+    /// `None`: either. A constant, as is [`forces`](Self::forces): asked on
+    /// the UI thread.
+    fn only_method(&self) -> Option<UpdateMethod> {
+        Some(UpdateMethod::Merge)
+    }
+
+    /// Whether a push can replace the server's commits, and send tags.
+    fn forces(&self) -> bool {
+        false
+    }
+
     /// Ask the remotes what's new. The working files stay as they are.
     fn fetch(&self) -> Result<String, String>;
 

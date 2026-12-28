@@ -1301,6 +1301,19 @@ impl Git {
         self.vcs.as_ref().is_some_and(|r| !is_git(&**r))
     }
 
+    /// The one way the project's system updates, if it has only one
+    /// ([`oxide_vcs::Remote::only_method`]).
+    pub(crate) fn only_method(&self) -> Option<oxide_vcs::UpdateMethod> {
+        self.vcs.as_ref()?.remote()?.only_method()
+    }
+
+    /// Whether a push can replace the server's commits. Without a
+    /// repository, as Git.
+    pub(crate) fn forces(&self) -> bool {
+        let repo = self.vcs.as_ref();
+        repo.is_none_or(|r| r.remote().is_some_and(|r| r.forces()))
+    }
+
     /// The project's repository, as if it had been found.
     #[cfg(test)]
     pub(crate) fn set_for_tests(&mut self, repo: Option<Arc<dyn Repository>>) {

@@ -355,6 +355,14 @@ impl Merging for Repo {
 }
 
 impl Remote for Repo {
+    fn only_method(&self) -> Option<UpdateMethod> {
+        None
+    }
+
+    fn forces(&self) -> bool {
+        true
+    }
+
     fn addresses(&self) -> Result<Vec<(String, String)>, String> {
         let remotes = remotes::list(&self.root)?;
         let each = remotes.into_iter().flat_map(|r| {

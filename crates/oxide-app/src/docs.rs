@@ -31,6 +31,7 @@ pub fn pages(
     pages.extend(oxide_keymaps::docs());
     pages.extend(oxide_import::docs());
     pages.push(docs::page("lore", oxide_vcs_lore::DOCS));
+    pages.push(docs::page("jj", oxide_vcs_jj::DOCS));
     pages.extend(plugin_pages());
     let langs: Vec<&dyn Language> = languages.iter().map(|l| l.as_ref()).collect();
     pages.push(reference::languages(&langs));
