@@ -406,8 +406,11 @@ mod tests {
     /// configuration; a tool turned off never starts.
     #[test]
     fn linters_start_where_the_project_uses_them() {
-        let dir =
-            std::env::temp_dir().join(format!("oxide-linters-{:?}", std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-linters-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir.join("node_modules/.bin");
         std::fs::create_dir_all(&bin).unwrap();

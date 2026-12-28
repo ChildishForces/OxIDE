@@ -647,7 +647,12 @@ client.log(new URLSearchParams({a: "1 2"}).toString(), btoa("hi"), atob("aGk="))
             Event::Log("undefined undefined undefined undefined undefined".into())
         );
         let dir = std::env::temp_dir().join(
-            format!("oxide-http-scripts-{:?}", std::thread::current().id()).replace(
+            format!(
+                "oxide-http-scripts-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            )
+            .replace(
                 |c: char| !c.is_ascii_alphanumeric() && c != '/' && c != '-',
                 "",
             ),

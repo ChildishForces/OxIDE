@@ -181,8 +181,11 @@ mod tests {
 
     #[test]
     fn prettier_is_wanted_where_installed_and_configured() {
-        let dir =
-            std::env::temp_dir().join(format!("oxide-prettier-{:?}", std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-prettier-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("node_modules/.bin")).unwrap();
         assert!(!wanted(&dir));
