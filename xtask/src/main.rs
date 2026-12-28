@@ -82,8 +82,9 @@ cargo xtask merge-command run|dismiss
     The Merge Command workflow's work (D-1797945764): for a repository
     admin's `/merge` comment, approve the pull request's head (pushed before
     the comment) as github-actions[bot], wait for main's required checks
-    and squash-merge exactly that commit; `dismiss` takes the workflow's
-    approvals back. Reads REPO, PR, COMMENT_ID, COMMENT_AUTHOR,
+    and merge exactly that commit (squashed, or with a merge commit while
+    other open pull requests share its commits); `dismiss` takes the
+    workflow's approvals back. Reads REPO, PR, COMMENT_ID, COMMENT_AUTHOR,
     COMMENT_BODY and COMMENT_CREATED_AT, and GH_TOKEN for `gh api`.
 
 cargo xtask version

@@ -1,6 +1,7 @@
 # A repository admin's `/merge` comment on a pull request approves it as
-# github-actions[bot], waits for main's required checks and squash-merges it:
-# GitHub Mobile has no admin bypass (D-1797945764, maintainer). The work is
+# github-actions[bot], waits for main's required checks and squash-merges it
+# (with a merge commit while other open pull requests share its commits,
+# D-1798480300): GitHub Mobile has no admin bypass (D-1797945764, maintainer). The work is
 # `cargo xtask merge-command`; this only hands it the comment.
 #
 # issue_comment runs this file as it is on main, never a pull request's
