@@ -530,21 +530,7 @@ pub fn sync_fork(
         .as_str()
         .ok_or("GitHub gave no address for the original")?;
     let branch = parent["default_branch"].as_str().unwrap_or("main");
-    sync_fork_with(root, url, branch)
-}
-
-/// [`sync_fork`]'s Git part: `upstream` at `url`, `branch` rebased onto.
-pub fn sync_fork_with(root: &std::path::Path, url: &str, branch: &str) -> Result<String, String> {
-    use oxide_git::cli::git;
-    match git(root, &["remote", "get-url", "upstream"]) {
-        Ok(_) => {}
-        Err(_) => {
-            git(root, &["remote", "add", "upstream", url])?;
-        }
-    }
-    git(root, &["fetch", "upstream"])?;
-    git(root, &["rebase", &format!("upstream/{branch}")])
-        .map(|o| format!("Synced with upstream/{branch}\n{o}"))
+    oxide_git::hosting::sync_fork(root, url, branch)
 }
 
 /// The repository's default branch (`main`).
@@ -1101,7 +1087,7 @@ but your token has only been granted the: ['repo', 'user', 'workflow', 'write:pa
         oxide_git::cli::git(&orig, &["add", "."]).unwrap();
         oxide_git::cli::git(&orig, &["commit", "-qm", "upstream work"]).unwrap();
         let url = orig.to_string_lossy().into_owned();
-        sync_fork_with(&fork, &url, "main").unwrap();
+        oxide_git::hosting::sync_fork(&fork, &url, "main").unwrap();
         assert!(fork.join("b.txt").is_file(), "rebased onto it");
         assert_eq!(
             oxide_git::cli::git(&fork, &["remote", "get-url", "upstream"])
@@ -1110,7 +1096,7 @@ but your token has only been granted the: ['repo', 'user', 'workflow', 'write:pa
             url
         );
         // Again: the remote reused.
-        sync_fork_with(&fork, &url, "main").unwrap();
+        oxide_git::hosting::sync_fork(&fork, &url, "main").unwrap();
         let _ = std::fs::remove_dir_all(&base);
     }
 

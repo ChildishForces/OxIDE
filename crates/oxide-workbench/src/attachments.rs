@@ -61,15 +61,13 @@ impl Workbench {
 
     /// A commit chosen: its text fetched on a worker, then attached.
     pub(crate) fn attach_commit(&mut self, chat: usize, id: String, summary: String) {
-        let Some(repo) = &self.git.repo else { return };
-        let root = repo.root().to_path_buf();
+        let Some(repo) = self.git.vcs().cloned() else {
+            return;
+        };
         let tx = self.attach_jobs.0.clone();
         let wake = self.waker.clone();
         std::thread::spawn(move || {
-            let r = oxide_git::cli::git(
-                &root,
-                &["show", "--stat", "--patch", "--format=fuller", &id],
-            );
+            let r = repo.commit_text(&id);
             let _ = tx.send(AttachJob::Commit(chat, id, summary, r));
             if let Some(w) = wake {
                 w.wake();

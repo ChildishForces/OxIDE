@@ -57,6 +57,11 @@ pub struct Listed {
     pub bare: bool,
 }
 
+/// Remove the worktree at `path`; refused if it has changes.
+pub fn remove_at(repo: &Path, path: &Path) -> Result<String, String> {
+    git(repo, &["worktree", "remove", &path.to_string_lossy()])
+}
+
 /// Lock a worktree (S19): `git worktree prune` and remove leave it.
 pub fn lock(repo: &Path, path: &Path) -> Result<String, String> {
     git(repo, &["worktree", "lock", &path.to_string_lossy()])

@@ -1955,31 +1955,13 @@ fn review_texts(
     pr: &github::Pr,
     file: &str,
 ) -> Result<(String, String), String> {
-    use oxide_git::cli::git;
+    let shas = (pr.base_sha.as_str(), pr.head_sha.as_str());
     let remote = remote_of(repo);
-    git(
-        root,
-        &[
-            "fetch",
-            remote,
-            &format!("+pull/{}/head", pr.number),
-            &pr.base_ref,
-        ],
-    )?;
-    let head = if pr.head_sha.is_empty() {
-        "FETCH_HEAD".to_string()
-    } else {
-        pr.head_sha.clone()
-    };
-    let base = git(
-        root,
-        &["merge-base", &format!("{remote}/{}", pr.base_ref), &head],
-    )
-    .map(|b| b.trim().to_string())
-    .unwrap_or_else(|_| pr.base_sha.clone());
+    let (base, head) =
+        oxide_git::hosting::pull_request_ends(root, remote, pr.number, &pr.base_ref, shas)?;
     let path = root.join(file);
-    let old = oxide_git::cli::text_at_rev(root, &base, &path).unwrap_or_default();
-    let new = oxide_git::cli::text_at_rev(root, &head, &path).unwrap_or_default();
+    let text = |rev: &str| oxide_git::cli::text_at_rev(root, rev, &path).unwrap_or_default();
+    let (old, new) = (text(&base), text(&head));
     Ok((old, new))
 }
 
@@ -2042,61 +2024,9 @@ fn checkout_pr(
     pr: &github::Pr,
     worktree: bool,
 ) -> Result<(String, Option<PathBuf>), String> {
-    use oxide_git::cli::git;
+    let fork = pr.head_repo != repo.full();
     let remote = remote_of(repo);
-    let ours = pr.head_repo == repo.full();
-    let branch = if ours {
-        git(root, &["fetch", remote, &pr.head_ref])?;
-        pr.head_ref.clone()
-    } else {
-        let b = format!("pr/{}-{}", pr.number, pr.head_ref);
-        git(
-            root,
-            &["fetch", remote, &format!("+pull/{}/head:{b}", pr.number)],
-        )?;
-        b
-    };
-    let local = git(
-        root,
-        &[
-            "show-ref",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .is_ok();
-    let upstream = format!("{remote}/{branch}");
-    if worktree {
-        let name = root
-            .file_name()
-            .map_or("repo".into(), |n| n.to_string_lossy().into_owned());
-        let dir = root
-            .parent()
-            .unwrap_or(root)
-            .join(format!("{name}-pr-{}", pr.number));
-        let d = dir.to_string_lossy().into_owned();
-        if local {
-            git(root, &["worktree", "add", "--", &d, &branch])?;
-        } else {
-            git(
-                root,
-                &[
-                    "worktree", "add", "--track", "-b", &branch, "--", &d, &upstream,
-                ],
-            )?;
-        }
-        return Ok((branch, Some(dir)));
-    }
-    if local {
-        git(root, &["checkout", &branch])?;
-        if ours {
-            let _ = git(root, &["merge", "--ff-only", &upstream]);
-        }
-    } else {
-        git(root, &["checkout", "--track", "-b", &branch, &upstream])?;
-    }
-    Ok((branch, None))
+    oxide_git::hosting::checkout_pull_request(root, remote, pr.number, &pr.head_ref, fork, worktree)
 }
 
 /// Create Pull Request's start: the branch, the bases (the repository's
@@ -2109,56 +2039,14 @@ fn create_setup(
     repo: &github::Repo,
     head: &str,
 ) -> Result<(String, Vec<String>, String, String), String> {
-    use oxide_git::cli::git;
+    use oxide_git::hosting;
     let remote = remote_of(repo);
     let default = github::default_branch(api, token, repo)?;
     let mut bases = vec![default.clone()];
-    let prefix = format!("refs/remotes/{remote}/");
-    for r in git(root, &["for-each-ref", "--format=%(refname)", &prefix])
-        .unwrap_or_default()
-        .lines()
-    {
-        if let Some(b) = r.strip_prefix(&prefix)
-            && b != "HEAD"
-            && b != head
-            && !bases.iter().any(|x| x == b)
-        {
-            bases.push(b.to_string());
-        }
-    }
-    let range = format!("{remote}/{default}..HEAD");
-    let subjects = git(root, &["log", "--reverse", "--format=%s", &range]).unwrap_or_default();
-    let mut lines = subjects.lines();
-    let title = lines.next().unwrap_or(head).to_string();
-    let rest: Vec<String> = lines.map(|l| format!("- {l}")).collect();
-    let body = if rest.is_empty() {
-        git(root, &["log", "-1", "--format=%b", &range]).unwrap_or_default()
-    } else {
-        rest.join("\n")
-    };
-    Ok((head.to_string(), bases, title, body.trim().to_string()))
-}
-
-/// Push `branch` to the GitHub remote (its upstream set) unless it's there
-/// already and up to date, before a pull request is made of it.
-fn push_for_pr(root: &Path, repo: &github::Repo, branch: &str) -> Result<(), String> {
-    use oxide_git::cli::git;
-    let remote = remote_of(repo);
-    let theirs = git(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/remotes/{remote}/{branch}"),
-        ],
-    )
-    .ok();
-    let ours = git(root, &["rev-parse", "HEAD"]).ok();
-    if theirs.is_some() && theirs == ours {
-        return Ok(());
-    }
-    git(root, &["push", "--set-upstream", remote, branch]).map(|_| ())
+    let others = hosting::remote_branches(root, remote);
+    bases.extend(others.into_iter().filter(|b| b != head && *b != default));
+    let (title, body) = hosting::describe_pull_request(root, remote, &default, head);
+    Ok((head.to_string(), bases, title, body))
 }
 
 /// The files on disk that differ from a commit (under `scope`, relative to
@@ -27220,24 +27108,9 @@ impl Workbench {
                         if days == 0 {
                             self.recent_committed.clear();
                         } else {
-                            self.git.spawn(move |root| {
-                                let since = format!("--since={days}.days");
-                                let files = oxide_git::cli::git(
-                                    root,
-                                    &["log", &since, "--name-only", "--format="],
-                                )
-                                .map(|o| {
-                                    let mut v: Vec<PathBuf> = o
-                                        .lines()
-                                        .filter(|l| !l.trim().is_empty())
-                                        .map(|l| root.join(l.trim()))
-                                        .collect();
-                                    v.sort();
-                                    v.dedup();
-                                    v
-                                })
-                                .unwrap_or_default();
-                                git::Done::Recent(files, key)
+                            self.git.spawn_primary(move |repo| {
+                                let files = repo.changed_lately(days * 86_400);
+                                git::Done::Recent(files.unwrap_or_default(), key)
                             });
                         }
                     }
@@ -27248,20 +27121,7 @@ impl Workbench {
                     }
                     self.branch_now(tree);
                     // A shallow clone (S15): `shallow` in its git folder.
-                    self.shallow = self.git.repo.as_ref().is_some_and(|r| {
-                        let g = r.root().join(".git");
-                        let dir = if g.is_file() {
-                            std::fs::read_to_string(&g)
-                                .ok()
-                                .and_then(|t| {
-                                    t.strip_prefix("gitdir:").map(|d| r.root().join(d.trim()))
-                                })
-                                .unwrap_or(g)
-                        } else {
-                            g
-                        };
-                        dir.join("shallow").exists()
-                    });
+                    self.shallow = self.git.repo.as_ref().is_some_and(|r| r.is_shallow());
                     // Merge Conflicts' Abort names what stopped (S15).
                     let op = self.git.branches.operation.map(|o| {
                         let w = o.word();
@@ -30411,9 +30271,8 @@ impl Workbench {
                 git::Done::WorktreeIncludes(oxide_git::worktree::included(root).len())
             }),
             W::Remove(path) => {
-                let p = path.to_string_lossy().into_owned();
                 self.git.run("Remove Worktree", move |root| {
-                    oxide_git::cli::git(root, &["worktree", "remove", &p])
+                    oxide_git::worktree::remove_at(root, &path)
                 });
             }
             W::Open(path) => self.open_project(&path),
@@ -30987,8 +30846,7 @@ impl Workbench {
                 BranchAnswer::RebaseOntoRemote { local, remote } => {
                     self.git
                         .run(&format!("Rebase {local} onto {remote}"), move |root| {
-                            oxide_git::cli::git(root, &["switch", &local])?;
-                            ops::rebase_onto(root, &remote, true)
+                            ops::switch_and_rebase(root, &local, &remote)
                         });
                 }
                 BranchAnswer::DeleteRemote(name) => {
@@ -31293,6 +31151,23 @@ impl Workbench {
             .unwrap_or(&self.git.branches)
     }
 
+    /// `paths` by the repository each is in, through the real paths; those
+    /// in none left out.
+    fn by_root(&self, paths: &[PathBuf]) -> Vec<(PathBuf, Vec<PathBuf>)> {
+        let mut all: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+        for path in paths {
+            let Some((root, rel)) = self.root_rel(path) else {
+                continue;
+            };
+            let file = root.join(rel);
+            match all.iter_mut().find(|(r, _)| *r == root) {
+                Some((_, files)) => files.push(file),
+                None => all.push((root, vec![file])),
+            }
+        }
+        all
+    }
+
     /// `path`'s Git root (S16: the deepest one that holds it) and the
     /// path from there.
     fn root_rel(&self, path: &Path) -> Option<(PathBuf, String)> {
@@ -31485,22 +31360,9 @@ impl Workbench {
             GitFileAct::AddAsking(paths) => self.git_add(tree, paths),
             GitFileAct::Add(paths) => {
                 // Each file in its own root (S16).
-                let mut by_root: Vec<(PathBuf, Vec<String>)> = Vec::new();
-                for p in &paths {
-                    let Some((root, rel)) = self.root_rel(p) else {
-                        continue;
-                    };
-                    match by_root.iter_mut().find(|(r, _)| *r == root) {
-                        Some((_, v)) => v.push(rel),
-                        None => by_root.push((root, vec![rel])),
-                    }
-                }
-                for (root, rels) in by_root {
-                    self.git.run_at(&root, "Add to Git", move |root| {
-                        let mut args = vec!["add", "--"];
-                        args.extend(rels.iter().map(String::as_str));
-                        oxide_git::cli::git(root, &args).map(|_| String::new())
-                    });
+                for (root, files) in self.by_root(&paths) {
+                    self.git
+                        .run_index(&root, "Add to Git", move |_, index| index.stage(&files));
                 }
             }
             GitFileAct::Ignore { file, paths } => {
@@ -32622,17 +32484,7 @@ impl Workbench {
             .collect();
         self.git.spawn(move |root| {
             let remotes = oxide_git::remotes::list(root).unwrap_or_default();
-            let upstream = oxide_git::cli::git(
-                root,
-                &[
-                    "rev-parse",
-                    "--abbrev-ref",
-                    "--symbolic-full-name",
-                    "@{upstream}",
-                ],
-            )
-            .ok()
-            .and_then(|u| u.split_once('/').map(|(r, _)| r.to_string()));
+            let upstream = oxide_git::hosting::upstream_remote(root);
             let mut order: Vec<&oxide_git::remotes::Remote> = Vec::new();
             for want in [upstream.as_deref(), Some("origin")].into_iter().flatten() {
                 order.extend(remotes.iter().filter(|r| r.name == want));
@@ -32676,17 +32528,7 @@ impl Workbench {
             return;
         };
         self.git.spawn(move |root| {
-            let g = |a: &[&str]| oxide_git::cli::git(root, a).ok();
-            let commit = commit.or_else(|| {
-                let head = g(&["rev-parse", "HEAD"])?;
-                let pushed =
-                    g(&["branch", "-r", "--contains", &head]).is_some_and(|b| !b.trim().is_empty());
-                if pushed {
-                    Some(head)
-                } else {
-                    g(&["merge-base", "HEAD", "@{upstream}"]).or(Some(head))
-                }
-            });
+            let commit = commit.or_else(|| oxide_git::hosting::newest_pushed(root));
             let done = move |r: Result<String, String>| {
                 if copy {
                     git::Done::CopyUrl(r)
@@ -33022,10 +32864,8 @@ impl Workbench {
             }),
             PrAsk::OpenCommit(oid, url) => {
                 let (o, u) = (oid.clone(), url.clone());
-                self.git.spawn(move |root| {
-                    let here =
-                        oxide_git::cli::git(root, &["cat-file", "-e", &format!("{o}^{{commit}}")])
-                            .is_ok();
+                self.git.spawn_primary(move |repo| {
+                    let here = repo.resolve(&o).is_ok();
                     git::Done::PrCommit(o, u, here)
                 });
             }
@@ -33045,7 +32885,7 @@ impl Workbench {
                         if current.as_deref() != Some(pr.head_ref.as_str()) {
                             let _ = oxide_git::branch_ops::delete(root, &pr.head_ref);
                         }
-                        let _ = oxide_git::cli::git(root, &["fetch", "--prune", &repo.remote]);
+                        let _ = oxide_git::hosting::prune(root, &repo.remote);
                         format!("Deleted branch {}", pr.head_ref)
                     });
                     git::Done::PrOp(r)
@@ -33254,7 +33094,7 @@ impl Workbench {
                 if let Some(new) = answer {
                     self.with_github(move |root, api, token, repo, _| {
                         git::Done::PrOp(
-                            push_for_pr(root, repo, &head)
+                            oxide_git::hosting::ensure_pushed(root, remote_of(repo), &head)
                                 .and_then(|_| github::create_pr(api, token, repo, &head, &new))
                                 .map(|url| format!("Created pull request {url}")),
                         )
@@ -34225,18 +34065,10 @@ impl Workbench {
             }
             if key.starts_with("commit:") {
                 let _ = link;
-                self.git.spawn(|root| {
-                    git::Done::HeadMessage(
-                        oxide_git::cli::git(root, &["log", "-1", "--format=%H%x00%B"]).and_then(
-                            |o| {
-                                o.split_once('\0')
-                                    .map(|(id, m)| {
-                                        (id.trim().to_string(), m.trim_end().to_string())
-                                    })
-                                    .ok_or_else(|| "No commit".to_string())
-                            },
-                        ),
-                    )
+                self.git.spawn_primary(|repo| {
+                    let last = repo.log_of(&oxide_vcs::Revision::Current, None, 1);
+                    let last = last.and_then(|mut l| l.pop().ok_or("No commit".to_string()));
+                    git::Done::HeadMessage(last.map(|c| (c.id, c.message)))
                 });
                 continue;
             }
@@ -34623,9 +34455,9 @@ impl Workbench {
                                 .map(|r| r.to_string_lossy().into_owned())
                                 .unwrap_or_default();
                             let shelved = oxide_git::shelf::text(&s, &rel).unwrap_or_default();
-                            self.git.spawn(move |r| {
-                                let head = oxide_git::cli::text_at_rev(r, "HEAD", &path)
-                                    .unwrap_or_default();
+                            self.git.spawn_primary(move |repo| {
+                                let at = oxide_vcs::Revision::Current;
+                                let head = git::text_at(repo, &path, &at).unwrap_or_default();
                                 git::Done::ShelfDiff {
                                     path,
                                     head,

@@ -152,22 +152,6 @@ fn wanted_hidden(root: &Path, path: &Path, wanted: &[PathBuf]) -> bool {
     !vcs && wanted.iter().any(|w| oxide_lsp::path_within(path, w))
 }
 
-/// Is `path` Git's state for the repository at `root` (its `HEAD`,
-/// index or refs)?
-fn is_git_state(root: &Path, path: &Path) -> bool {
-    let Ok(rel) = path.strip_prefix(root.join(".git")) else {
-        return false;
-    };
-    let first = rel
-        .components()
-        .next()
-        .map(|c| c.as_os_str().to_string_lossy());
-    matches!(
-        first.as_deref(),
-        Some("HEAD" | "index" | "refs" | "packed-refs" | "FETCH_HEAD" | "ORIG_HEAD" | "MERGE_HEAD")
-    )
-}
-
 pub struct Watch {
     /// Dropping it stops watching (and ends the debounce thread).
     _watcher: notify::RecommendedWatcher,
@@ -214,7 +198,7 @@ impl Watch {
                         // commit or a branch switch, perhaps from a
                         // terminal; D-152) makes a batch, though `.git` is
                         // otherwise left out.
-                        vcs |= e.paths.iter().any(|p| is_git_state(&root, p));
+                        vcs |= e.paths.iter().any(|p| oxide_git::files::is_state(&root, p));
                         let new = matches!(
                             e.kind,
                             EventKind::Create(_)
@@ -400,11 +384,17 @@ mod tests {
     #[test]
     fn git_state_is_noticed() {
         let root = Path::new("/p");
-        assert!(is_git_state(root, Path::new("/p/.git/HEAD")));
-        assert!(is_git_state(root, Path::new("/p/.git/refs/heads/main")));
-        assert!(is_git_state(root, Path::new("/p/.git/index")));
-        assert!(!is_git_state(root, Path::new("/p/.git/objects/ab/cd")));
-        assert!(!is_git_state(root, Path::new("/p/src/HEAD")));
+        assert!(oxide_git::files::is_state(root, Path::new("/p/.git/HEAD")));
+        assert!(oxide_git::files::is_state(
+            root,
+            Path::new("/p/.git/refs/heads/main")
+        ));
+        assert!(oxide_git::files::is_state(root, Path::new("/p/.git/index")));
+        assert!(!oxide_git::files::is_state(
+            root,
+            Path::new("/p/.git/objects/ab/cd")
+        ));
+        assert!(!oxide_git::files::is_state(root, Path::new("/p/src/HEAD")));
     }
 
     #[test]

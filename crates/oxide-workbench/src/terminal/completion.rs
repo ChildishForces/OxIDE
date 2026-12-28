@@ -426,72 +426,13 @@ fn escape_dir_part(dir: &str, shell: ShellKind) -> String {
 /// The repository's branches around `dir` (local, then remote ones),
 /// read from its files: `refs/heads`, `refs/remotes` and `packed-refs`.
 pub fn branches(dir: &Path) -> Vec<String> {
-    let Some(common) = git_common_dir(dir) else {
+    let Some(root) = oxide_git::files::containing(dir) else {
         return Vec::new();
     };
-    let mut out: Vec<String> = Vec::new();
-    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                walk(base, &p, out);
-            } else if let Ok(rel) = p.strip_prefix(base) {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    let heads = common.join("refs/heads");
-    walk(&heads, &heads, &mut out);
-    let remotes = common.join("refs/remotes");
-    let mut remote: Vec<String> = Vec::new();
-    walk(&remotes, &remotes, &mut remote);
-    if let Ok(packed) = std::fs::read_to_string(common.join("packed-refs")) {
-        for line in packed.lines() {
-            let Some((_, r)) = line.split_once(' ') else {
-                continue;
-            };
-            if let Some(b) = r.strip_prefix("refs/heads/") {
-                out.push(b.to_string());
-            } else if let Some(b) = r.strip_prefix("refs/remotes/") {
-                remote.push(b.to_string());
-            }
-        }
-    }
-    out.sort();
-    out.dedup();
-    remote.retain(|r| !r.ends_with("/HEAD"));
-    remote.sort();
-    remote.dedup();
+    let (mut out, remote) = oxide_git::files::branches(root);
     out.extend(remote);
     out.truncate(1_000);
     out
-}
-
-/// The repository's common folder (`.git`, or a worktree's main one),
-/// from `dir` up.
-fn git_common_dir(dir: &Path) -> Option<PathBuf> {
-    let mut at = Some(dir);
-    while let Some(d) = at {
-        let git = d.join(".git");
-        if git.is_dir() {
-            return Some(git);
-        }
-        if git.is_file() {
-            // A worktree: `gitdir: <its folder>`, whose `commondir` names
-            // the repository's.
-            let text = std::fs::read_to_string(&git).ok()?;
-            let gitdir = d.join(text.trim().strip_prefix("gitdir:")?.trim());
-            return Some(match std::fs::read_to_string(gitdir.join("commondir")) {
-                Ok(c) => gitdir.join(c.trim()),
-                Err(_) => gitdir,
-            });
-        }
-        at = d.parent();
-    }
-    None
 }
 
 /// The commands on `PATH`, found once on a thread of its own (S12).

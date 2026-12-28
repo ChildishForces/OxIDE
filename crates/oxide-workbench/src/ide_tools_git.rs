@@ -223,12 +223,8 @@ fn plan_pr(
     }
     let push = push_of(&info, &ask.head)?;
     // The pull request's commits: the branch's that the base hasn't.
-    let range = format!("{remote}/{base}..refs/heads/{}", ask.head);
-    let ahead: usize = oxide_git::cli::git(vcs.root(), &["rev-list", "--count", &range])
-        .map_err(|e| format!("Can't compare {} with {remote}/{base}: {e}", ask.head))?
-        .trim()
-        .parse()
-        .unwrap_or(0);
+    let ahead = oxide_git::hosting::commits_ahead(vcs.root(), &remote, &base, &ask.head)
+        .map_err(|e| format!("Can't compare {} with {remote}/{base}: {e}", ask.head))?;
     if ahead == 0 {
         return Err(format!(
             "{} has no commits that {remote}/{base} hasn't: nothing to propose.",

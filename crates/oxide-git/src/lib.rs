@@ -15,8 +15,10 @@ pub mod blame;
 pub mod branch_ops;
 pub mod cli;
 pub mod console;
+pub mod files;
 pub mod forge;
 pub mod history;
+pub mod hosting;
 pub mod ignore;
 pub mod merge;
 pub mod patch;
@@ -205,6 +207,11 @@ impl Repo {
             }
         }
         Ok(out)
+    }
+
+    /// Whether it's a clone without its whole history (S15). Reads a file.
+    pub fn is_shallow(&self) -> bool {
+        self.local().is_shallow().unwrap_or(false)
     }
 
     /// `HEAD`'s commit id, if there are commits.

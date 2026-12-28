@@ -120,7 +120,7 @@ fn field(text: &str, into: &Rc<RefCell<String>>, placeholder: &str) -> TextField
 /// Off the UI thread: the repository made, then (when it has commits) the
 /// remote added and pushed; else its files, for the first commit.
 pub(crate) fn create(root: &Path, s: &Share, token: &str) -> git::Done {
-    use oxide_git::cli::git as run;
+    use oxide_git::hosting;
     let made = s
         .host
         .create(
@@ -136,13 +136,13 @@ pub(crate) fn create(root: &Path, s: &Share, token: &str) -> git::Done {
         Err(e) => return git::Done::GitHubShared(Err(e)),
     };
     if !root.join(".git").exists()
-        && let Err(e) = run(root, &["init", "-q"])
+        && let Err(e) = oxide_git::cli::init(root)
     {
         return git::Done::GitHubShared(Err(e));
     }
     // An `origin` there already: the new remote is `github`.
-    let remotes = run(root, &["remote"]).unwrap_or_default();
-    let remote = if s.remote == "origin" && remotes.lines().any(|r| r.trim() == "origin") {
+    let remotes = oxide_git::remotes::list(root).unwrap_or_default();
+    let remote = if s.remote == "origin" && remotes.iter().any(|r| r.name == "origin") {
         s.host.name().to_lowercase()
     } else {
         s.remote.clone()
@@ -152,27 +152,15 @@ pub(crate) fn create(root: &Path, s: &Share, token: &str) -> git::Done {
         clone,
         page,
     };
-    if run(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
-        let files = run(
-            root,
-            &["ls-files", "--others", "--cached", "--exclude-standard"],
-        )
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_string)
-        .filter(|l| !l.is_empty())
-        .collect();
-        return git::Done::ShareFiles(made, files);
+    if !hosting::has_commits(root) {
+        return git::Done::ShareFiles(made, hosting::files_to_share(root));
     }
     git::Done::GitHubShared(push(root, &made))
 }
 
 /// The remote added and the current branch pushed to it; the page.
 pub(crate) fn push(root: &Path, m: &Made) -> Result<String, String> {
-    use oxide_git::cli::git as run;
-    run(root, &["remote", "add", &m.remote, &m.clone])?;
-    let branch = run(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-    run(root, &["push", "--set-upstream", &m.remote, branch.trim()])?;
+    oxide_git::hosting::share(root, &m.remote, &m.clone)?;
     Ok(m.page.clone())
 }
 
@@ -183,11 +171,7 @@ pub(crate) fn first_commit(
     files: &[String],
     message: &str,
 ) -> Result<String, String> {
-    use oxide_git::cli::git as run;
-    let mut a = vec!["add", "--"];
-    a.extend(files.iter().map(String::as_str));
-    run(root, &a)?;
-    run(root, &["commit", "-q", "-m", message])?;
+    oxide_git::hosting::first_commit(root, files, message)?;
     push(root, m)
 }
 

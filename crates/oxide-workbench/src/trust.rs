@@ -18,6 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
+use oxide_git::files::main_worktree;
 use serde_json::{Value, json};
 
 /// What's trusted.
@@ -66,47 +67,6 @@ fn lexical(p: &Path) -> PathBuf {
         }
     }
     out
-}
-
-/// The main working tree of the repository `root` is a linked worktree
-/// of, read from the files as git writes them, running nothing (D-756).
-/// Only a real one counts, and anything else is `None`:
-/// - `root/.git` is a file whose `gitdir:` resolves (canonically) to
-///   `<main>/.git/worktrees/<name>`, `<main>/.git` a real folder;
-/// - that folder's `commondir`, if any, resolves to `<main>/.git`;
-/// - its `gitdir` file (git's link back) resolves to `root/.git`, so a
-///   project can't name another repository's worktree as its own.
-pub fn main_worktree(root: &Path) -> Option<PathBuf> {
-    let root = root.canonicalize().ok()?;
-    let dot_git = root.join(".git");
-    if !std::fs::symlink_metadata(&dot_git).ok()?.is_file() {
-        return None;
-    }
-    let text = std::fs::read_to_string(&dot_git).ok()?;
-    let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
-    let gitdir = root.join(gitdir).canonicalize().ok()?;
-    if !gitdir.is_dir() {
-        return None;
-    }
-    let worktrees = gitdir.parent()?;
-    let common = worktrees.parent()?;
-    if worktrees.file_name()? != "worktrees"
-        || common.file_name()? != ".git"
-        || !std::fs::symlink_metadata(common).ok()?.is_dir()
-    {
-        return None;
-    }
-    if let Ok(c) = std::fs::read_to_string(gitdir.join("commondir"))
-        && gitdir.join(c.trim()).canonicalize().ok()? != common
-    {
-        return None;
-    }
-    let back = std::fs::read_to_string(gitdir.join("gitdir")).ok()?;
-    let back = gitdir.join(back.trim()).canonicalize().ok()?;
-    if back != dot_git {
-        return None;
-    }
-    common.parent().map(Path::to_path_buf)
 }
 
 fn file() -> Option<PathBuf> {

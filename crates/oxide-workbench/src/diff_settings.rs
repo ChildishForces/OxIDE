@@ -308,22 +308,18 @@ impl Workbench {
         d.revs = (left.clone(), right.clone());
         let container = d.container;
         let at: PathBuf = path.to_path_buf();
-        self.git.spawn_at(&at, move |root| {
+        self.git.spawn_repo(&at, move |repo| {
             let describe = |rev: Option<String>| {
                 let rev = rev?;
-                oxide_git::cli::git(
-                    root,
-                    &[
-                        "show",
-                        "-s",
-                        "--format=Commit %h%n%an <%ae>, %ad%n%n%s",
-                        "--date=format:%e %b %Y %H:%M",
-                        &rev,
-                        "--",
-                    ],
-                )
-                .ok()
-                .map(|t| t.trim().to_string())
+                let commit = repo.log_of(&git::revision(&rev), None, 1).ok()?.pop()?;
+                Some(format!(
+                    "Commit {}\n{} <{}>, {}\n\n{}",
+                    &commit.id[..commit.id.len().min(8)],
+                    commit.author,
+                    commit.email,
+                    oxide_vcs::time_as("d MMM yyyy HH:mm", commit.time, commit.offset),
+                    commit.summary
+                ))
             };
             git::Done::DiffTips {
                 container,

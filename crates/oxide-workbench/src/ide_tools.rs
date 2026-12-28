@@ -1830,13 +1830,12 @@ impl Workbench {
             "apply_patch" => self.tool_apply_patch(tree, &call),
             "push_branch" | "create_pull_request" | "list_pull_requests" => self.git_tool(call),
             "get_repositories" => {
-                let Some(repo) = &self.git.repo else {
+                let Some(repo) = self.git.vcs().cloned() else {
                     return self.answer_tool(
                         &call,
                         text("The project isn't under version control.", false),
                     );
                 };
-                let root = repo.root().to_path_buf();
                 let branch = self
                     .git
                     .branches
@@ -1846,22 +1845,17 @@ impl Workbench {
                 let tx = self.tool_results.0.clone();
                 let wake = self.waker.clone();
                 std::thread::spawn(move || {
-                    let remotes = oxide_git::cli::git(&root, &["remote", "-v"]).unwrap_or_default();
-                    let mut seen = Vec::new();
-                    for l in remotes.lines() {
-                        let mut w = l.split_whitespace();
-                        if let (Some(n), Some(u)) = (w.next(), w.next()) {
-                            let r = format!("{n} {u}");
-                            if !seen.contains(&r) {
-                                seen.push(r);
-                            }
-                        }
-                    }
+                    let remotes = repo.remote().and_then(|r| r.addresses().ok());
+                    let remotes: Vec<String> = remotes
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(name, url)| format!("{name} {url}"))
+                        .collect();
                     let out = json!([{
-                        "root": root.display().to_string(),
-                        "vcs": "Git",
+                        "root": repo.root().display().to_string(),
+                        "vcs": repo.system(),
                         "branch": branch,
-                        "remotes": seen,
+                        "remotes": remotes,
                     }]);
                     let _ = tx.send((
                         call,
@@ -1876,7 +1870,7 @@ impl Workbench {
                 });
             }
             "git_status" => {
-                if self.git.repo.is_none() {
+                if self.git.vcs().is_none() {
                     return self.answer_tool(
                         &call,
                         text("The project isn't under version control.", false),

@@ -131,6 +131,14 @@ pub fn date_of(time: i64, offset: i32) -> String {
     format_date(&date_format().0, y, m, d)
 }
 
+/// `time` in a zone `offset` seconds from UTC, as `pattern` says whatever
+/// the settings do (Java's letters: `d MMM yyyy HH:mm`).
+pub fn time_as(pattern: &str, time: i64, offset: i32) -> String {
+    let local = time + offset as i64;
+    let date = civil(local.div_euclid(86_400));
+    format_pattern(pattern, date, local.rem_euclid(86_400))
+}
+
 /// The calendar date of a day number since 1970-01-01 (Howard Hinnant's
 /// `civil_from_days`).
 fn civil(z: i64) -> (i64, u32, u32) {

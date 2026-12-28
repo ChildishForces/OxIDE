@@ -23,7 +23,7 @@ pub use branches::{
     BranchOps, BranchRef, Branches, Checkout, DeletedBranch, LocalChanges, NewBranch, Operation,
     Target, local_name,
 };
-pub use dates::{date_of, pretty_dates, set_date_format, when};
+pub use dates::{date_of, pretty_dates, set_date_format, time_as, when};
 pub use diff::{
     LineChange, LineChangeKind, char_changes, line_changes, unified_text, word_changes,
 };
@@ -180,6 +180,9 @@ pub const NO_LIMIT: u64 = u64::MAX;
 
 /// A repository the project's files are in, read from any thread.
 pub trait Repository: Send + Sync {
+    /// The system's name, as the user knows it: "Git".
+    fn system(&self) -> &'static str;
+
     /// The working files' folder (canonical).
     fn root(&self) -> &Path;
 
@@ -245,6 +248,68 @@ pub trait Repository: Send + Sync {
     /// file or folder, absolute) if given. Untracked files aren't listed.
     fn changed_since(&self, at: &Revision, scope: Option<&Path>)
     -> Result<Vec<FileStatus>, String>;
+
+    /// A commit as text: who made it and when, its message, and what it
+    /// changed as a patch.
+    fn commit_text(&self, id: &str) -> Result<String, String> {
+        history::commit_text(self.log_of(&Revision::Id(id.into()), None, 1)?, |commit| {
+            let files = self.commit_files(&commit.id)?;
+            let mut patch = String::new();
+            for file in files {
+                // Missing (added, deleted), or an error: no text.
+                let read = |at: &str| {
+                    let at = Revision::Id(at.to_string());
+                    self.content(&file.path, &at, NO_LIMIT).ok()
+                };
+                let old = commit.parents.first().and_then(|p| read(p));
+                let new = read(&commit.id);
+                let binary = [&old, &new]
+                    .into_iter()
+                    .any(|c| matches!(c, Some(Content::Binary)));
+                let old = old.and_then(Content::into_text);
+                let new = new.and_then(Content::into_text);
+                let rel = file.path.strip_prefix(self.root()).unwrap_or(&file.path);
+                let rel = rel.to_string_lossy();
+                if binary {
+                    patch.push_str(&format!("Binary file {rel} changed\n"));
+                } else {
+                    patch.push_str(&unified_text(&rel, old.as_deref(), new.as_deref()));
+                }
+            }
+            Ok(patch)
+        })
+    }
+
+    /// The files the current revision's commits of the last `seconds`
+    /// changed: absolute, sorted.
+    fn changed_lately(&self, seconds: i64) -> Result<Vec<PathBuf>, String> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let mut files = Vec::new();
+        for commit in self.log_of(&Revision::Current, None, 1000)? {
+            if commit.time < now - seconds {
+                break;
+            }
+            let changed = self.commit_files(&commit.id)?;
+            files.extend(changed.into_iter().map(|f| f.path));
+        }
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
+
+    /// When each of the newest `limit` commits was committed, by its id: a
+    /// system that keeps only when it was written answers with that.
+    fn commit_times(&self, limit: usize) -> Result<Vec<(String, i64)>, String> {
+        let log = self.log(limit)?;
+        Ok(log.into_iter().map(|c| (c.id, c.time)).collect())
+    }
+
+    /// The email address the user's own commits have, if it's known.
+    fn user_email(&self) -> Option<String> {
+        None
+    }
 
     /// Its branches, if the system has them.
     fn branches(&self) -> Option<&dyn BranchOps> {

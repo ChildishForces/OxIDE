@@ -452,14 +452,52 @@ pub fn push(root: &Path) -> Result<String, String> {
     }
 }
 
-/// Whether the repository is a shallow clone (S15).
-pub fn is_shallow(root: &Path) -> bool {
-    git_unlogged(root, &["rev-parse", "--is-shallow-repository"]).is_ok_and(|o| o.trim() == "true")
-}
-
 /// Unshallow (S15): the rest of a shallow clone's history.
 pub fn unshallow(root: &Path) -> Result<String, String> {
     git(root, &["fetch", "--unshallow"])
+}
+
+/// Make `folder` a repository (`git init`).
+pub fn init(folder: &Path) -> Result<String, String> {
+    git(folder, &["init"])
+}
+
+/// Whether Git converts line ends on commit here (`core.autocrlf` true or
+/// input).
+pub fn converts_line_ends(root: &Path) -> bool {
+    git(root, &["config", "--get", "core.autocrlf"])
+        .is_ok_and(|v| matches!(v.trim(), "true" | "input"))
+}
+
+/// Convert line ends on commit from now on, as suits the system: to CRLF
+/// on checkout too on Windows.
+pub fn convert_line_ends(root: &Path) -> Result<(), String> {
+    let value = if cfg!(windows) { "true" } else { "input" };
+    git(root, &["config", "core.autocrlf", value]).map(drop)
+}
+
+/// The files `HEAD`'s commits of the last `seconds` changed: absolute,
+/// sorted.
+pub(crate) fn changed_lately(root: &Path, seconds: i64) -> Result<Vec<PathBuf>, String> {
+    let since = format!("--since={seconds}.seconds");
+    let out = git(root, &["log", &since, "--name-only", "--format="])?;
+    let lines = out.lines().map(str::trim).filter(|l| !l.is_empty());
+    let mut files: Vec<PathBuf> = lines.map(|l| root.join(l)).collect();
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+/// When the newest `limit` commits of every branch were committed, not
+/// written (Show Commit Timestamp).
+pub(crate) fn commit_times(root: &Path, limit: usize) -> Result<Vec<(String, i64)>, String> {
+    let n = format!("-n{limit}");
+    let out = git(root, &["log", "--all", &n, "--format=%H %ct"])?;
+    let times = out.lines().filter_map(|l| {
+        let (id, time) = l.split_once(' ')?;
+        Some((id.to_string(), time.trim().parse().ok()?))
+    });
+    Ok(times.collect())
 }
 
 /// Update the current branch from its upstream (git's configured merge or
@@ -1022,10 +1060,11 @@ mod clone_tests {
         let dest = base.join("work");
         let cancel = std::sync::atomic::AtomicBool::new(false);
         clone_with(&url, &dest, Some(1), &cancel, |_| {}).unwrap();
-        assert!(is_shallow(&dest));
+        let shallow = || crate::Repo::discover(&dest).unwrap().is_shallow();
+        assert!(shallow());
         assert_eq!(git(&dest, &["rev-list", "--count", "HEAD"]).unwrap(), "1");
         unshallow(&dest).unwrap();
-        assert!(!is_shallow(&dest));
+        assert!(!shallow());
         assert_eq!(git(&dest, &["rev-list", "--count", "HEAD"]).unwrap(), "3");
         let _ = std::fs::remove_dir_all(&base);
     }
