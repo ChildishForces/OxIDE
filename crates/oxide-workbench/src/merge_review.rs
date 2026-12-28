@@ -51,9 +51,9 @@ impl Workbench {
             return false;
         }
         let id = id.to_string();
-        self.git.spawn_at(at, move |root| git::Done::MergeFiles {
+        self.git.spawn_repo(at, move |repo| git::Done::MergeFiles {
             history,
-            result: oxide_git::cli::merge_files(root, &id, &parents),
+            result: oxide_vcs::merge_files(repo, &id, &parents),
             id,
         });
         true
@@ -65,7 +65,7 @@ impl Workbench {
         tree: &mut WidgetTree,
         history: Option<u32>,
         id: &str,
-        files: oxide_git::cli::MergeFiles,
+        files: oxide_vcs::MergeFiles,
     ) {
         let to_parents = self.settings.bool(PARENTS_KEY);
         self.git_log
@@ -116,9 +116,9 @@ impl Workbench {
     /// A merge's resolved file opened: its three versions read.
     pub(crate) fn open_merge_diff(&mut self, commit: String, parents: Vec<String>, path: PathBuf) {
         let at = path.clone();
-        self.git.spawn_at(&at, move |root| {
+        self.git.spawn_repo(&at, move |repo| {
             let text =
-                |rev: &str| oxide_git::cli::text_at_rev(root, rev, &path).unwrap_or_default();
+                |rev: &str| git::text_at(repo, &path, &git::revision(rev)).unwrap_or_default();
             let texts = [text(&parents[0]), text(&commit), text(&parents[1])];
             git::Done::MergeTexts {
                 path,

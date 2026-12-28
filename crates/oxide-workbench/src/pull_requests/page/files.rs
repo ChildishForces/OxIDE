@@ -18,6 +18,7 @@ use oxide_render::SpanStyle;
 use oxide_ui::kit::taffy::{LengthPercentageAuto, Position};
 use oxide_ui::kit::widgets::{SearchField, Toggle};
 use oxide_ui::tree::TreeView;
+use oxide_vcs::{FileStatus, StatusKind};
 
 use super::*;
 use crate::github::NewComment;
@@ -966,9 +967,16 @@ impl Builder<'_> {
             .collect();
         if page.files.ui.as_ref().and_then(|u| u.tree_key.as_ref()) != Some(&key) {
             let root = pr_root();
-            let list: Vec<(char, std::path::PathBuf)> = shown
+            let list: Vec<FileStatus> = shown
                 .iter()
-                .map(|f| (f.letter(), root.join(&f.path)))
+                .map(|f| FileStatus {
+                    path: root.join(&f.path),
+                    kind: match f.letter() {
+                        'A' => StatusKind::Added,
+                        'D' => StatusKind::Deleted,
+                        _ => StatusKind::Modified,
+                    },
+                })
                 .collect();
             let icons = self.env.icons.clone();
             let built = crate::log::changes_tree(&root, &list, &|name: &str| icons(name));
@@ -2052,9 +2060,12 @@ mod tests {
     #[test]
     fn cards_follow_the_trees_order() {
         let root = std::path::PathBuf::from("/pr");
-        let list: Vec<(char, std::path::PathBuf)> = ["z.rs", "a/y.rs", "a/b/x.rs", "B.md"]
+        let list: Vec<FileStatus> = ["z.rs", "a/y.rs", "a/b/x.rs", "B.md"]
             .iter()
-            .map(|p| ('M', root.join(p)))
+            .map(|p| FileStatus {
+                path: root.join(p),
+                kind: StatusKind::Modified,
+            })
             .collect();
         let built = crate::log::changes_tree(&root, &list, &|_| oxide_ui::icons::folder().clone());
         let nodes: Vec<Option<String>> = (0..built.tree.nodes.len() as u32)

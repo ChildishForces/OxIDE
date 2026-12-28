@@ -6,78 +6,28 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::Commit;
+use oxide_vcs::{Blame, BlameLine, BlameOptions, Commit, Movements};
+
 use crate::cli::git_raw;
 
-/// A line's blame: its commit (an index into the commits) and its line
-/// (0-based) in that commit's version of the file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BlameLine {
-    pub commit: usize,
-    pub orig_line: usize,
-}
-
-/// A file blamed: each line's, the commits, and each commit's previous
-/// commit and the file's name there (`None`: it added the line first).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Blame {
-    pub lines: Vec<BlameLine>,
-    pub commits: Vec<Commit>,
-    pub previous: Vec<Option<(String, String)>>,
-    /// Each commit's commit time (S24; the commits' `time` is the
-    /// author's).
-    pub committed: Vec<i64>,
-}
-
-/// How lines are attributed (S24, IntelliJ's Annotate ▸ Options).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BlameOptions {
-    /// Whitespace changes don't count (`-w`).
-    pub ignore_whitespace: bool,
-    pub movements: Movements,
-}
-
-/// Lines moved or copied go to where they came from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Movements {
-    #[default]
-    None,
-    /// Within the file (`-M`).
-    WithinFile,
-    /// From other files changed in the same commit too (`-C`).
-    AcrossFiles,
-}
-
-/// Blame `rel` at `rev` (`None`: the working tree's file), ignoring the
-/// revisions `ignore` (their lines go to the commits before them).
+/// Blame `rel` at `rev` (`None`: the working tree's file).
 pub fn blame(
     root: &Path,
     rev: Option<&str>,
     rel: &str,
-    ignore: &[String],
-) -> Result<Blame, String> {
-    blame_with(root, rev, rel, ignore, BlameOptions::default())
-}
-
-/// `blame` with options (S24).
-pub fn blame_with(
-    root: &Path,
-    rev: Option<&str>,
-    rel: &str,
-    ignore: &[String],
-    opts: BlameOptions,
+    options: &BlameOptions,
 ) -> Result<Blame, String> {
     let mut args: Vec<String> = vec!["blame".into(), "--porcelain".into()];
-    if opts.ignore_whitespace {
+    if options.ignore_whitespace {
         args.push("-w".into());
     }
-    match opts.movements {
+    match options.movements {
         Movements::None => {}
         Movements::WithinFile => args.push("-M".into()),
         Movements::AcrossFiles => args.push("-C".into()),
     }
-    for i in ignore {
-        args.push(format!("--ignore-rev={i}"));
+    for id in &options.hidden {
+        args.push(format!("--ignore-rev={id}"));
     }
     if let Some(r) = rev {
         args.push(r.to_string());
@@ -85,11 +35,11 @@ pub fn blame_with(
     args.push("--".into());
     args.push(rel.to_string());
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    Ok(parse(&git_raw(root, &argv)?))
+    Ok(parse(root, &git_raw(root, &argv)?))
 }
 
-/// `git blame --porcelain`'s output read.
-pub fn parse(out: &str) -> Blame {
+/// `git blame --porcelain`'s output read, its files under `root`.
+fn parse(root: &Path, out: &str) -> Blame {
     let mut b = Blame::default();
     let mut index: HashMap<String, usize> = HashMap::new();
     let mut current: Option<usize> = None;
@@ -146,7 +96,7 @@ pub fn parse(out: &str) -> Blame {
             "previous" => {
                 if let Some((sha, file)) = rest.split_once(' ') {
                     c.parents = vec![sha.to_string()];
-                    b.previous[k] = Some((sha.to_string(), file.to_string()));
+                    b.previous[k] = Some((sha.to_string(), root.join(file)));
                 }
             }
             _ => {}
@@ -187,14 +137,15 @@ mod tests {
         std::fs::write(dir.join("f"), moved.join("\n") + "\n").unwrap();
         g(&["commit", "-qam", "second"]);
         let who = |b: &Blame, line: usize| b.commits[b.lines[line].commit].id.clone();
-        let plain = blame(&dir, None, "f", &[]).unwrap();
+        let plain = blame(&dir, None, "f", &BlameOptions::default()).unwrap();
         assert_ne!(who(&plain, 3), first, "the reindented line is the second's");
         assert!(plain.committed.iter().all(|t| *t > 0));
         let opts = BlameOptions {
             ignore_whitespace: true,
             movements: Movements::WithinFile,
+            ..Default::default()
         };
-        let b = blame_with(&dir, None, "f", &[], opts).unwrap();
+        let b = blame(&dir, None, "f", &opts).unwrap();
         assert_eq!(who(&b, 3), first, "whitespace ignored");
         assert_eq!(who(&b, 0), first, "moved within the file");
         let _ = std::fs::remove_dir_all(&dir);
@@ -219,7 +170,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "zero\none\nTWO\n").unwrap();
         g(&["commit", "-qam", "second"]);
         let second = g(&["rev-parse", "HEAD"]).trim().to_string();
-        let b = blame(&dir, Some("HEAD"), "a.txt", &[]).unwrap();
+        let b = blame(&dir, Some("HEAD"), "a.txt", &BlameOptions::default()).unwrap();
         let who: Vec<(&str, usize)> = b
             .lines
             .iter()
@@ -234,11 +185,15 @@ mod tests {
         assert_eq!(b.commits[s].author, "Ann Lee");
         assert_eq!(b.commits[s].email, "ann@x");
         // At the first revision: its two lines.
-        let old = blame(&dir, Some(&first), "a.txt", &[]).unwrap();
+        let old = blame(&dir, Some(&first), "a.txt", &BlameOptions::default()).unwrap();
         assert_eq!(old.lines.len(), 2);
         assert!(old.lines.iter().all(|l| old.commits[l.commit].id == first));
         // Hiding the second: `TWO` goes to the first (where `two` was).
-        let hidden = blame(&dir, Some("HEAD"), "a.txt", std::slice::from_ref(&second)).unwrap();
+        let hide = BlameOptions {
+            hidden: vec![second.clone()],
+            ..Default::default()
+        };
+        let hidden = blame(&dir, Some("HEAD"), "a.txt", &hide).unwrap();
         let c = &hidden.commits[hidden.lines[2].commit];
         assert_eq!(c.id, first);
         let _ = std::fs::remove_dir_all(&dir);

@@ -139,7 +139,7 @@ fn file_details(path: &Path) -> Option<Vec<String>> {
     let when = m
         .modified()
         .ok()
-        .map(|t| oxide_git::when(secs(t), oxide_ui::local_utc_offset(), now))
+        .map(|t| oxide_vcs::when(secs(t), oxide_ui::local_utc_offset(), now))
         .unwrap_or_default();
     Some(vec![size, when])
 }

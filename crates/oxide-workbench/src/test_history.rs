@@ -29,7 +29,7 @@ pub struct Entry {
 impl Entry {
     /// Its row: the configuration, when, and how it went.
     pub fn title(&self, now: i64) -> String {
-        let when = oxide_git::when(self.time, oxide_ui::local_utc_offset(), now);
+        let when = oxide_vcs::when(self.time, oxide_ui::local_utc_offset(), now);
         let how = if self.failed > 0 {
             format!("{} failed, {} passed", self.failed, self.passed)
         } else {

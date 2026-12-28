@@ -48,10 +48,10 @@ pub fn load(
         files.insert(
             c.id.clone(),
             f.into_iter()
-                .map(|(s, p)| {
+                .map(|f| {
                     // From the repository's folder, as the dialog lists them.
-                    let p = p.strip_prefix(root).unwrap_or(&p).to_path_buf();
-                    (s, p.to_string_lossy().into_owned())
+                    let p = f.path.strip_prefix(root).unwrap_or(&f.path);
+                    (f.kind.letter(), p.to_string_lossy().into_owned())
                 })
                 .collect(),
         );
@@ -188,7 +188,7 @@ impl PushDialog {
             asked: Vec::new(),
         }));
         let files = Rc::new(files);
-        let commits: Rc<Vec<oxide_git::Commit>> = Rc::new(info.commits.clone());
+        let commits: Rc<Vec<oxide_vcs::Commit>> = Rc::new(info.commits.clone());
         let i2 = info.clone();
         let (f2, files2, commits2) = (form.clone(), files.clone(), commits.clone());
         let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
@@ -332,7 +332,7 @@ fn build(
     info: &PushInfo,
     form: &Rc<RefCell<Form>>,
     files: Rc<CommitFiles>,
-    commits: Rc<Vec<oxide_git::Commit>>,
+    commits: Rc<Vec<oxide_vcs::Commit>>,
     protected: bool,
     checks: Option<&str>,
 ) {
@@ -558,8 +558,8 @@ fn files_len(id: &str) -> usize {
 mod tests {
     use super::*;
 
-    fn commit(id: &str, summary: &str) -> oxide_git::Commit {
-        oxide_git::Commit {
+    fn commit(id: &str, summary: &str) -> oxide_vcs::Commit {
+        oxide_vcs::Commit {
             id: id.into(),
             parents: vec!["p".into()],
             author: "A".into(),

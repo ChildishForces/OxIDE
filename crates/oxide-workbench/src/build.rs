@@ -179,7 +179,7 @@ fn clock() -> String {
     let secs = (now + offset as i64).rem_euclid(86_400);
     format!(
         "{} {:02}:{:02}:{:02}",
-        oxide_git::date_of(now, offset),
+        oxide_vcs::date_of(now, offset),
         secs / 3600,
         secs % 3600 / 60,
         secs % 60

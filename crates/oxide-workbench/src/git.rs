@@ -37,6 +37,21 @@ pub(crate) fn text_at(repo: &dyn Repository, path: &Path, at: &Revision) -> Opti
     repo.content(path, at, NO_LIMIT).ok()?.into_text()
 }
 
+/// Said when something needs blame, or some lines' history, and the
+/// system has none.
+pub(crate) const NO_ANNOTATIONS: &str =
+    "This version control system can't say who changed each line";
+pub(crate) const NO_LINE_HISTORY: &str =
+    "This version control system has no history for part of a file";
+
+/// The revision a name in the workbench means: `HEAD`, the current one.
+pub(crate) fn revision(name: &str) -> Revision {
+    match name {
+        "HEAD" => Revision::Current,
+        _ => Revision::Id(name.to_string()),
+    }
+}
+
 /// Commits the log loads.
 const LOG_LIMIT: usize = 2_000;
 
@@ -59,7 +74,7 @@ enum Job {
     /// The log: every branch's history, and the refs.
     Log,
     /// The whole history searched (D-312).
-    LogQuery(oxide_git::cli::LogQuery),
+    LogQuery(oxide_vcs::LogQuery),
     /// A commit's files.
     CommitFiles(String),
     /// The repository's worktrees (the Git window's Worktrees, D-428).
@@ -131,7 +146,7 @@ pub enum Done {
     /// Another root's log (S16), merged by `poll` into a `Log`.
     RootLog(
         PathBuf,
-        Result<(Vec<oxide_git::Commit>, Vec<oxide_git::Ref>), String>,
+        Result<(Vec<oxide_vcs::Commit>, Vec<oxide_vcs::Ref>), String>,
     ),
     Diff {
         editor: WidgetId,
@@ -145,13 +160,10 @@ pub enum Done {
         rev: Option<String>,
         text: Option<String>,
     },
-    Log(Result<(Vec<oxide_git::Commit>, Vec<oxide_git::Ref>), String>),
+    Log(Result<(Vec<oxide_vcs::Commit>, Vec<oxide_vcs::Ref>), String>),
     /// What a search of the history found (D-312).
-    LogQuery(
-        oxide_git::cli::LogQuery,
-        Result<Vec<oxide_git::Commit>, String>,
-    ),
-    CommitFiles(String, Vec<(char, PathBuf)>),
+    LogQuery(oxide_vcs::LogQuery, Result<Vec<oxide_vcs::Commit>, String>),
+    CommitFiles(String, Vec<FileStatus>),
     /// The ignored files and folders (Show Ignored Files, S15).
     Ignored(Vec<PathBuf>),
     /// Configure GPG Key's (S24): the repository, GnuPG's secret keys and
@@ -201,11 +213,11 @@ pub enum Done {
     /// An annotated editor's blame (D-662): at a revision, ignoring some.
     BlameView {
         editor: WidgetId,
-        result: Result<oxide_git::blame::Blame, String>,
+        result: Result<oxide_vcs::Blame, String>,
     },
     /// Interactively Rebase from Here's commits (D-664): the base and the
     /// commits, oldest first.
-    RebaseCommits(Result<(Option<String>, Vec<oxide_git::Commit>), String>),
+    RebaseCommits(Result<(Option<String>, Vec<oxide_vcs::Commit>), String>),
     /// A patch made (D-667): its text, the file name suggested, and
     /// whether it goes on the clipboard instead.
     PatchText {
@@ -319,20 +331,20 @@ pub enum Done {
     /// A History tab's commits (D-659), each with the file's name there.
     History {
         id: u32,
-        result: Result<Vec<(oxide_git::Commit, PathBuf)>, String>,
+        result: Result<Vec<(oxide_vcs::Commit, PathBuf)>, String>,
     },
     /// Several commits' changes combined (S24), for the log (`history`
     /// `None`) or a History or Compare tab; `ids` newest first.
     Combined {
         history: Option<u32>,
         ids: Vec<String>,
-        result: Result<Vec<oxide_git::cli::CombinedFile>, String>,
+        result: Result<Vec<oxide_vcs::CombinedFile>, String>,
     },
     /// A History tab's commit's files (D-659).
     HistoryFiles {
         id: u32,
         commit: String,
-        result: Result<Vec<(char, PathBuf)>, String>,
+        result: Result<Vec<FileStatus>, String>,
     },
     /// The ticked changes as a diff, for an agent to write a commit
     /// message for (D-1077).
@@ -372,11 +384,10 @@ pub enum Done {
     /// `HEAD` moved (a commit, a checkout, a pull): what was worked out
     /// at the old one (blame) is out of date (D-488).
     HeadMoved,
-    /// A file's blame at `HEAD`: each `HEAD` line's commit (an index into
-    /// `commits`).
+    /// A file's blame at `HEAD`: each `HEAD` line's commit.
     Blame {
         path: PathBuf,
-        result: Result<(Vec<usize>, Vec<oxide_git::Commit>), String>,
+        result: Result<oxide_vcs::LineCommits, String>,
     },
     Pair {
         path: PathBuf,
@@ -403,7 +414,7 @@ pub enum Done {
     MergeFiles {
         history: Option<u32>,
         id: String,
-        result: Result<oxide_git::cli::MergeFiles, String>,
+        result: Result<oxide_vcs::MergeFiles, String>,
     },
     /// A merge's resolved file at its first parent, the merge and its
     /// second parent (S24).
@@ -627,7 +638,7 @@ pub struct Git {
     mapping: Option<Vec<PathBuf>>,
     /// Each root's log as last read, and which root each commit is in
     /// (S16: the merged log's commits act in their own repository).
-    root_logs: HashMap<PathBuf, (Vec<oxide_git::Commit>, Vec<oxide_git::Ref>)>,
+    root_logs: HashMap<PathBuf, (Vec<oxide_vcs::Commit>, Vec<oxide_vcs::Ref>)>,
     commit_roots: HashMap<String, PathBuf>,
 }
 
@@ -755,7 +766,7 @@ impl Git {
                     let mut texts: Vec<(PathBuf, Option<String>)> = Vec::new();
                     let mut log = false;
                     // Only the latest search: typing asks for one a key.
-                    let mut query: Option<oxide_git::cli::LogQuery> = None;
+                    let mut query: Option<oxide_vcs::LogQuery> = None;
                     let mut files: Option<String> = None;
                     let mut worktrees = false;
                     let mut pairs: Vec<(PathBuf, Option<String>, String)> = Vec::new();
@@ -837,10 +848,8 @@ impl Git {
                             return;
                         }
                     }
-                    if let (true, Some(repo)) = (log, &git) {
-                        let l = repo
-                            .log(LOG_LIMIT, true)
-                            .and_then(|c| Ok((c, repo.refs()?)));
+                    if log {
+                        let l = vcs.log(LOG_LIMIT).and_then(|c| Ok((c, vcs.refs()?)));
                         let said = match &other {
                             None => Done::Log(l),
                             Some(r) => Done::RootLog(r.clone(), l),
@@ -849,14 +858,14 @@ impl Git {
                             return;
                         }
                     }
-                    if let (Some(q), Some(repo)) = (query, &git) {
-                        let found = oxide_git::cli::log_query(repo.root(), &q, LOG_LIMIT);
+                    if let Some(q) = query {
+                        let found = vcs.search(&q, LOG_LIMIT);
                         if done.send(Done::LogQuery(q, found)).is_err() {
                             return;
                         }
                     }
-                    if let (Some(id), Some(repo)) = (files, &git) {
-                        let f = oxide_git::cli::commit_files(repo.root(), &id).unwrap_or_default();
+                    if let Some(id) = files {
+                        let f = vcs.commit_files(&id).unwrap_or_default();
                         if done.send(Done::CommitFiles(id, f)).is_err() {
                             return;
                         }
@@ -868,38 +877,10 @@ impl Git {
                         }
                     }
                     for path in blames {
-                        let Some(repo) = &git else { continue };
-                        let result = repo.blame(&path).map(|ranges| {
-                            let mut commits: Vec<oxide_git::Commit> = Vec::new();
-                            let mut lines = Vec::new();
-                            for r in ranges {
-                                let i = match commits.iter().position(|c| c.id == r.commit) {
-                                    Some(i) => i,
-                                    None => {
-                                        let c =
-                                            repo.commit(&r.commit).unwrap_or(oxide_git::Commit {
-                                                id: r.commit.clone(),
-                                                parents: Vec::new(),
-                                                author: String::new(),
-                                                email: String::new(),
-                                                time: 0,
-                                                offset: 0,
-                                                summary: String::new(),
-                                                message: String::new(),
-                                            });
-                                        commits.push(c);
-                                        commits.len() - 1
-                                    }
-                                };
-                                if lines.len() < r.lines.end {
-                                    lines.resize(r.lines.end, 0);
-                                }
-                                for l in r.lines {
-                                    lines[l] = i;
-                                }
-                            }
-                            (lines, commits)
-                        });
+                        let result = match vcs.annotations() {
+                            Some(blame) => blame.latest(&path),
+                            None => Err(NO_ANNOTATIONS.into()),
+                        };
                         if done.send(Done::Blame { path, result }).is_err() {
                             return;
                         }
@@ -1066,6 +1047,11 @@ impl Git {
         }
         let other = self.others.iter().find(|r| r.root() == root)?;
         Some(Arc::new(other.clone()))
+    }
+
+    /// The project's own repository.
+    pub(crate) fn vcs(&self) -> Option<&Arc<dyn Repository>> {
+        self.vcs.as_ref()
     }
 
     /// The project's own repository's root.
@@ -1245,7 +1231,7 @@ impl Git {
 
     /// Every root's log merged (S16): newest first; another root's
     /// commits marked with its folder's name (`[lib] …`), its refs too.
-    fn combined_log(&mut self) -> Option<(Vec<oxide_git::Commit>, Vec<oxide_git::Ref>)> {
+    fn combined_log(&mut self) -> Option<(Vec<oxide_vcs::Commit>, Vec<oxide_vcs::Ref>)> {
         let roots = self.roots();
         let primary = roots.first()?.clone();
         let (mut commits, mut refs) = self.root_logs.get(&primary)?.clone();
@@ -1280,7 +1266,7 @@ impl Git {
     }
 
     /// Search the whole history (D-312), off the UI thread.
-    pub fn log_query(&mut self, q: oxide_git::cli::LogQuery) {
+    pub fn log_query(&mut self, q: oxide_vcs::LogQuery) {
         if let Some(tx) = &self.jobs {
             let _ = tx.send(Job::LogQuery(q));
         }
@@ -1289,7 +1275,7 @@ impl Git {
     /// Ask for a commit's files.
     pub fn commit_files(&mut self, id: &str) {
         let tx = match self.commit_root(id) {
-            Some(r) if self.repo.as_ref().is_none_or(|p| p.root() != r) => self
+            Some(r) if self.primary_root().as_ref() != Some(&r) => self
                 .other_jobs
                 .iter()
                 .find(|(x, _)| *x == r)
@@ -2063,6 +2049,77 @@ mod tests {
         fn revert(&self, _files: &[FileStatus]) -> Result<(), String> {
             Err("can't".into())
         }
+
+        /// `r1`, then `r2` on it.
+        fn log(&self, limit: usize) -> Result<Vec<oxide_vcs::Commit>, String> {
+            let commit = |id: &str, parents: &[&str]| oxide_vcs::Commit {
+                id: id.into(),
+                parents: parents.iter().map(|p| p.to_string()).collect(),
+                ..Default::default()
+            };
+            let mut log = vec![commit("r2", &["r1"]), commit("r1", &[])];
+            log.truncate(limit);
+            Ok(log)
+        }
+
+        fn search(
+            &self,
+            query: &oxide_vcs::LogQuery,
+            limit: usize,
+        ) -> Result<Vec<oxide_vcs::Commit>, String> {
+            if query.regex {
+                return Err("no regular expressions".into());
+            }
+            let mut found = self.log(limit)?;
+            found.retain(|c| c.id.starts_with(&query.text));
+            Ok(found)
+        }
+
+        fn refs(&self) -> Result<Vec<oxide_vcs::Ref>, String> {
+            Ok(vec![oxide_vcs::Ref {
+                name: "main".into(),
+                commit: "r2".into(),
+                kind: oxide_vcs::RefKind::Local,
+            }])
+        }
+
+        fn commit_files(&self, _id: &str) -> Result<Vec<FileStatus>, String> {
+            Ok(vec![FileStatus {
+                path: self.root.join("a.txt"),
+                kind: StatusKind::Added,
+            }])
+        }
+
+        fn files_between(&self, _old: &str, new: &str) -> Result<Vec<FileStatus>, String> {
+            self.commit_files(new)
+        }
+
+        fn file_history(&self, path: &Path) -> Result<Vec<(oxide_vcs::Commit, PathBuf)>, String> {
+            let log = self.log(usize::MAX)?;
+            Ok(log.into_iter().map(|c| (c, path.to_path_buf())).collect())
+        }
+
+        fn annotations(&self) -> Option<&dyn oxide_vcs::Annotations> {
+            Some(self)
+        }
+    }
+
+    impl oxide_vcs::Annotations for Told {
+        /// `r2` changed the first line of two.
+        fn annotate(
+            &self,
+            _path: &Path,
+            _at: &Revision,
+            _options: &oxide_vcs::BlameOptions,
+        ) -> Result<oxide_vcs::Blame, String> {
+            let line = |commit, orig_line| oxide_vcs::BlameLine { commit, orig_line };
+            Ok(oxide_vcs::Blame {
+                lines: vec![line(0, 0), line(1, 1)],
+                commits: self.log(2)?,
+                previous: vec![None, None],
+                committed: vec![0, 0],
+            })
+        }
     }
 
     /// Status, markers and texts work for a system that isn't Git (ADR
@@ -2143,6 +2200,37 @@ mod tests {
             all.iter()
                 .any(|d| matches!(d, Done::Text { text: None, .. }))
         );
+
+        // Its history: the log, a search and why one can't be made, a
+        // commit's files, and who changed each line.
+        git.log();
+        let all = wait(&mut git, "the log", |d| matches!(d, Done::Log(_)));
+        assert!(all.iter().any(|d| matches!(d,
+            Done::Log(Ok((commits, refs))) if commits.len() == 2 && refs[0].name == "main")));
+        let mut search = |text: &str, regex| {
+            git.log_query(oxide_vcs::LogQuery {
+                text: text.into(),
+                regex,
+                ..Default::default()
+            });
+            let all = wait(&mut git, "a search", |d| matches!(d, Done::LogQuery(..)));
+            let found = all.into_iter().find_map(|d| match d {
+                Done::LogQuery(_, found) => Some(found),
+                _ => None,
+            });
+            found.unwrap()
+        };
+        assert_eq!(search("r1", false).unwrap()[0].id, "r1");
+        assert!(search("r1", true).is_err());
+        git.commit_files("r2");
+        let all = wait(&mut git, "files", |d| matches!(d, Done::CommitFiles(..)));
+        assert!(all.iter().any(|d| matches!(d,
+            Done::CommitFiles(id, files) if id == "r2" && files[0].path == a)));
+        assert!(git.blame(&a));
+        let all = wait(&mut git, "blame", |d| matches!(d, Done::Blame { .. }));
+        assert!(all.iter().any(|d| matches!(d,
+            Done::Blame { result: Ok(b), .. }
+                if b.commit(0).unwrap().id == "r2" && b.commit(1).unwrap().id == "r1")));
 
         // It commits; what it can't do is said, not done some other way.
         let result = |git: &mut Git| {

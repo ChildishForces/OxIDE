@@ -950,12 +950,12 @@ struct BlameView {
     rev: String,
     working: bool,
     hidden: Vec<String>,
-    blame: Option<oxide_git::blame::Blame>,
+    blame: Option<oxide_vcs::Blame>,
 }
 
 /// A line's blame (D-662): its commit, its line there, and the commit
 /// before with the file's name then.
-type BlamedLine = (oxide_git::Commit, usize, Option<(String, String)>);
+type BlamedLine = (oxide_vcs::Commit, usize, Option<(String, PathBuf)>);
 
 /// A blame annotation's menu row (D-662), for `editor`'s `line`.
 #[derive(Clone, Debug, PartialEq)]
@@ -3208,7 +3208,7 @@ pub struct Workbench {
     /// The annotation whose popup a menu closed: not again till the mouse
     /// leaves it.
     blame_popup_muted: Option<(WidgetId, usize)>,
-    blames: std::collections::HashMap<PathBuf, (Vec<usize>, Vec<oxide_git::Commit>)>,
+    blames: std::collections::HashMap<PathBuf, oxide_vcs::LineCommits>,
     /// Bumped as blame lands (hints over declarations show authors, D-481).
     blame_gen: u64,
     /// Hints over declarations: usages and authors (D-481).
@@ -3290,7 +3290,7 @@ pub struct Workbench {
     deleted_branches: Vec<(String, oxide_git::branch_ops::DeletedBranch)>,
     /// Each update's commits, for its notification's View Commits (the
     /// Update Info tab), by the key it was posted with.
-    update_infos: Vec<(String, String, Vec<oxide_git::Commit>)>,
+    update_infos: Vec<(String, String, Vec<oxide_vcs::Commit>)>,
     /// A changelist's name being asked (D-669).
     list_dialog: Option<(history_dialogs::TextDialog, ListName)>,
     /// Stash Changes or Unstash Changes open (D-666).
@@ -6694,7 +6694,7 @@ impl Workbench {
         oxide_git::set_fetch_tags(&self.settings.text("git.fetch_tags"));
         // Date Formats', or the region's where they're empty (S21).
         let (date, time) = ui_language::date_patterns(&self.settings);
-        oxide_git::set_date_format(&date, &time, self.settings.bool(settings::PRETTY_DATES));
+        oxide_vcs::set_date_format(&date, &time, self.settings.bool(settings::PRETTY_DATES));
         // The UI's language changes at the next start: said once.
         if let Some(n) = ui_language::restart_notice(&self.settings, &mut self.language_said) {
             let now = std::time::SystemTime::now()
@@ -13118,7 +13118,7 @@ impl Workbench {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |t| t.as_secs() as i64);
-            let when = oxide_git::when(rev.time as i64, oxide_ui::local_utc_offset(), now);
+            let when = oxide_vcs::when(rev.time as i64, oxide_ui::local_utc_offset(), now);
             let path = rev.path.clone();
             self.open_diff(tree, &path, old, &format!("Local History: {when}"));
         }
@@ -21453,6 +21453,7 @@ impl Workbench {
         // The Text tab's inputs (D-904): the trigram index, a waker, the
         // open editors' text when a search starts.
         self.search.text_index = self.index.as_ref().map(|i| i.handle());
+        self.search.vcs = self.git.vcs().cloned();
         if self.search.wake.is_none()
             && let Some(w) = self.waker.clone()
         {
@@ -26817,15 +26818,15 @@ impl Workbench {
         };
         let authors =
             |editor: WidgetId, path: &PathBuf, n: usize| -> Vec<Option<(String, usize)>> {
-                let Some((lines, commits)) = blames.get(path) else {
+                let Some(blame) = blames.get(path) else {
                     return Vec::new();
                 };
                 let h = hunks.get(&editor).cloned().unwrap_or_default();
                 git::head_lines(&h, n)
                     .into_iter()
                     .map(|h| {
-                        let c = *lines.get(h?)?;
-                        Some((commits.get(c)?.author.clone(), c))
+                        let c = *blame.lines.get(h?)?;
+                        Some((blame.commits.get(c)?.author.clone(), c))
                     })
                     .collect()
             };
@@ -28161,8 +28162,8 @@ impl Workbench {
                     if self.select_merge(tree, Some(history), &at, &commit) {
                         continue;
                     }
-                    self.git.spawn_at(&at, move |root| {
-                        let result = oxide_git::cli::commit_files(root, &commit);
+                    self.git.spawn_repo(&at, move |repo| {
+                        let result = repo.commit_files(&commit);
                         git::Done::HistoryFiles {
                             id: history,
                             commit,
@@ -29580,13 +29581,16 @@ impl Workbench {
         let Some(v) = self.blame_views.get(&editor) else {
             return;
         };
-        let Some((_, rel)) = self.root_rel(&v.path) else {
-            return;
+        let (rev, path) = (git::revision(&v.rev), v.path.clone());
+        let options = oxide_vcs::BlameOptions {
+            hidden: v.hidden.clone(),
+            ..self.blame_options()
         };
-        let (rev, hidden, at) = (v.rev.clone(), v.hidden.clone(), v.path.clone());
-        let opts = self.blame_options();
-        self.git.spawn_at(&at, move |root| {
-            let result = oxide_git::blame::blame_with(root, Some(&rev), &rel, &hidden, opts);
+        self.git.spawn_repo(&path.clone(), move |repo| {
+            let result = match repo.annotations() {
+                Some(blame) => blame.annotate(&path, &rev, &options),
+                None => Err(git::NO_ANNOTATIONS.into()),
+            };
             git::Done::BlameView { editor, result }
         });
     }
@@ -29698,12 +29702,7 @@ impl Workbench {
             }
             BlameAct::AnnotatePrevious => {
                 if let Some((prev, file)) = previous {
-                    let root = self
-                        .git
-                        .repo
-                        .as_ref()
-                        .map_or_else(|| self.root_dir.clone(), |r| r.root().to_path_buf());
-                    self.annotate_revision(root.join(file), prev, orig_line);
+                    self.annotate_revision(file, prev, orig_line);
                 }
             }
             BlameAct::HideRevision => {
@@ -29752,8 +29751,8 @@ impl Workbench {
     /// Annotate Revision (D-662): `path` at `rev` in a read-only tab,
     /// annotated there, at `line`.
     fn annotate_revision(&mut self, path: PathBuf, rev: String, line: usize) {
-        self.git.spawn(move |root| {
-            let text = oxide_git::cli::text_at_rev(root, &rev, &path);
+        self.git.spawn_repo(&path.clone(), move |repo| {
+            let text = git::text_at(repo, &path, &git::revision(&rev));
             git::Done::RevisionText {
                 path,
                 rev,
@@ -29900,7 +29899,7 @@ impl Workbench {
         let Some(path) = self.annotate.get(&editor) else {
             return;
         };
-        let Some((lines, commits)) = self.blames.get(path) else {
+        let Some(blame) = self.blames.get(path) else {
             return;
         };
         let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
@@ -29909,10 +29908,7 @@ impl Workbench {
         let hunks = self.git.hunks.get(&editor).cloned().unwrap_or_default();
         let labels: Vec<Option<String>> = git::head_lines(&hunks, e.buffer.line_count())
             .into_iter()
-            .map(|h| {
-                let c = &commits[*lines.get(h?)?];
-                Some(self.annotation_label(c, None))
-            })
+            .map(|h| Some(self.annotation_label(blame.commit(h?)?, None)))
             .collect();
         if e.set_annotations(Some(labels)) {
             let f = tree.frame(editor);
@@ -29998,14 +29994,14 @@ impl Workbench {
             return self.blame_line(tree, editor, line).map(|(c, ..)| c.id);
         }
         let path = self.annotate.get(&editor)?;
-        let (lines, commits) = self.blames.get(path)?;
+        let blame = self.blames.get(path)?;
         let count = tree
             .get_mut_quiet::<EditorView>(editor)?
             .buffer
             .line_count();
         let hunks = self.git.hunks.get(&editor).cloned().unwrap_or_default();
         let head = git::head_lines(&hunks, count).get(line).copied()??;
-        Some(commits[*lines.get(head)?].id.clone())
+        Some(blame.commit(head)?.id.clone())
     }
 
     /// The branches popup (D-156): New Branch…, then local and remote
@@ -31023,10 +31019,10 @@ impl Workbench {
         commits: Vec<(String, Option<String>)>,
     ) {
         let ids: Vec<String> = commits.iter().map(|(c, _)| c.clone()).collect();
-        self.git.spawn_at(at, move |root| git::Done::Combined {
+        self.git.spawn_repo(at, move |repo| git::Done::Combined {
             history,
             ids,
-            result: oxide_git::cli::combined_files(root, &commits),
+            result: oxide_vcs::combined_files(repo, &commits),
         });
     }
 
@@ -31353,8 +31349,8 @@ impl Workbench {
     /// `rev` put in place of the local one (its document's, undoably).
     pub(crate) fn get_from_revision(&mut self, path: PathBuf, rev: String) {
         let at = path.clone();
-        self.git.spawn_at(&at, move |root| {
-            let text = oxide_git::cli::text_at_rev(root, &rev, &path);
+        self.git.spawn_repo(&at, move |repo| {
+            let text = git::text_at(repo, &path, &git::revision(&rev));
             git::Done::GotRevision { path, rev, text }
         });
     }
@@ -31405,14 +31401,13 @@ impl Workbench {
     /// Compare with Revision… (D-660): the file's or folder's commits to
     /// choose from.
     pub(crate) fn compare_with_revision(&mut self, path: PathBuf) {
-        let Some((_, rel)) = self.root_rel(&path) else {
+        let Some((root, _)) = self.root_rel(&path) else {
             self.notice = Some("Not in the repository".into());
             return;
         };
         let file = !path.is_dir();
-        let at = path.clone();
-        self.git.spawn_at(&at, move |root| {
-            let result = oxide_git::history::file_history(root, &rel, file).map(|cs| {
+        self.git.spawn_repo(&root, move |repo| {
+            let result = repo.file_history(&path).map(|cs| {
                 cs.into_iter()
                     .map(|(c, _)| branches::commits::Item::Commit(c))
                     .collect()
@@ -31715,16 +31710,13 @@ impl Workbench {
         let Some(id) = self.git_log.open_history(tree, path.clone(), file, title) else {
             return;
         };
-        self.git.spawn_at(&root, move |r| {
-            let rel = if rel.is_empty() { ".".to_string() } else { rel };
-            let result = match lines {
-                Some(l) => oxide_git::history::line_history(r, &rel, l)
+        self.git.spawn_repo(&root, move |repo| {
+            let result = match (lines, repo.line_history()) {
+                (Some(lines), Some(history)) => history
+                    .commits(&path, lines)
                     .map(|cs| cs.into_iter().map(|c| (c, path.clone())).collect()),
-                None => oxide_git::history::file_history(r, &rel, file).map(|cs| {
-                    cs.into_iter()
-                        .map(|(c, p)| (c, if file { r.join(p) } else { path.clone() }))
-                        .collect()
-                }),
+                (Some(_), None) => Err(git::NO_LINE_HISTORY.into()),
+                (None, _) => repo.file_history(&path),
             };
             git::Done::History { id, result }
         });
@@ -31777,11 +31769,16 @@ impl Workbench {
                 );
             }
             CommitOp::CompareVersions { old, new } => {
-                self.git.spawn_at(&hr, move |root| {
-                    let result = oxide_git::cli::diff_files_between(root, &old, &new).map(|f| {
-                        f.into_iter()
-                            .map(|(status, path)| branches::commits::Item::File { status, path })
-                            .collect()
+                self.git.spawn_repo(&hr, move |repo| {
+                    let result = repo.files_between(&old, &new).map(|files| {
+                        let item = |f: oxide_vcs::FileStatus| {
+                            let path = f.path.strip_prefix(repo.root()).unwrap_or(&f.path);
+                            branches::commits::Item::File {
+                                status: f.kind.letter(),
+                                path: path.to_string_lossy().into_owned(),
+                            }
+                        };
+                        files.into_iter().map(item).collect()
                     });
                     git::Done::List {
                         kind: git::ListKind::Versions { old, new },
@@ -32060,9 +32057,9 @@ impl Workbench {
         shelves
             .iter()
             .map(|s| {
-                let c = oxide_git::Commit {
+                let c = oxide_vcs::Commit {
                     time: s.time,
-                    ..oxide_git::Commit::default()
+                    ..oxide_vcs::Commit::default()
                 };
                 let first = s.message.lines().next().unwrap_or("").to_string();
                 let name = s.dir.to_string_lossy().into_owned();
@@ -36222,13 +36219,13 @@ impl Workbench {
                 .into_iter()
                 .map(|r| {
                     let (when, why) =
-                        (oxide_git::when(r.time as i64, offset, now), r.label.clone());
+                        (oxide_vcs::when(r.time as i64, offset, now), r.label.clone());
                     (r, when, why)
                 })
                 .collect();
             for l in self.history.labels(&d.path) {
                 if let Some(r) = self.history.at_time(&d.path, l.time) {
-                    let when = oxide_git::when(l.time as i64, offset, now);
+                    let when = oxide_vcs::when(l.time as i64, offset, now);
                     all.push((
                         history::Revision { time: l.time, ..r },
                         format!("Label: {}", l.label),

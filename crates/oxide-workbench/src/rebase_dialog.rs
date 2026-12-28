@@ -56,7 +56,7 @@ pub struct RebaseRow {
 
 /// The rows for `commits` (oldest first), `fixup!`/`squash!` ones moved
 /// under the commit they name, as `git rebase --autosquash`.
-pub fn rows_for(commits: &[oxide_git::Commit]) -> Vec<RebaseRow> {
+pub fn rows_for(commits: &[oxide_vcs::Commit]) -> Vec<RebaseRow> {
     let mut rows: Vec<RebaseRow> = commits
         .iter()
         .map(|c| RebaseRow {
@@ -356,7 +356,7 @@ impl RebaseDialog {
         tree: &mut WidgetTree,
         branch: &str,
         base: Option<String>,
-        commits: &[oxide_git::Commit],
+        commits: &[oxide_vcs::Commit],
     ) -> Self {
         let rows = rows_for(commits);
         let model = Rc::new(RefCell::new(Model {
@@ -580,8 +580,8 @@ impl RebaseDialog {
 mod tests {
     use super::*;
 
-    fn commit(id: &str, subject: &str) -> oxide_git::Commit {
-        oxide_git::Commit {
+    fn commit(id: &str, subject: &str) -> oxide_vcs::Commit {
+        oxide_vcs::Commit {
             id: id.into(),
             parents: Vec::new(),
             author: "T".into(),
