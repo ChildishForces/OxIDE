@@ -156,7 +156,7 @@ fn row(gap: f32) -> Style {
 }
 
 /// IntelliJ's divergence banner (`push.divergence.banner.*`).
-pub fn banner(info: &PushInfo, protected: bool) -> Option<String> {
+pub fn banner(info: &PushInfo, force: Force) -> Option<String> {
     let n = info.diverged;
     if n == 0 {
         return None;
@@ -172,7 +172,11 @@ pub fn banner(info: &PushInfo, protected: bool) -> Option<String> {
     } else {
         format!("{n} remote commits are")
     };
-    Some(if protected {
+    Some(if force == Force::Never {
+        format!(
+            "Push will be rejected, branch \u{2018}{branch}\u{2019} has diverged from the server: {count} not in your local branch. Update the project first."
+        )
+    } else if force == Force::Protected {
         format!(
             "Push will be rejected, branch \u{2018}{branch}\u{2019} has diverged from the remote: {count} not in your local branch. The target branch is protected, so update the project first."
         )
@@ -183,20 +187,32 @@ pub fn banner(info: &PushInfo, protected: bool) -> Option<String> {
     })
 }
 
+/// Whether the remote's commits can be replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Force {
+    Allowed,
+    /// The target branch is protected.
+    Protected,
+    /// The system isn't Git: it has neither that nor tags.
+    Never,
+}
+
 impl PushDialog {
     /// Show it for `info`, with each commit's files, the tags mode last
-    /// chosen, whether the target is protected (Force Push refused), the
-    /// repository's name for the title, and what the last commit's checks
-    /// say (D-652: "Commit contains problems: …").
+    /// chosen, whether Force Push is offered, the repository's name for the
+    /// title, and what the last commit's checks say (D-652: "Commit
+    /// contains problems: …").
     pub fn show(
         tree: &mut WidgetTree,
         repo: &str,
         info: PushInfo,
         files: CommitFiles,
         tags: Option<TagMode>,
-        protected: bool,
+        force: Force,
         checks: Option<String>,
     ) -> Self {
+        let git = force != Force::Never;
+        let protected = force == Force::Protected;
         let form = Rc::new(RefCell::new(Form {
             remote: info
                 .remote
@@ -204,7 +220,7 @@ impl PushDialog {
                 .and_then(|r| info.remotes.iter().position(|x| x == r))
                 .unwrap_or(0),
             target: info.target.clone(),
-            tags: tags.is_some(),
+            tags: git && tags.is_some(),
             tag_mode: usize::from(tags == Some(TagMode::Follow)),
             hooks: true,
             selected: (!info.commits.is_empty()).then_some(0),
@@ -222,7 +238,7 @@ impl PushDialog {
                 &f2,
                 files2,
                 commits2,
-                protected,
+                force,
                 checks.as_deref(),
             );
         });
@@ -236,25 +252,28 @@ impl PushDialog {
             if let Some(btn) = tree.get_mut::<Button>(b) {
                 btn.set_enabled(can_push && (!info.commits.is_empty() || !info.target_exists));
                 let m = menu_choice.clone();
-                btn.set_menu(move |cx| {
-                    let chosen: Rc<Cell<Option<usize>>> = Rc::default();
-                    let mut row = MenuRow::new("Force Push", FORCE).enabled(!protected && can_push);
-                    if protected {
-                        row.title = "Force Push (prohibited: the branch is protected)".into();
-                    }
-                    cx.show_overlay(
-                        ContextMenu::new(vec![MenuEntry::Item(row)], chosen.clone()),
-                        cx.bounds(),
-                        OverlayOptions {
-                            placement: Placement::Below,
-                            gap: 2.0,
-                            takes_keys_first: true,
-                            dismiss_on_outside_click: true,
-                            window: Default::default(),
-                        },
-                    );
-                    *m.borrow_mut() = Some(chosen);
-                });
+                if git {
+                    btn.set_menu(move |cx| {
+                        let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+                        let mut row =
+                            MenuRow::new("Force Push", FORCE).enabled(!protected && can_push);
+                        if protected {
+                            row.title = "Force Push (prohibited: the branch is protected)".into();
+                        }
+                        cx.show_overlay(
+                            ContextMenu::new(vec![MenuEntry::Item(row)], chosen.clone()),
+                            cx.bounds(),
+                            OverlayOptions {
+                                placement: Placement::Below,
+                                gap: 2.0,
+                                takes_keys_first: true,
+                                dismiss_on_outside_click: true,
+                                window: Default::default(),
+                            },
+                        );
+                        *m.borrow_mut() = Some(chosen);
+                    });
+                }
             }
         }
         PushDialog {
@@ -356,7 +375,7 @@ fn build(
     form: &Rc<RefCell<Form>>,
     files: Rc<CommitFiles>,
     commits: Rc<Vec<oxide_vcs::Commit>>,
-    protected: bool,
+    force: Force,
     checks: Option<&str>,
 ) {
     let col = tree.add_child(
@@ -423,7 +442,7 @@ fn build(
         }
     }
     // The banner: the push would be rejected.
-    if let Some(b) = banner(info, protected) {
+    if let Some(b) = banner(info, force) {
         tree.add_child(col, Label::new(b).color(theme::WARNING).wrap(f32::INFINITY));
     }
     // The last commit's checks (IntelliJ's push dialog notification).
@@ -535,6 +554,9 @@ fn build(
             .color(theme::TEXT_MUTED),
         );
     }
+    if force == Force::Never {
+        return;
+    }
     // Options: Push tags, Run Git hooks.
     let opts = tree.add_child(col, Panel::new(row(8.0)));
     let tag_on = form.borrow().tags;
@@ -632,7 +654,7 @@ mod tests {
             info.clone(),
             files,
             Some(TagMode::Follow),
-            false,
+            Force::Allowed,
             Some("Commit contains problems: 1 TODO".into()),
         );
         tree.layout((1200.0, 900.0), 1.0, &mut oxide_render::TextSystem::new());
@@ -683,15 +705,38 @@ mod tests {
             ..info
         };
         assert_eq!(
-            banner(&diverged, false).as_deref(),
+            banner(&diverged, Force::Allowed).as_deref(),
             Some(
                 "Push will be rejected, branch \u{2018}main\u{2019} has diverged from the remote: 2 remote commits are not in your local branch. To keep them, update the project first. To replace them, use Force Push."
             )
         );
         assert!(
-            banner(&diverged, true)
+            banner(&diverged, Force::Protected)
                 .unwrap()
                 .ends_with("The target branch is protected, so update the project first.")
         );
+        assert!(
+            banner(&diverged, Force::Never)
+                .unwrap()
+                .ends_with("not in your local branch. Update the project first.")
+        );
+        // Another system's: no tags sent, though Git's were last time, and
+        // no Force Push.
+        let mut d = PushDialog::show(
+            &mut tree,
+            "repo",
+            diverged,
+            CommitFiles::new(),
+            Some(TagMode::All),
+            Force::Never,
+            None,
+        );
+        assert_eq!(d.poll(&mut tree), None);
+        d.choose_for_tests(0);
+        let Some(Outcome::Push { request, .. }) = d.poll(&mut tree) else {
+            panic!("pushed")
+        };
+        assert_eq!((request.tags, request.force), (None, None));
+        d.close(&mut tree);
     }
 }

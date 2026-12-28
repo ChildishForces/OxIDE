@@ -130,9 +130,9 @@ Low gaps placed here by S19 (D-918):
 
 ## Version control
 
-OxIDE has to support version control systems other than Git (maintainer, D-1798453037). [ADR 0027](docs/adr/0027-version-control-providers.md) has the design and the rules; the items are in order, each its own PR. Up to the Lore provider they change nothing a user sees, and Git's tests and timings hold before and after.
+OxIDE has to support version control systems other than Git (maintainer, D-1798453037). [ADR 0027](docs/adr/0027-version-control-providers.md) has the design and the rules; the items are in order, each its own PR. Git's tests and timings hold before and after each.
 
-- [ ] **Lore** (`oxide-vcs-lore`), through its CLI. First test a server on another machine, signing in, and large files fetched on demand.
+- [ ] **Lore beyond one machine:** test `oxide-vcs-lore` with a server on another machine, signing in, and large files fetched on demand, and time its status in a large repository.
 - [ ] **Locks:** a badge in the Project view, "Locked by …" over the editor, Lock and Unlock.
 
 The plugin interface comes after these, in [`docs/plugin-roadmap.md`](docs/plugin-roadmap.md).

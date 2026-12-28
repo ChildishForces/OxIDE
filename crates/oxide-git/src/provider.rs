@@ -42,6 +42,10 @@ impl System for Git {
         NAME
     }
 
+    fn folder(&self) -> &'static str {
+        ".git"
+    }
+
     fn find(&self, path: &Path) -> Option<Arc<dyn Repository>> {
         Repo::discover(path).map(|repo| Arc::new(repo) as _)
     }

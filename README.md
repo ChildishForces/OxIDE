@@ -39,7 +39,7 @@ OxIDE is shaped like IntelliJ. It has the same actions, keymap, tool windows, se
   - Java, Kotlin and Groovy: a JDK. Java's language server is prebuilt in `servers/intellij-lsp/dist/`.
   - C#: the .NET SDK
   - Other languages: their usual language server on your `PATH`
-  - Git, for version control
+  - Git, for version control (or `lore`, for Lore repositories)
 
 ## Building and running
 
@@ -148,7 +148,7 @@ A plugin language becomes the same `LanguageContributions` as a built-in one. Th
 | Syntax | `oxide-syntax` | tree-sitter with injections as layers. Parsing never blocks typing: big files parse on a syntax thread (D-077, ADR 0005) |
 | Analysis | `oxide-lsp`, `oxide-dap` | Language servers over LSP (rust-analyzer runs out of process, D-065) and debug adapters over DAP. The UI thread only queues requests and gets results as events |
 | Core | salsa | A three-tier thread model: the UI thread, an analysis thread that owns the database, and workers on snapshots, with cooperative cancellation. [`docs/core.md`](docs/core.md) |
-| Services | `oxide-vcs`, `oxide-git`, `oxide-terminal`, `oxide-index`, `oxide-net`, `oxide-voice` | What the workbench asks of any version control system (ADR 0027) and Git, its first; a terminal emulator, Find in Files' trigram index (ADR 0012), the one HTTP client (rustls), and voice input (Whisper) |
+| Services | `oxide-vcs`, `oxide-git`, `oxide-vcs-lore`, `oxide-terminal`, `oxide-index`, `oxide-net`, `oxide-voice` | What the workbench asks of any version control system (ADR 0027), Git, its first, and Lore; a terminal emulator, Find in Files' trigram index (ADR 0012), the one HTTP client (rustls), and voice input (Whisper) |
 | Workbench | `oxide-workbench` | The IDE frame: tool windows, editor tabs, every IDE feature, settings, the documentation. [`docs/workbench.md`](docs/workbench.md) |
 | App | `oxide-app` | The `oxide` binary: the languages, profiles, agents and plugins it installs, and the CLI |
 

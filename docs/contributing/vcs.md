@@ -6,9 +6,9 @@ This guide covers OxIDE's version control: Git (the `oxide-git` crate and the wo
 
 ### One interface, a provider for each system
 
-- **OxIDE supports version control systems other than Git** (maintainer, D-1798453037; ADR 0027). `oxide-vcs` has the types the shared windows show (`FileStatus`, `StatusKind`) and the `Repository` trait each system's crate implements; `oxide-git`'s `Repo` is the first. The interface is being widened one area at a time (`ROADMAP.md` ▸ Version control): new shared code goes through it, and code for what only Git does uses `oxide-git`.
+- **OxIDE supports version control systems other than Git** (maintainer, D-1798453037; ADR 0027). `oxide-vcs` has the types the shared windows show (`FileStatus`, `StatusKind`) and the `Repository` trait each system's crate implements; `oxide-git`'s `Repo` is the first and `oxide-vcs-lore`'s `Lore` the second. The interface is being widened one area at a time (`ROADMAP.md` ▸ Version control): new shared code goes through it, and code for what only Git does uses `oxide-git`.
 - **What's behind it today (D-1798453228, D-1798454348, D-1798458746, D-1798463339, D-1798463761, D-1798464235, D-1798464765):** `status` and `content` (a file at a revision), so the Project view's and tabs' colors, the gutter's markers, and diffs against the current revision or between two; `commit` and `revert`; and the history: `log`, `log_of` (a revision's commits, or those another hasn't), `search`, `refs`, `resolve` (a name's commit), `commit_files`, `files_between`, `changed_since` (the files on disk against a revision) and `file_history`. Seven parts are optional: `branches` (list, check out, make, rename, delete, restore), `remote` (fetch, update, push), `merging` (conflicts and the operation stopped on them), `partial` (commits of chosen lines), `index` (the staging area), `line_history` and `annotations` (blame). `Git` in the workbench holds the project's repositories as these, and `git_root` is the project's own only when it's Git's, for everything else.
-- **Repositories are found through `git.rs`'s `SYSTEMS`** (`oxide_vcs::System`: `find`, `inside`, `is_root`, `is_state`; D-1798465163): the nearest, whichever system's. A new system is added there. Product code never looks for a Git repository itself (`tests/vcs_boundary.rs`).
+- **Repositories are found through `git.rs`'s `systems()`** (`oxide_vcs::System`: `find`, `inside`, `is_root`, `is_state`, `folder`; D-1798465163): the nearest, whichever system's. Git is always there; the app adds any other with `add_version_control` before a window opens (D-1798469000), and the workbench never names it. Product code never looks for a Git repository itself (`tests/vcs_boundary.rs`).
 - **What only Git does is offered only in a Git repository** (`vcs_features.rs`, D-1798465625): a new action only Git has goes in `ONLY_GIT`; one that needs an optional part, in `offers`; a new row in the log's, a commit's file's or a branch's menu that only Git can do is left out there too (`only_git`, `menu_for`). Text any system's user can see takes the name from `Git::system`, never "Git" typed. Without a repository everything is Git's, as before.
 - **`status` is told what may have changed** (`Changed`): the file watcher's paths through `Git::refresh_changed`, or `Everything` through `Git::refresh`. Git looks at the disk itself and ignores it; another system may not. Its answer has the current revision too, so a system that runs a process needs one, not two.
 - **An optional part is a method that returns another trait or `None`.** Where a system has none, the operation says so (`git::NO_INDEX`); it's never done some other way, such as a whole file committed for its ticked lines. A commit asked for an option the system can't do (`CommitOptions`) fails too, and doesn't leave it out (D-1798454348).
@@ -23,6 +23,19 @@ This guide covers OxIDE's version control: Git (the `oxide-git` crate and the wo
 - **A list of changed files is `FileStatus`es,** not Git's letters (`StatusKind::letter` gives one to show). Paths are absolute, in blame's `previous` too. The workbench's `HEAD` becomes a `Revision` through `git::revision`.
 - **A `Revision::Id` is an id or another name the system has for a revision** (a branch, a tag, Git's `<stash>^1`): Compare with Branch and a stash's diffs pass names. A name it doesn't know is an error, not a missing file.
 - **`content` takes a size limit** and says `TooLarge` without fetching the file. The reader passes `NO_LIMIT` for now, as Git's files are local.
+
+### Lore
+
+`oxide-vcs-lore` runs the user's `lore --json` (ADR 0027, D-1798469000; Lore 0.16). Its tests against a real server are `#[ignore]`d: with `lore` and `loreserver` on the `PATH`, `cargo test -p oxide-vcs-lore -- --include-ignored`. What to know before changing it:
+
+- **`status --scan` writes the store every time,** so a change of the store (`Changed::Paths` with nothing in it) gets a plain `--offline status`. A scan there would loop.
+- **`status` alone doesn't look at the disk:** `dirty --check-dirty` the changed paths first. A folder deleted whole is listed as the folder only; a scan of it names its files.
+- **`sync` exits 0 with conflicts and with no server** (`remoteAvailable`), and a merging one forgets which files were changed, so they're marked again.
+- **After a sync, `branch merge resolve mine` and `theirs` are reversed:** `settle` writes the side itself from the `~mine`, `~theirs` and `~base` files, then resolves the path.
+- **`history` follows first parents only,** and takes whole ids; `graph.rs` walks the rest.
+- **`branch create` works from the current revision only and switches to it.** `branch archive --offline` archives here alone, `--remote` in both. The server's list of branches is about a second behind; `branch info` isn't.
+- **A name starting with `-` needs `./` before it.**
+- **A setting that's Git's (sign-off, shelving, the update method) is never passed to another system,** which would refuse the whole operation.
 
 ### Reads with gitoxide, writes with the user's git
 

@@ -185,6 +185,10 @@ pub trait System: Sync {
     /// Its name, as the user knows it: "Git".
     fn name(&self) -> &'static str;
 
+    /// The folder a repository keeps itself in (`.git`): never shown,
+    /// searched or watched as the project's files.
+    fn folder(&self) -> &'static str;
+
     /// The repository `path` is in: the nearest, from it up.
     fn find(&self, path: &Path) -> Option<std::sync::Arc<dyn Repository>>;
 

@@ -1200,6 +1200,7 @@ pub fn menu_for(git: bool, row: &RowKind, b: &Branches, memory: &Memory) -> Vec<
                 | Op::PushTag { .. }
                 | Op::DeleteTag(_)
                 | Op::NewWorktree(_)
+                | Op::Rename(_)
         ),
         MenuItem::Separator => false,
     };
@@ -1508,7 +1509,6 @@ mod menu_tests {
                 "Update",
                 "Push…",
                 "---",
-                "Rename…",
                 "Add to Favorites",
                 "Copy Branch Name",
                 "Delete !",

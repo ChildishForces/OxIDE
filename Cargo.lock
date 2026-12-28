@@ -7657,6 +7657,7 @@ dependencies = [
  "oxide-net",
  "oxide-plugins",
  "oxide-ui",
+ "oxide-vcs-lore",
  "oxide-workbench",
  "serde_json",
 ]
@@ -8446,6 +8447,17 @@ name = "oxide-vcs"
 version = "0.3.11"
 dependencies = [
  "imara-diff",
+]
+
+[[package]]
+name = "oxide-vcs-lore"
+version = "0.3.11"
+dependencies = [
+ "jiff",
+ "oxide-text",
+ "oxide-vcs",
+ "regex",
+ "serde_json",
 ]
 
 [[package]]

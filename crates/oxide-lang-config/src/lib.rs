@@ -61,6 +61,7 @@ const ENV_FILES: &[&str] = &[".env", ".env.*", "*.env"];
 /// Written as `.gitignore` is: treated as `gitignore`.
 const IGNORE_FILES: &[&str] = &[
     ".gitignore",
+    ".loreignore",
     ".dockerignore",
     ".npmignore",
     ".prettierignore",

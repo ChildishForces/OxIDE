@@ -143,10 +143,9 @@ pub type Wanted = Arc<RwLock<Vec<PathBuf>>>;
 fn wanted_hidden(root: &Path, path: &Path, wanted: &[PathBuf]) -> bool {
     let vcs = path.strip_prefix(root).is_ok_and(|rel| {
         rel.components().any(|c| {
-            matches!(
-                c.as_os_str().to_str(),
-                Some(".git" | ".hg" | ".svn" | ".jj")
-            )
+            let name = c.as_os_str().to_str();
+            matches!(name, Some(".git" | ".hg" | ".svn" | ".jj"))
+                || name.is_some_and(crate::git::is_folder)
         })
     });
     !vcs && wanted.iter().any(|w| oxide_lsp::path_within(path, w))

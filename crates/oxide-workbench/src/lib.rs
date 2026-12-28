@@ -92,6 +92,7 @@ pub mod folders;
 mod fragments;
 mod gear;
 mod git;
+pub use git::{add_version_control, folders as version_control_folders};
 mod git_add;
 mod git_branches;
 mod git_console;
@@ -28912,7 +28913,11 @@ impl Workbench {
             l.info,
             l.files,
             self.push_memory.tags,
-            protected,
+            match protected {
+                _ if self.git.only_shared() => push_dialog::Force::Never,
+                true => push_dialog::Force::Protected,
+                false => push_dialog::Force::Allowed,
+            },
             checks,
         );
         self.push_flow = Some(PushFlow::Open(d));
@@ -28973,7 +28978,11 @@ impl Workbench {
                     request.branch
                 );
                 let msg2 = "Remote changes need to be merged before pushing.".to_string();
-                let buttons: &[&str] = if protected {
+                // Rebasing and replacing the remote's commits are Git's.
+                let shared = self.git.only_shared();
+                let buttons: &[&str] = if shared {
+                    &["Merge", "Cancel"]
+                } else if protected {
                     &["Merge", "Rebase", "Cancel"]
                 } else {
                     &["Merge", "Rebase", "Cancel", "Force Push"]
@@ -28984,7 +28993,7 @@ impl Workbench {
                     &[&msg1, &msg2],
                     buttons,
                     0,
-                    2,
+                    if shared { 1 } else { 2 },
                 );
                 let remember = oxide_ui::kit::widgets::Dialog::option(
                     tree,
@@ -28996,7 +29005,7 @@ impl Workbench {
                     choice,
                     remember,
                     request,
-                    force_allowed: !protected,
+                    force_allowed: !protected && !shared,
                 });
             }
         }
@@ -29221,6 +29230,8 @@ impl Workbench {
                 };
                 tree.close_overlay(overlay);
                 match c {
+                    // Cancel, where there's no Rebase.
+                    1 if self.git.only_shared() => {}
                     0 | 1 => {
                         let rebase = c == 1;
                         if remember.get() {
@@ -30606,10 +30617,16 @@ impl Workbench {
                 if files.len() > 20 {
                     list.push("…".into());
                 }
-                let message = format!(
-                    "Your local changes to the following files would be overwritten by checkout:\n{}\n\nSmart Checkout can stash the changes, checkout and unstash them after that.",
+                // Only Git puts them back after.
+                let smart_too = !self.git.only_shared();
+                let mut message = format!(
+                    "Your local changes to the following files would be overwritten by checkout:\n{}",
                     list.join("\n")
                 );
+                message.push_str(match smart_too {
+                    true => "\n\nSmart Checkout can stash the changes, checkout and unstash them after that.",
+                    false => "\n\nForce Checkout discards your local changes.",
+                });
                 let smart = git::CheckoutReq {
                     changes: oxide_vcs::LocalChanges::Carry,
                     ..req.clone()
@@ -30618,17 +30635,20 @@ impl Workbench {
                     changes: oxide_vcs::LocalChanges::Discard,
                     ..req
                 };
-                self.ask_branch(
-                    tree,
-                    &format!("{} Checkout Problem", self.git.system()),
-                    &message,
-                    &["Smart Checkout", "Force Checkout", "Don't Checkout"],
-                    vec![
-                        BranchAnswer::Checkout(smart),
-                        BranchAnswer::Checkout(force),
-                        BranchAnswer::Nothing,
-                    ],
-                );
+                let mut buttons = vec!["Smart Checkout", "Force Checkout", "Don't Checkout"];
+                let mut answers = vec![
+                    BranchAnswer::Checkout(smart),
+                    BranchAnswer::Checkout(force),
+                    BranchAnswer::Nothing,
+                ];
+                if !smart_too {
+                    // First is what Return does: nothing lost.
+                    buttons = vec!["Don't Checkout", "Force Checkout"];
+                    answers.remove(0);
+                    answers.reverse();
+                }
+                let title = format!("{} Checkout Problem", self.git.system());
+                self.ask_branch(tree, &title, &message, &buttons, answers);
             }
             Ok(Checkout::LocalAhead { local }) => {
                 let message = format!(
@@ -33845,6 +33865,10 @@ impl Workbench {
     /// Merge or rebase, as Update Project's dialog last said.
     fn update_method(&self) -> oxide_vcs::UpdateMethod {
         use oxide_vcs::UpdateMethod;
+        // The setting is Git's.
+        if self.git.only_shared() {
+            return UpdateMethod::Merge;
+        }
         match self.settings.text("git.update_method").as_str() {
             "rebase" => UpdateMethod::Rebase,
             _ => UpdateMethod::Merge,
@@ -33853,7 +33877,8 @@ impl Workbench {
 
     /// The update itself, off the UI thread.
     fn start_update(&mut self, tree: &mut WidgetTree) {
-        let shelf = (self.settings.text("git.update_save") == "shelve")
+        let shelve = self.settings.text("git.update_save") == "shelve";
+        let shelf = (shelve && !self.git.only_shared())
             .then(|| self.shelf_store.clone())
             .flatten();
         self.save_everything(tree);
