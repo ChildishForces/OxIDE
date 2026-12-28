@@ -304,25 +304,12 @@ impl LineHistory for Repo {
 }
 
 impl Annotations for Repo {
-    /// With gitoxide, in this process: `annotate` runs git.
+    /// Left out of the Git console: every open file is blamed.
     fn latest(&self, path: &Path) -> Result<LineCommits, String> {
-        let mut found = LineCommits::default();
-        for range in self.blame(path)? {
-            let known = found.commits.iter().position(|c| c.id == range.commit);
-            let commit = known.unwrap_or_else(|| {
-                let commit = self.commit(&range.commit);
-                found.commits.push(commit.unwrap_or_else(|_| Commit {
-                    id: range.commit.clone(),
-                    ..Default::default()
-                }));
-                found.commits.len() - 1
-            });
-            if found.lines.len() < range.lines.end {
-                found.lines.resize(range.lines.end, 0);
-            }
-            found.lines[range.lines].fill(commit);
-        }
-        Ok(found)
+        let options = BlameOptions::default();
+        Ok(self
+            .blamed(path, &Revision::Current, &options, false)?
+            .into())
     }
 
     fn annotate(
@@ -331,8 +318,27 @@ impl Annotations for Repo {
         at: &Revision,
         options: &BlameOptions,
     ) -> Result<Blame, String> {
+        self.blamed(path, at, options, true)
+    }
+}
+
+impl Repo {
+    fn blamed(
+        &self,
+        path: &Path,
+        at: &Revision,
+        options: &BlameOptions,
+        asked: bool,
+    ) -> Result<Blame, String> {
         let rel = self.rela(path).ok_or(OUTSIDE)?;
-        blame::blame(&self.root, Some(name(at)), &rel, options)
+        let mut blame = blame::blame(&self.root, Some(name(at)), &rel, options, asked)?;
+        // Blame gives a message's first line only.
+        for commit in &mut blame.commits {
+            if let Ok(full) = self.commit(&commit.id) {
+                commit.message = full.message;
+            }
+        }
+        Ok(blame)
     }
 }
 
@@ -538,7 +544,7 @@ mod tests {
         g(&["mv", "a.txt", "src/c.txt"]);
         g(&["commit", "-qm", "Rename"]);
         std::fs::write(&c, "one\nTWO\nthree\n").unwrap();
-        g(&["commit", "-qam", "Change"]);
+        g(&["commit", "-qam", "Change\n\nWhy"]);
         std::fs::write(&c, "zero\none\nTWO\nthree\n").unwrap();
 
         let log = repo.log(10).unwrap();
@@ -588,7 +594,9 @@ mod tests {
             .iter()
             .map(|&i| latest.commits[i].summary.as_str())
             .collect();
-        assert_eq!((who.len(), who[1]), (3, "Change"));
+        // Through the rename, as the full blame says.
+        assert_eq!(who, ["First", "Change", "First"]);
+        assert_eq!(latest.commit(1).unwrap().message, "Change\n\nWhy");
         let options = BlameOptions::default();
         let full = blame.annotate(&c, &Revision::Current, &options).unwrap();
         let changed = full.lines[1].commit;
