@@ -132,7 +132,6 @@ Low gaps placed here by S19 (D-918):
 
 OxIDE has to support version control systems other than Git (maintainer, D-1798453037). [ADR 0027](docs/adr/0027-version-control-providers.md) has the design and the rules; the items are in order, each its own PR. Up to the Lore provider they change nothing a user sees, and Git's tests and timings hold before and after.
 
-- [ ] **`oxide-vcs`:** the shared types and traits, with Git behind status and a file's text at a revision (the Project view's colors, the gutter, diffs).
 - [ ] **Committing:** commit and revert behind the interface, with partial commits and the staging area as optional parts.
 - [ ] **History:** the log, a commit's files, file history and blame.
 - [ ] **Branches and remotes:** branches, update, push, merging and conflicts.

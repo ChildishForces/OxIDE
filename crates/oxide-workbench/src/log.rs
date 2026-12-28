@@ -1791,9 +1791,9 @@ pub fn changes_tree(
         for (k, name, path) in files {
             let id = add(out, parent, name.clone(), false);
             let kind = match k {
-                'A' => oxide_git::StatusKind::Added,
-                'D' => oxide_git::StatusKind::Deleted,
-                _ => oxide_git::StatusKind::Modified,
+                'A' => oxide_vcs::StatusKind::Added,
+                'D' => oxide_vcs::StatusKind::Deleted,
+                _ => oxide_vcs::StatusKind::Modified,
             };
             out.icons[id as usize] = Some(icon_for(&name));
             out.spans[id as usize] = Some(vec![(

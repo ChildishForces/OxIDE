@@ -6,8 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::StatusKind;
 use crate::cli::{CommitOptions, git};
+use oxide_vcs::StatusKind;
 
 /// A file's state: what's staged (index against `HEAD`), what isn't
 /// (working tree against the index), or untracked or unmerged.

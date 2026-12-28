@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{FileStatus, StatusKind};
+use oxide_vcs::{FileStatus, StatusKind};
 
 /// Run `git args…` in `root`. `Ok` with its output (stdout then stderr)
 /// if it succeeded, else `Err` with its error output.

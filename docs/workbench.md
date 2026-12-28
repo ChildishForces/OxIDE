@@ -427,7 +427,7 @@ A hairline (`theme::SHELL`) separates the gutter from the code: the gutter's las
 
 ## Git (ADR 0007, D-151 to D-153)
 
-`oxide-git` reads the repository with gitoxide and writes through the user's `git`; the workbench's `git.rs` runs reads on a `git-reader` thread and each write on a thread of its own, applying results on the UI thread.
+`oxide-git` reads the repository with gitoxide and writes through the user's `git`; the workbench's `git.rs` runs reads on a `git-reader` thread and each write on a thread of its own, applying results on the UI thread. Status and files' texts come through `oxide_vcs::Repository` (ADR 0027), which `oxide_git::Repo` implements, so another system can answer them; the rest is Git's own.
 
 **The Services window (D-896):** `services_window.rs`, at the bottom on ⌘8. Profiles contribute `ServiceProvider`s (`Contributions::services`; parked with their tasks in `apply_profiles`). `Services::sync`, called each frame from `run_tasks`, starts them, takes their nodes, runs their actions from the toolbar, menu and double-click, shows a node's details as tabs (a log, text, a table, or a message: a heading, wrapped text, buttons that perform the node's actions and a monospace detail, for a connection that failed; D-1055), and passes their `ServiceRequest`s to the workbench (a terminal running a program, a file, a notice, the clipboard, a settings page). A profile that's `always()` is active wherever it detects its tool, out of the picker (Docker's, in `oxide-lang-docker`'s tooling).
 

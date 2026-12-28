@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use oxide_editor::EditorView;
-use oxide_git::{FileStatus, StatusKind};
 use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{
@@ -21,6 +20,7 @@ use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree, actions,
 };
 use oxide_ui::theme;
+use oxide_vcs::{FileStatus, StatusKind};
 
 use crate::{Anchor, ToolWindow};
 

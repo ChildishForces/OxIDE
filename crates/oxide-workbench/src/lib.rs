@@ -3894,7 +3894,7 @@ enum AskKind {
     Launcher(Rc<RefCell<String>>),
     /// Rollback (S19): each repository's files; the toggle is "Delete
     /// local copies of added files".
-    Rollback(Vec<(PathBuf, Vec<oxide_git::FileStatus>)>),
+    Rollback(Vec<(PathBuf, Vec<oxide_vcs::FileStatus>)>),
 }
 
 /// One of S19's questions while it's open: its dialog, the button
@@ -8747,7 +8747,7 @@ impl Workbench {
                     p.is_dir()
                         || matches!(
                             self.git.status.get(p),
-                            Some(oxide_git::StatusKind::Untracked)
+                            Some(oxide_vcs::StatusKind::Untracked)
                         )
                         || self.git_ignored(p)
                 };
@@ -23450,7 +23450,8 @@ impl Workbench {
         paths.sort();
         paths.dedup();
         // Files or Git's own state changed: status again (D-152).
-        self.git.refresh();
+        self.git
+            .refresh_changed(oxide_vcs::Changed::Paths(paths.clone()));
         if let Some(index) = &self.index {
             index.changed(paths.clone());
         }
@@ -25585,7 +25586,7 @@ impl Workbench {
                             if delete {
                                 for f in files
                                     .iter()
-                                    .filter(|f| f.kind == oxide_git::StatusKind::Added)
+                                    .filter(|f| f.kind == oxide_vcs::StatusKind::Added)
                                 {
                                     let _ = std::fs::remove_file(&f.path);
                                 }
@@ -28746,7 +28747,7 @@ impl Workbench {
                 commit::Request::Options => self.show_commit_options(tree),
                 // A conflicted file opens in the merge view (D-308).
                 commit::Request::Diff(p)
-                    if self.git.status.get(&p) == Some(&oxide_git::StatusKind::Conflicted) =>
+                    if self.git.status.get(&p) == Some(&oxide_vcs::StatusKind::Conflicted) =>
                 {
                     self.show_merge(tree, &p);
                 }
@@ -28759,7 +28760,7 @@ impl Workbench {
                         .git
                         .status
                         .iter()
-                        .filter(|(_, k)| **k != oxide_git::StatusKind::Conflicted)
+                        .filter(|(_, k)| **k != oxide_vcs::StatusKind::Conflicted)
                         .map(|(p, _)| p.clone())
                         .collect();
                     files.sort();
@@ -28784,7 +28785,7 @@ impl Workbench {
                                 .to_string()
                         })
                         .collect();
-                    let mut by_root: Vec<(PathBuf, Vec<oxide_git::FileStatus>)> = Vec::new();
+                    let mut by_root: Vec<(PathBuf, Vec<oxide_vcs::FileStatus>)> = Vec::new();
                     for f in files {
                         let Some(root) = self.git.root_of(&f.path) else {
                             continue;
@@ -29519,7 +29520,7 @@ impl Workbench {
     fn blamable(&self, path: &Path) -> bool {
         !matches!(
             self.git.status.get(path),
-            Some(oxide_git::StatusKind::Added | oxide_git::StatusKind::Untracked)
+            Some(oxide_vcs::StatusKind::Added | oxide_vcs::StatusKind::Untracked)
         ) && !self.git_ignored(path)
     }
 
@@ -30380,7 +30381,7 @@ impl Workbench {
             .git
             .status
             .values()
-            .any(|k| *k == oxide_git::StatusKind::Conflicted);
+            .any(|k| *k == oxide_vcs::StatusKind::Conflicted);
         let outcomes = p.sync(tree, &branches, &mut self.branch_memory, conflicts);
         for o in outcomes {
             self.branch_outcome(tree, o);
@@ -40805,9 +40806,9 @@ but your token has only been granted the: ['repo'] scopes."
         wb.perform_action_without_cx(&mut tree, &GIT_COMMIT);
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         let (a, b) = (a.canonicalize().unwrap(), b.canonicalize().unwrap());
-        let status = |p: &PathBuf| oxide_git::FileStatus {
+        let status = |p: &PathBuf| oxide_vcs::FileStatus {
             path: p.clone(),
-            kind: oxide_git::StatusKind::Modified,
+            kind: oxide_vcs::StatusKind::Modified,
         };
         wb.commit.set_status(&mut tree, &[status(&a), status(&b)]);
         wb.agent_commit_message(
@@ -40959,9 +40960,9 @@ but your token has only been granted the: ['repo'] scopes."
         let a = a.canonicalize().unwrap();
         wb.commit.set_status(
             &mut tree,
-            &[oxide_git::FileStatus {
+            &[oxide_vcs::FileStatus {
                 path: a.clone(),
-                kind: oxide_git::StatusKind::Modified,
+                kind: oxide_vcs::StatusKind::Modified,
             }],
         );
         // The commit diff, against HEAD: two changes, each with a checkbox.
@@ -44103,7 +44104,7 @@ but your token has only been granted the: ['repo'] scopes."
         // An ignored file: confirmed first, then forced.
         wb.git
             .status
-            .insert(dir.join("x.log"), oxide_git::StatusKind::Ignored);
+            .insert(dir.join("x.log"), oxide_vcs::StatusKind::Ignored);
         wb.git_add(&mut tree, vec![dir.join("x.log")]);
         assert!(matches!(
             wb.git_asking,
@@ -44405,11 +44406,11 @@ but your token has only been granted the: ['repo'] scopes."
             action: Action::new("x.load"),
         });
         let files = ["app/src/a.rs", "app/src/b.rs", "docs/c.md"];
-        let st: Vec<oxide_git::FileStatus> = files
+        let st: Vec<oxide_vcs::FileStatus> = files
             .iter()
-            .map(|f| oxide_git::FileStatus {
+            .map(|f| oxide_vcs::FileStatus {
                 path: dir.join(f),
-                kind: oxide_git::StatusKind::Modified,
+                kind: oxide_vcs::StatusKind::Modified,
             })
             .collect();
         for f in &st {
@@ -44720,9 +44721,9 @@ but your token has only been granted the: ['repo'] scopes."
         );
         let tw = Action::new("toolwindow.commit");
         wb.show_tool_window(&mut tree, &tw, true);
-        let st = |n: &str| oxide_git::FileStatus {
+        let st = |n: &str| oxide_vcs::FileStatus {
             path: dir.join(n),
-            kind: oxide_git::StatusKind::Modified,
+            kind: oxide_vcs::StatusKind::Modified,
         };
         wb.commit.set_status(&mut tree, &[st("a.txt"), st("b.txt")]);
         assert_eq!(
@@ -45469,7 +45470,7 @@ but your token has only been granted the: ['repo'] scopes."
         // ⌃Space: the changed files' names.
         wb.git
             .status
-            .insert(dir.join("src/thing.rs"), oxide_git::StatusKind::Modified);
+            .insert(dir.join("src/thing.rs"), oxide_vcs::StatusKind::Modified);
         wb.commit.set_message(&mut tree, "fix thi");
         if let Some(e) = tree.get_mut_quiet::<EditorView>(id) {
             e.buffer.set_caret(7, false);
