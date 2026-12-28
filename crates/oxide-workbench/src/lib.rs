@@ -41,6 +41,7 @@ mod bulb;
 mod calc;
 mod call_hierarchy;
 mod change_signature;
+mod change_view;
 mod code_vision;
 pub mod color_scheme;
 pub mod color_scheme_page;
@@ -2867,7 +2868,9 @@ pub struct Workbench {
     partials: std::collections::HashMap<PathBuf, diff::PartialChecks>,
     partials_shown: Option<u64>,
     /// The Commit window's layout the windows were last set up for.
-    layout_shown: Option<commit::Layout>,
+    layout_shown: (commit::Layout, Option<PathBuf>),
+    /// The current change the Commit window shows.
+    change_shown: change_view::Shown,
     /// The staging area's files (D-655): staged and unstaged.
     stage_entries: Vec<oxide_vcs::StageEntry>,
     /// The branch the Push dialog is for (`None`: the current one).
@@ -4151,6 +4154,22 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (builds::STOP_BUILD, "Stop Build"),
         (GIT_SHOW_DIFF, "Show Diff"),
         (vcs_choice::CHOOSE, "Choose Version Control System…"),
+        (
+            change_view::Step::New.action(),
+            change_view::Step::New.long_title(),
+        ),
+        (
+            change_view::Step::Describe.action(),
+            change_view::Step::Describe.long_title(),
+        ),
+        (
+            change_view::Step::Split.action(),
+            change_view::Step::Split.long_title(),
+        ),
+        (
+            change_view::Step::Squash.action(),
+            change_view::Step::Squash.long_title(),
+        ),
         (vcs_locks::LOCK, "Lock"),
         (vcs_locks::UNLOCK, "Unlock"),
         (GIT_SHOW_HISTORY, "Show History"),
@@ -5275,7 +5294,8 @@ impl Workbench {
             committing: None,
             partials: Default::default(),
             partials_shown: None,
-            layout_shown: None,
+            layout_shown: Default::default(),
+            change_shown: Default::default(),
             stage_entries: Vec::new(),
             push_local: None,
             rerun_ask_name: None,
@@ -25509,7 +25529,9 @@ impl Workbench {
             self.show_ctx_menu(tree, entries, vec![CtxAct::Action(GIT_INIT)], at);
             return;
         }
-        let groups: [&[Action]; 4] = [
+        let steps = change_view::STEPS.map(change_view::Step::action);
+        let groups: [&[Action]; 5] = [
+            &steps,
             &[
                 GIT_COMMIT,
                 GIT_PUSH,
@@ -27127,6 +27149,12 @@ impl Workbench {
                     self.apply_git_colors(tree);
                     // The staging area's view has its own (D-655).
                     if !self.staging_on() {
+                        let files = match self.git.working.is_empty() {
+                            true => files,
+                            false => self.listed_files(),
+                        };
+                        // As its layout groups them.
+                        self.sync_commit_layout(tree);
                         self.commit.set_status(tree, &files);
                     }
                     self.branch_now(tree);
@@ -27681,7 +27709,8 @@ impl Workbench {
                 git::Done::RootStatus(..)
                 | git::Done::RootIgnored(..)
                 | git::Done::RootLog(..)
-                | git::Done::RootStageStatus(..) => {}
+                | git::Done::RootStageStatus(..)
+                | git::Done::Working(..) => {}
                 git::Done::Updated(result) => {
                     let conflicts = result
                         .as_ref()
@@ -27793,8 +27822,16 @@ impl Workbench {
                     self.pushed(tree, result, request);
                 }
                 git::Done::Op(title, result) => {
+                    let step = self.step_ended(&title, result.is_ok());
+                    let finished = matches!(
+                        step,
+                        Some(change_view::Step::New | change_view::Step::Split)
+                    );
+                    if finished {
+                        self.after_commit();
+                    }
                     // The commit's advanced checks, after it (D-652).
-                    if title.starts_with("Commit")
+                    if (finished || title.starts_with("Commit"))
                         && result.is_ok()
                         && let Some((files, base)) = self.committed()
                     {
@@ -27828,7 +27865,10 @@ impl Workbench {
                         } else {
                             self.commit_template.clone().unwrap_or_default()
                         };
-                        self.commit.committed(tree, &next);
+                        // The box has the current change's description.
+                        if self.commit_layout() != commit::Layout::Change {
+                            self.commit.committed(tree, &next);
+                        }
                     }
                     // Commit and Push (D-650): on to the push.
                     if title == "Commit and Push"
@@ -28237,6 +28277,7 @@ impl Workbench {
                                 push: false,
                                 parts: vec![(path, only)],
                                 stage: None,
+                                step: None,
                             },
                         );
                     }
@@ -28567,12 +28608,20 @@ impl Workbench {
             self.notice = Some("There's no Git repository".into());
             return;
         }
-        let Some((files, _, _)) = self.commit.commit_input(tree) else {
+        let Some((mut files, _, _)) = self.commit.commit_input(tree) else {
+            return;
+        };
+        // A current change is described whole, unless some is ticked.
+        let change = self.change_root();
+        if change.is_some() && files.is_empty() {
+            files = self.listed_files().into_iter().map(|f| f.path).collect();
+        }
+        let Some(root) = change.or_else(|| self.git.primary_root()) else {
             return;
         };
         // The files are read off the UI thread; the agent's asked when
         // the diff comes back.
-        self.git.spawn_primary(move |repo| {
+        self.git.spawn_repo(&root, move |repo| {
             let diff = files
                 .iter()
                 .map(|p| {
@@ -28598,7 +28647,8 @@ impl Workbench {
         let action = oxide_ui::kit::Action(format!("toolwindow.{}", "commit").into());
         self.show_tool_window(tree, &action, false);
         self.commit.set_message(tree, message);
-        if !files.is_empty() {
+        // With a current change, ticks are for splitting it.
+        if !files.is_empty() && self.change_root().is_none() {
             self.commit.check_only(tree, files);
         }
         self.notice = Some("The agent wrote a commit message".into());
@@ -28608,12 +28658,14 @@ impl Workbench {
     fn run_commit(&mut self, tree: &mut WidgetTree) {
         self.sync_partials(tree);
         self.sync_commit_layout(tree);
+        self.sync_change(tree);
         self.run_stage_arrows(tree);
         for r in self.commit.take(tree) {
             match r {
                 commit::Request::Refresh => self.git.refresh(),
                 commit::Request::Init => self.git.init(),
                 commit::Request::ShowIgnored(on) => self.set_show_ignored(tree, on),
+                commit::Request::Change(step) => self.change_step(tree, step),
                 commit::Request::ViewOptions => self.show_commit_view_options(tree),
                 commit::Request::ResolveConflicts => self.open_conflicts(),
                 commit::Request::AbortOperation => {
@@ -28778,6 +28830,7 @@ impl Workbench {
                                 push,
                                 parts: Vec::new(),
                                 stage: Some(all),
+                                step: None,
                             },
                         );
                         continue;
@@ -28793,13 +28846,7 @@ impl Workbench {
                     // What the checks see is what's on disk: save first.
                     self.save_everything(tree);
                     // What's ticked of partly ticked files (D-653).
-                    let parts = files
-                        .iter()
-                        .filter_map(|f| {
-                            let sel = self.partials.get(f)?.selection.borrow().clone();
-                            (!sel.is_empty()).then(|| (f.clone(), sel))
-                        })
-                        .collect();
+                    let parts = self.ticked_parts(&files);
                     // The checks (D-652), then the commit.
                     self.start_commit(
                         tree,
@@ -28811,6 +28858,7 @@ impl Workbench {
                             push,
                             parts,
                             stage: None,
+                            step: None,
                         },
                     );
                 }
@@ -36727,6 +36775,8 @@ impl Workbench {
             self.open_conflicts();
         } else if *action == notifications::CLEAR_ALL {
             self.notifications.store.borrow_mut().clear();
+        } else if let Some(step) = change_view::Step::of(action) {
+            self.change_step(tree, step);
         } else if *action == vcs_choice::CHOOSE {
             self.show_systems(tree);
         } else if *action == GIT_GO_TO_REF {
@@ -37871,6 +37921,7 @@ impl WindowDelegate for Workbench {
             // Offered only with a system that locks files, or another to
             // choose (`vcs_offers`).
             || [vcs_locks::LOCK, vcs_locks::UNLOCK, vcs_choice::CHOOSE].contains(action)
+            || change_view::Step::of(action).is_some()
             || (self.git.vcs().is_some()
                 && [
                     GIT_FETCH,
@@ -40302,6 +40353,7 @@ but your token has only been granted the: ['repo'] scopes."
             push: false,
             parts: Vec::new(),
             stage: None,
+            step: None,
         };
         // Started, its end awaited; it fails: the commit waits, asked.
         wb.start_commit(&mut tree, req.clone());
@@ -40393,6 +40445,7 @@ but your token has only been granted the: ['repo'] scopes."
             push: false,
             parts: Vec::new(),
             stage: None,
+            step: None,
         };
         let wait = |until: &mut dyn FnMut() -> bool| {
             for _ in 0..400 {
@@ -40512,6 +40565,7 @@ but your token has only been granted the: ['repo'] scopes."
             push: false,
             parts: Vec::new(),
             stage: None,
+            step: None,
         };
         wb.start_commit(&mut tree, req);
         assert!(wb.check_run.is_some());
@@ -40579,6 +40633,7 @@ but your token has only been granted the: ['repo'] scopes."
                 push: false,
                 parts: Vec::new(),
                 stage: None,
+                step: None,
             },
         );
         pump(&mut wb, &mut tree, &|wb| {
@@ -40635,6 +40690,7 @@ but your token has only been granted the: ['repo'] scopes."
             push: false,
             parts: Vec::new(),
             stage: None,
+            step: None,
         };
         for (answer, committed) in [(1, false), (0, true)] {
             wb.start_commit(&mut tree, four.clone());
@@ -42357,6 +42413,7 @@ but your token has only been granted the: ['repo'] scopes."
                 push: false,
                 parts: Vec::new(),
                 stage: None,
+                step: None,
             },
         );
         let subject = |d: &Path| oxide_git::cli::git(d, &["log", "-1", "--format=%s"]).unwrap();
@@ -42405,6 +42462,7 @@ but your token has only been granted the: ['repo'] scopes."
                 push: false,
                 parts: Vec::new(),
                 stage: Some(false),
+                step: None,
             },
         );
         wait(&mut wb, &mut tree, &|_| {
@@ -44529,6 +44587,7 @@ but your token has only been granted the: ['repo'] scopes."
             push: false,
             parts: Vec::new(),
             stage: None,
+            step: None,
         };
         wb.start_commit(&mut tree, req);
         assert_eq!(

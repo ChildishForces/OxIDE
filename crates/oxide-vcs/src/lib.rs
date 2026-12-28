@@ -15,6 +15,7 @@ mod history;
 pub mod locks;
 pub mod merge;
 mod remote;
+mod working;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -35,6 +36,7 @@ pub use history::{
 pub use remote::{
     PushError, PushInfo, PushRequest, Remote, TagMode, UpdateMethod, UpdateOptions, Updated,
 };
+pub use working::{Change, Parent, Part, WorkingChange};
 
 /// A changed file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,7 +111,8 @@ pub struct Status {
 /// A revision to read a file at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Revision {
-    /// The one the working files are compared with (Git's `HEAD`).
+    /// The one the working files are compared with (Git's `HEAD`; the change
+    /// before the current one, with a [`WorkingChange`]).
     Current,
     /// By its id, or another name the system has for it: a branch, a tag.
     Id(String),
@@ -383,6 +386,12 @@ pub trait Repository: Send + Sync {
 
     /// Files held for one person at a time, if the system has that.
     fn locks(&self) -> Option<&dyn locks::Locks> {
+        None
+    }
+
+    /// The change the working files are part of, if the system works that
+    /// way.
+    fn working_change(&self) -> Option<&dyn WorkingChange> {
         None
     }
 }

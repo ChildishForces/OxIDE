@@ -232,6 +232,23 @@ A file with both staged and unstaged changes is in both groups.
 
 **Commit** commits what's staged. With nothing staged it reads **Commit All** and commits every change to tracked files. Turn that off with **Commit All when Nothing Is Staged**, also under Git; then it says "Stage files to commit".
 
+### A current change
+
+In some version control systems, your files are always part of a **current change**. There's nothing to commit: you describe the change, then start a new one on top of it. In a repository like that, the Commit tool window shows the current change. The line over the message box has its id and the change it's on, and the box has its description.
+
+Its files are in two groups, **Changes** and **New Files**. All of them are in the change already. The checkboxes only say what **Split** and **Squash** take, so none is ticked to start with.
+
+- **New Change** ({{action:vcs.newChange}}) gives the change the description in the box and starts a new, empty one on it. The description can be empty.
+- **Describe** ({{action:vcs.describeChange}}) saves the description and leaves you in the same change.
+- **Split** ({{action:vcs.splitChange}}) makes the ticked files a change of their own, before the current one, described by the text in the box. The rest stays in the current change. If the box still had the current change's description, that goes with the part split off, and the rest has none until you write one.
+- **Squash** ({{action:vcs.squashChange}}) moves the ticked files into the change before this one. With nothing ticked, it moves everything and adds this change's description to that one's. It's refused for a merge, and when the change before can't be rewritten.
+
+To split or squash only some of a file's lines, untick the others in its diff, as in [Committing part of a file](#committing-part-of-a-file). **New Change** and **Split** run the [commit checks](#commit-checks) first.
+
+If the window is too narrow for all four buttons, the others are still in the version control menu. With several repositories, the window shows the change of the one the file you're editing is in.
+
+What you type isn't lost. If the description changes elsewhere, your text stays in the box. If another change becomes current, your text goes to **Commit Message History**.
+
 ### Rolling back changes
 
 Select a file and click **Rollback** to undo its changes and put it back as it was in the last commit. With no file selected, Rollback undoes the ticked files. A dialog lists the files first; **Delete local copies of added files** also deletes the files you'd added (rather than only unstaging them).

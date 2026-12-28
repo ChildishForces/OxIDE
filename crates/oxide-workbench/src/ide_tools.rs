@@ -343,6 +343,7 @@ pub const ASKS_FIRST: &[&str] = &[
     "push_branch",
     "create_pull_request",
     "vcs_commit",
+    "vcs_change",
     "vcs_stage",
     "vcs_rollback",
     "vcs_update",

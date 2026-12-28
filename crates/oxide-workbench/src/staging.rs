@@ -60,9 +60,13 @@ pub(crate) fn index_writes()
 }
 
 impl Workbench {
-    /// What the Commit window shows: the staging area where it's turned on
-    /// and the system has one, else the changelists.
+    /// What the Commit window shows: the current change of a repository
+    /// that has one, the staging area where it's turned on and the system
+    /// has one, else the changelists.
     pub(crate) fn commit_layout(&self) -> Layout {
+        if self.change_root().is_some() {
+            return Layout::Change;
+        }
         let staging = self.settings.bool("git.staging_area");
         match staging && self.vcs_offers(&crate::STAGE_ALL) {
             true => Layout::StagingArea,
@@ -77,10 +81,16 @@ impl Workbench {
 
     /// Each frame: the Commit window and the markers follow the setting.
     pub(crate) fn sync_commit_layout(&mut self, tree: &mut WidgetTree) {
-        let layout = self.commit_layout();
+        let (layout, root) = (self.commit_layout(), self.change_root());
         // The list starts as the changelists: nothing to change then.
-        let was = self.layout_shown.replace(layout);
-        if was.unwrap_or_default() == layout {
+        if self.layout_shown == (layout, root.clone()) {
+            return;
+        }
+        let (was, _) = std::mem::replace(&mut self.layout_shown, (layout, root));
+        // Another repository's change.
+        if was == layout {
+            let files = self.listed_files();
+            self.commit.set_status(tree, &files);
             return;
         }
         let on = layout == Layout::StagingArea;
@@ -91,16 +101,7 @@ impl Workbench {
         if !on {
             self.stage_entries.clear();
             // The checkboxes' list, from the status as it is.
-            let mut files: Vec<oxide_vcs::FileStatus> = self
-                .git
-                .status
-                .iter()
-                .map(|(p, k)| oxide_vcs::FileStatus {
-                    path: p.clone(),
-                    kind: *k,
-                })
-                .collect();
-            files.sort_by(|a, b| a.path.cmp(&b.path));
+            let files = self.listed_files();
             self.commit.set_status(tree, &files);
         }
         self.commit.set_commit_label(tree, "Commit");

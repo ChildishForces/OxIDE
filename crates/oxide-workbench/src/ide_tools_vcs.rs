@@ -19,13 +19,14 @@ use oxide_vcs::locks::Owner;
 use oxide_vcs::merge::{Conflict, Resolution};
 use oxide_vcs::{
     BlameOptions, BranchOps, Changed, Commit, CommitOptions, Content, FileStatus, LocalChanges,
-    LogQuery, NewBranch, Operation, Repository, Revision, StatusKind, Target, UpdateMethod,
+    LogQuery, NewBranch, Operation, Part, Repository, Revision, StatusKind, Target, UpdateMethod,
     UpdateOptions, When,
 };
 use serde_json::{Value, json};
 
 use crate::Workbench;
 use crate::agent_tools::{ToolCall, text};
+use crate::change_view;
 use crate::git;
 use crate::ide_tools_git::GitPlan;
 
@@ -187,6 +188,16 @@ pub fn tools() -> Vec<Value> {
                 "author": s("Another author: `Name <email>`."),
             }),
             &["message"],
+        ),
+        tool(
+            "vcs_change",
+            "In a system whose files are always part of a current change (get_repositories gives it as `change`; there, vcs_commit splits files off it): describe it, start a new one on it, or squash it into the one before. The user is asked first.",
+            json!({
+                "action": one_of(&["describe", "new", "squash"], "Give the current change a description; describe it and start a new, empty one; or move its files into the change before it."),
+                "description": s("describe: required. new: the finished change's (default: the one it has). squash: the change before's, after (default: its own, and the current one's when all of it goes)."),
+                "files": list("squash: only these files (default: all)."),
+            }),
+            &["action"],
         ),
         tool(
             "vcs_stage",
@@ -364,6 +375,7 @@ fn offers(repo: &dyn Repository, name: &str) -> bool {
         "vcs_annotate" => repo.annotations().is_some(),
         "vcs_stage" => repo.index().is_some(),
         "vcs_locks" | "vcs_lock" => repo.locks().is_some(),
+        "vcs_change" => repo.working_change().is_some(),
         "vcs_merge"
         | "vcs_rebase"
         | "vcs_apply_commits"
@@ -401,12 +413,18 @@ pub(crate) fn repositories(all: &[Arc<dyn Repository>]) -> Value {
         let stopped = repo.merging().and_then(|m| m.stopped());
         let remotes = repo.remote().and_then(|r| r.addresses().ok());
         let remotes = remotes.unwrap_or_default().into_iter();
+        let change = repo.working_change().and_then(|w| w.current().ok());
+        let change = change.map(|c| {
+            let on = c.parents.iter().map(|p| &p.id).collect::<Vec<_>>();
+            json!({ "id": c.id, "description": c.description, "on": on })
+        });
         json!({
             "root": repo.root().display().to_string(),
             "vcs": repo.system(),
             "active": i == 0,
             "alsoIn": crate::vcs_choice::also_in(repo.root(), repo.system()),
             "branch": branches.map(|b| b.current.unwrap_or_else(|| "none (detached)".into())),
+            "change": change,
             "stoppedOperation": stopped.map(Operation::word),
             "remotes": remotes.map(|(name, url)| format!("{name} {url}")).collect::<Vec<_>>(),
             "tools": offered(&**repo),
@@ -445,6 +463,12 @@ fn status_of(repo: &dyn Repository, project: &Path, out: &mut String) -> Result<
     }
     if let Some(op) = repo.merging().and_then(|m| m.stopped()) {
         *out += &format!("Stopped part way: {} (see vcs_conflicts)\n", op.word());
+    }
+    if let Some(working) = repo.working_change() {
+        let change = working.current()?;
+        let described = change.description.lines().next();
+        let described = described.unwrap_or("(no description)");
+        *out += &format!("Current change {}: {described}\n", change.id);
     }
     if files.is_empty() {
         *out += "Nothing changed: the working tree is clean.\n";
@@ -506,6 +530,11 @@ pub(crate) enum Act {
         options: CommitOptions,
     },
     Stage(Vec<PathBuf>, bool),
+    /// The current change: described, finished, or some of it (`None`: all)
+    /// moved into the one before, which gets the text.
+    Describe(String),
+    NewChange(String),
+    SquashChange(Option<Part>, String),
     Rollback(Vec<FileStatus>),
     Update(UpdateMethod),
     UpdateBranch(String),
@@ -1203,6 +1232,57 @@ impl Ask {
                     act,
                 )
             }
+            "vcs_change" => {
+                let working = change_view::working(repo)?;
+                let change = working.current()?;
+                let given = self.s("description").trim_end().to_string();
+                let first = change.description.lines().next().unwrap_or_default();
+                row("Change", format!("{} {first}", change.short_id()));
+                match action {
+                    "describe" if given.is_empty() => {
+                        return Err("Give the change a description (`description`).".into());
+                    }
+                    "describe" => {
+                        row("Description", given.clone());
+                        ("describe the current change", Act::Describe(given))
+                    }
+                    "new" => {
+                        let text = match given.is_empty() {
+                            true => change.description,
+                            false => given,
+                        };
+                        row("Description", text.clone());
+                        ("start a new change", Act::NewChange(text))
+                    }
+                    "squash" => {
+                        let into = change.squashes_into()?;
+                        let files = self.files()?;
+                        let text = match (given.is_empty(), files.is_empty()) {
+                            (false, _) => given,
+                            (true, true) => into.described_with(&change.description),
+                            (true, false) => into.description.clone(),
+                        };
+                        let taken = match files.is_empty() {
+                            true => git::changes(repo, &Changed::Everything)?.files,
+                            false => self.changed(&files)?,
+                        };
+                        if taken.is_empty() {
+                            return Err("There are no changes to squash.".into());
+                        }
+                        row("Files", status_row(&taken));
+                        row("Description after", text.clone());
+                        let part = (!files.is_empty()).then(|| Part {
+                            whole: files,
+                            texts: Vec::new(),
+                        });
+                        (
+                            "squash into the change before",
+                            Act::SquashChange(part, text),
+                        )
+                    }
+                    _ => return odd(),
+                }
+            }
             "vcs_stage" => {
                 let files = self.some_files()?;
                 row("Files", file_row(&files));
@@ -1653,6 +1733,9 @@ impl Act {
         match self {
             Act::Init => (CHANGE, "Create Repository"),
             Act::Commit { .. } => (CHANGE, "Commit"),
+            Act::Describe(_) => (CHANGE, "Describe"),
+            Act::NewChange(_) => (CHANGE, "New Change"),
+            Act::SquashChange(..) => (CHANGE, "Squash"),
             Act::Stage(_, true) => (CHANGE, "Stage"),
             Act::Stage(_, false) => (CHANGE, "Unstage"),
             Act::Rollback(_) => (CHANGE, "Rollback"),
@@ -1709,6 +1792,19 @@ impl Act {
                 let id = repo.log_of(&Revision::Current, None, 1)?;
                 let id = id.first().map(|c| c.id.as_str()).unwrap_or_default();
                 Ok(format!("Committed {id}\n{}", made.said.trim()))
+            }
+            Act::Describe(text) => {
+                let done = change_view::working(repo)?.describe(&text);
+                done.map(|()| "Described.".into())
+            }
+            Act::NewChange(text) => {
+                let working = change_view::working(repo)?;
+                working.start_new(&text)?;
+                Ok(format!("The current change is {}.", working.current()?.id))
+            }
+            Act::SquashChange(part, text) => {
+                let done = change_view::working(repo)?.squash(part.as_ref(), &text);
+                done.map(|()| "Squashed.".into())
             }
             Act::Stage(files, true) => index()?.stage(&files).map(|()| "Staged.".into()),
             Act::Stage(files, false) => index()?.unstage(&files).map(|()| "Unstaged.".into()),
@@ -2463,6 +2559,59 @@ mod tests {
         b.fails("vcs_log", json!({}), "vcs_init");
         b.ok("vcs_init", json!({}));
         assert!(b.dir.join(".git").is_dir());
+    }
+
+    /// The current change, in a system that has one.
+    #[test]
+    fn the_current_change() {
+        let mut b = bench("change");
+        assert!(b.json("get_repositories", json!({}))[0]["change"].is_null());
+        b.fails("vcs_change", json!({ "action": "new" }), "doesn't do that");
+        let told = git::tests::told(&b.dir);
+        *told.change.lock().unwrap() = Some(oxide_vcs::Change {
+            id: "c1".into(),
+            ..Default::default()
+        });
+        told.files
+            .lock()
+            .unwrap()
+            .push(("a.txt", StatusKind::Modified));
+        b.wb.git.set_for_tests(Some(told.clone()));
+        let ok = |b: &mut Bench, a: Value| b.ok("vcs_change", a);
+        b.fails("vcs_change", json!({ "action": "describe" }), "description");
+        b.fails(
+            "vcs_change",
+            json!({ "action": "squash" }),
+            "before this one",
+        );
+        b.fails("vcs_change", json!({ "action": "undo" }), "no action");
+        ok(
+            &mut b,
+            json!({ "action": "describe", "description": "One" }),
+        );
+        assert!(
+            b.ok("git_status", json!({}))
+                .contains("Current change c1: One")
+        );
+        let said = ok(&mut b, json!({ "action": "new" }));
+        assert!(said.contains("c1+"), "{said}");
+        let all = b.json("get_repositories", json!({}));
+        assert_eq!(all[0]["change"]["on"], json!(["c1"]));
+        b.fails("vcs_change", json!({ "action": "squash" }), "no changes");
+        told.files
+            .lock()
+            .unwrap()
+            .push(("a.txt", StatusKind::Modified));
+        ok(&mut b, json!({ "action": "squash", "files": ["a.txt"] }));
+        ok(&mut b, json!({ "action": "squash", "description": "Both" }));
+        let steps = told.steps.lock().unwrap().clone();
+        assert_eq!(
+            steps[steps.len() - 2..],
+            [
+                "squash Some(\"a.txt and 0 partly\") \"One\"",
+                "squash None \"Both\""
+            ]
+        );
     }
 
     /// Locks, in a system that has them.
