@@ -38,6 +38,7 @@ This guide covers OxIDE's version control: Git (the `oxide-git` crate and the wo
 - **`status` alone doesn't look at the disk:** `dirty --check-dirty` the changed paths first. A folder deleted whole is listed as the folder only; a scan of it names its files.
 - **`sync` exits 0 with conflicts and with no server** (`remoteAvailable`), and a merging one forgets which files were changed, so they're marked again.
 - **After a sync, `branch merge resolve mine` and `theirs` are reversed:** `settle` writes the side itself from the `~mine`, `~theirs` and `~base` files, then resolves the path.
+- **`lore branch merge abort` deletes and undoes whatever a scan has marked,** the merge's or not, so `abort` keeps those files aside and puts them back (D-1798489452). Check any other `lore` command that restores files for the same before using it: with new files and unrelated changes on disk, after a scan.
 - **`history` follows first parents only,** and takes whole ids; `graph.rs` walks the rest.
 - **`branch create` works from the current revision only and switches to it.** `branch archive --offline` archives here alone, `--remote` in both. The server's list of branches is about a second behind; `branch info` isn't.
 - **A name starting with `-` needs `./` before it.**
