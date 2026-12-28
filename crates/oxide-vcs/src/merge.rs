@@ -3,8 +3,9 @@
 //! them.
 
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
-use crate::{LineChange, line_changes};
+use crate::{LineChange, Operation, StatusKind, line_changes};
 
 /// A conflicted file's three versions: the common ancestor (empty when
 /// both sides added the file), yours (`:2:`, the branch you're on) and
@@ -220,6 +221,79 @@ pub fn resolve_file(sides: &Sides) -> Option<String> {
     }
     out.push_str(&bl[at..].concat());
     Some(out)
+}
+
+/// What kind of conflict a file is in (D-310): text to merge, one side
+/// deleting what the other changed, or binary (no lines to merge).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Conflict {
+    Text(Sides),
+    /// You deleted it; theirs changed it (their text).
+    DeletedByUs {
+        theirs: String,
+    },
+    /// They deleted it; you changed it (your text).
+    DeletedByThem {
+        ours: String,
+    },
+    Binary,
+}
+
+/// How a conflict without lines to merge is settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    /// Your version.
+    Ours,
+    /// Theirs.
+    Theirs,
+    /// The file deleted.
+    Delete,
+}
+
+/// A file in conflict, and what each side did to it: `Modified`, `Added`
+/// or `Deleted`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflicted {
+    /// Absolute.
+    pub path: PathBuf,
+    pub ours: StatusKind,
+    pub theirs: StatusKind,
+}
+
+/// Operations that stop on conflicts, and what settles them
+/// ([`Repository::merging`]).
+///
+/// [`Repository::merging`]: crate::Repository::merging
+pub trait Merging {
+    /// The operation stopped part way, if any. Asked on the UI thread too:
+    /// from what's on disk, with no process run.
+    fn stopped(&self) -> Option<Operation>;
+
+    /// What stopped, for a heading: "Merging branch feature into branch
+    /// main".
+    fn heading(&self) -> String;
+
+    /// Whether what a failed operation said means it stopped on conflicts,
+    /// to be resolved and gone on with.
+    fn says_conflicts(&self, said: &str) -> bool;
+
+    /// The files in conflict, sorted by path.
+    fn conflicted(&self) -> Result<Vec<Conflicted>, String>;
+
+    /// A file's conflict; an error if it isn't in one.
+    fn conflict(&self, path: &Path) -> Result<Conflict, String>;
+
+    /// Settle a file's conflict with a whole side, or without the file.
+    fn settle(&self, path: &Path, how: Resolution) -> Result<(), String>;
+
+    /// A file is resolved as it is on disk.
+    fn mark_resolved(&self, path: &Path) -> Result<(), String>;
+
+    /// Go on with the operation, every conflict resolved.
+    fn resume(&self, operation: Operation) -> Result<String, String>;
+
+    /// Give the operation up: everything as it was before it.
+    fn abort(&self, operation: Operation) -> Result<String, String>;
 }
 
 #[cfg(test)]

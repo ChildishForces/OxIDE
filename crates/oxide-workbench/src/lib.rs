@@ -2182,42 +2182,52 @@ fn changed_items(
     Ok(files.into_iter().map(item).collect())
 }
 
+/// The conflicts of the repository a listed file is in.
+fn merging_in<'a>(
+    repos: &'a [std::sync::Arc<dyn oxide_vcs::Repository>],
+    file: &conflicts_dialog::Conflicted,
+) -> Result<&'a dyn oxide_vcs::merge::Merging, String> {
+    let repo = repos.iter().find(|r| r.root() == file.root);
+    git::merging(&**repo.ok_or("Its repository is gone")?)
+}
+
 /// Every root's conflicted files (S16), another root's shown with its
 /// folder, and what stopped: the first root with conflicts' heading.
 fn conflicts_everywhere(
-    roots: &[PathBuf],
-) -> Result<(String, Vec<oxide_git::merge::Conflicted>), String> {
-    use oxide_git::merge as m;
-    let Some(primary) = roots.first() else {
-        return Err("Not in a Git repository".into());
-    };
+    repos: &[std::sync::Arc<dyn oxide_vcs::Repository>],
+) -> Result<(String, Vec<conflicts_dialog::Conflicted>), String> {
+    let primary = repos.first().ok_or("Not in a Git repository")?;
     let mut all = Vec::new();
     let mut heading = None;
-    for root in roots {
-        let mut found = m::conflicted(root)?;
+    for repo in repos {
+        // A system without merges has no conflicts.
+        let Some(merging) = repo.merging() else {
+            continue;
+        };
+        let found = merging.conflicted()?;
         if found.is_empty() {
             continue;
         }
-        heading.get_or_insert_with(|| m::heading(root));
-        if root != primary {
-            let prefix = root
-                .strip_prefix(primary)
-                .map_or_else(|_| root.display().to_string(), |r| r.display().to_string());
-            for f in &mut found {
-                f.shown = format!("{prefix}/{}", f.path);
-            }
-        }
-        all.extend(found);
+        heading.get_or_insert_with(|| merging.heading());
+        let root = repo.root();
+        let prefix = (root != primary.root()).then(|| {
+            let from = root.strip_prefix(primary.root()).unwrap_or(root);
+            format!("{}/", from.display())
+        });
+        let prefix = prefix.unwrap_or_default();
+        all.extend(found.into_iter().map(|f| conflicts_dialog::Conflicted {
+            shown: format!(
+                "{prefix}{}",
+                f.path.strip_prefix(root).unwrap_or(&f.path).display()
+            ),
+            root: root.to_path_buf(),
+            path: f.path,
+            ours: f.ours,
+            theirs: f.theirs,
+        }));
     }
-    Ok((heading.unwrap_or_else(|| m::heading(primary)), all))
-}
-
-/// Whether git's message says the operation stopped on conflicts.
-fn stopped_on_conflicts(message: &str) -> bool {
-    message.contains("CONFLICT")
-        || message.contains("Resolve all conflicts")
-        || message.contains("fix conflicts")
-        || message.contains("could not apply")
+    let heading = heading.or_else(|| primary.merging().map(|m| m.heading()));
+    Ok((heading.unwrap_or_default(), all))
 }
 
 fn first_line(s: &str) -> &str {
@@ -2256,7 +2266,7 @@ struct Resolution {
     path: PathBuf,
     overlay: WidgetId,
     choice: Rc<std::cell::Cell<Option<usize>>>,
-    how: [Option<oxide_git::merge::Resolution>; 3],
+    how: [Option<oxide_vcs::merge::Resolution>; 3],
 }
 
 /// Chooses a highlighter for a file (contributed by languages).
@@ -27468,7 +27478,7 @@ impl Workbench {
                     self.git.refresh();
                 }
                 git::Done::Merge { path, conflict } => match conflict {
-                    Ok(oxide_git::merge::Conflict::Text(sides)) => {
+                    Ok(oxide_vcs::merge::Conflict::Text(sides)) => {
                         // An external merge tool (S21), waited for on a
                         // worker.
                         if let Some(tool) = external_diff::merge_tool(&self.settings) {
@@ -27798,7 +27808,7 @@ impl Workbench {
                     let conflicts = result
                         .as_ref()
                         .err()
-                        .is_some_and(|e| stopped_on_conflicts(e));
+                        .is_some_and(|e| self.says_conflicts(e));
                     self.updated(result);
                     if conflicts {
                         self.open_conflicts();
@@ -27955,7 +27965,7 @@ impl Workbench {
                     if result
                         .as_ref()
                         .err()
-                        .is_some_and(|e| stopped_on_conflicts(e))
+                        .is_some_and(|e| self.says_conflicts(e))
                         || (title == "Resolve Conflict" && self.conflicts_return)
                     {
                         self.open_conflicts();
@@ -28388,9 +28398,9 @@ impl Workbench {
         &mut self,
         tree: &mut WidgetTree,
         path: PathBuf,
-        conflict: &oxide_git::merge::Conflict,
+        conflict: &oxide_vcs::merge::Conflict,
     ) {
-        use oxide_git::merge::{Conflict, Resolution as R};
+        use oxide_vcs::merge::{Conflict, Resolution as R};
         if self.resolution.is_some() {
             return;
         }
@@ -28441,8 +28451,9 @@ impl Workbench {
             // What's open of it goes with it (kept: reloaded from disk).
             self.save_everything(tree);
             let path = r.path;
-            self.git.run("Resolve Conflict", move |root| {
-                oxide_git::merge::resolve(root, &path, how).map(|_| String::new())
+            let file = path.clone();
+            self.git.run_merging(&path, "Resolve Conflict", move |m| {
+                m.settle(&file, how).map(|()| String::new())
             });
         }
         self.focus_editor(tree);
@@ -28500,8 +28511,9 @@ impl Workbench {
         // `oxide merge`'s output (S21): written, nothing marked in git
         // (git's mergetool does that).
         if !self.cli_merges.remove(&path) {
-            self.git.run("Resolve Conflict", move |root| {
-                oxide_git::merge::mark_resolved(root, &path).map(|_| String::new())
+            let file = path.clone();
+            self.git.run_merging(&path, "Resolve Conflict", move |m| {
+                m.mark_resolved(&file).map(|()| String::new())
             });
         }
         self.close_tab(tree, container);
@@ -28728,16 +28740,10 @@ impl Workbench {
                 commit::Request::ViewOptions => self.show_commit_view_options(tree),
                 commit::Request::ResolveConflicts => self.open_conflicts(),
                 commit::Request::AbortOperation => {
-                    let op = self
-                        .git
-                        .repo
-                        .as_ref()
-                        .and_then(|r| oxide_git::branch_ops::stopped(r.root()));
-                    if let Some(op) = op {
+                    let op = self.git.stopped();
+                    if let Some((op, root)) = op.zip(self.git.primary_root()) {
                         let title = format!("Abort {}", op.word());
-                        self.git.run(&title, move |root| {
-                            oxide_git::branch_ops::abort_op(root, op)
-                        });
+                        self.git.run_merging(&root, &title, move |m| m.abort(op));
                     }
                 }
                 commit::Request::Open(p) => {
@@ -30542,14 +30548,12 @@ impl Workbench {
                 }
                 Act::Continue(op) => {
                     let title = format!("Continue {}", op.word());
-                    self.git
-                        .run_at(&at, &title, move |root| ops::continue_op(root, op));
+                    self.git.run_merging(&at, &title, move |m| m.resume(op));
                 }
                 Act::SkipCommit => self.git.run_at(&at, "Skip Commit", ops::skip_commit),
                 Act::Abort(op) => {
                     let title = format!("Abort {}", op.word());
-                    self.git
-                        .run_at(&at, &title, move |root| ops::abort_op(root, op));
+                    self.git.run_merging(&at, &title, move |m| m.abort(op));
                 }
                 Act::IncomingOutgoing => self.show_sync_commits(tree),
             },
@@ -33822,18 +33826,24 @@ impl Workbench {
     /// The Conflicts dialog (S15): the files in conflict read, then shown
     /// (or "No conflicts to resolve").
     fn open_conflicts(&mut self) {
-        let roots = self.git.roots();
-        self.git.spawn(move |_| git::Done::Conflicts {
-            result: conflicts_everywhere(&roots),
+        let repos = self.git.repositories();
+        self.git.spawn_primary(move |_| git::Done::Conflicts {
+            result: conflicts_everywhere(&repos),
             open: true,
             note: None,
         });
     }
 
+    /// Whether what a failed operation said means it stopped on conflicts.
+    fn says_conflicts(&self, said: &str) -> bool {
+        let merging = self.git.vcs().and_then(|v| v.merging());
+        merging.is_some_and(|m| m.says_conflicts(said))
+    }
+
     fn conflicts_listed(
         &mut self,
         tree: &mut WidgetTree,
-        result: Result<(String, Vec<oxide_git::merge::Conflicted>), String>,
+        result: Result<(String, Vec<conflicts_dialog::Conflicted>), String>,
         open: bool,
         note: Option<String>,
     ) {
@@ -33878,11 +33888,7 @@ impl Workbench {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         // The operation as last read: a merge that stopped is still one.
-        let op = self
-            .git
-            .repo
-            .as_ref()
-            .and_then(|r| oxide_git::branch_ops::stopped(r.root()));
+        let op = self.git.stopped();
         match op {
             Some(op) => {
                 let w = op.word();
@@ -33903,7 +33909,7 @@ impl Workbench {
     /// list read again after it.
     fn run_conflicts_dialog(&mut self, tree: &mut WidgetTree) {
         use conflicts_dialog::ConflictsAsk;
-        use oxide_git::merge::{self as m, Resolution};
+        use oxide_vcs::merge::{Conflict, Resolution, resolve_file};
         let Some(d) = self.conflicts_dialog.as_mut() else {
             return;
         };
@@ -33911,9 +33917,10 @@ impl Workbench {
         if asks.is_empty() {
             return;
         }
-        let roots = self.git.roots();
+        let repos = self.git.repositories();
+        let all = repos.clone();
         let relist = move |note: Option<String>| git::Done::Conflicts {
-            result: conflicts_everywhere(&roots),
+            result: conflicts_everywhere(&all),
             open: false,
             note,
         };
@@ -33921,17 +33928,19 @@ impl Workbench {
             match ask {
                 ConflictsAsk::Accept(files, yours) => {
                     self.save_everything(tree);
-                    let relist = relist.clone();
-                    self.git.spawn(move |_| {
+                    let (relist, repos) = (relist.clone(), repos.clone());
+                    self.git.spawn_primary(move |_| {
                         let mut errors = Vec::new();
                         for f in &files {
                             let side = if yours { f.ours } else { f.theirs };
                             let how = match (side, yours) {
-                                ("Deleted", _) => Resolution::Delete,
+                                (oxide_vcs::StatusKind::Deleted, _) => Resolution::Delete,
                                 (_, true) => Resolution::Ours,
                                 (_, false) => Resolution::Theirs,
                             };
-                            if let Err(e) = m::resolve(&f.root, &f.root.join(&f.path), how) {
+                            if let Err(e) =
+                                merging_in(&repos, f).and_then(|m| m.settle(&f.path, how))
+                            {
                                 errors.push(format!("{}: {}", f.shown, first_line(&e)));
                             }
                         }
@@ -33943,24 +33952,26 @@ impl Workbench {
                 ConflictsAsk::Merge(f) => {
                     self.conflicts_dialog = None;
                     self.conflicts_return = true;
-                    self.show_merge(tree, &f.root.join(&f.path));
+                    self.show_merge(tree, &f.path);
                 }
                 ConflictsAsk::ResolveSimple => {
                     self.save_everything(tree);
-                    let (relist, roots) = (relist.clone(), self.git.roots());
-                    self.git.spawn(move |_| {
+                    let (relist, repos) = (relist.clone(), repos.clone());
+                    self.git.spawn_primary(move |_| {
                         let mut n = 0;
-                        let all = conflicts_everywhere(&roots)
+                        let all = conflicts_everywhere(&repos)
                             .map(|(_, c)| c)
                             .unwrap_or_default();
                         for f in all {
-                            let (root, path) = (&f.root, f.root.join(&f.path));
-                            let Ok(m::Conflict::Text(sides)) = m::conflict(root, &path) else {
+                            let Ok(merging) = merging_in(&repos, &f) else {
                                 continue;
                             };
-                            if let Some(text) = oxide_vcs::merge::resolve_file(&sides)
-                                && std::fs::write(&path, text).is_ok()
-                                && m::mark_resolved(root, &path).is_ok()
+                            let Ok(Conflict::Text(sides)) = merging.conflict(&f.path) else {
+                                continue;
+                            };
+                            if let Some(text) = resolve_file(&sides)
+                                && std::fs::write(&f.path, text).is_ok()
+                                && merging.mark_resolved(&f.path).is_ok()
                             {
                                 n += 1;
                             }
@@ -33979,7 +33990,7 @@ impl Workbench {
                     self.save_everything(tree);
                     let all: Vec<_> = files
                         .iter()
-                        .map(|f| agents::Attachment::File(f.root.join(&f.path)))
+                        .map(|f| agents::Attachment::File(f.path.clone()))
                         .collect();
                     for e in self.agents.ask_in_chat(tree, all, CONFLICT_PROMPT) {
                         self.agent_effect(tree, e);
@@ -34197,19 +34208,19 @@ impl Workbench {
             // conflicts listed again.
             if let Some(p) = key.strip_prefix("extmerge:") {
                 let path = PathBuf::from(p);
-                let (roots, root) = (self.git.roots(), self.git.root_of(&path));
-                if let Some(root) = root {
-                    self.git.spawn(move |_| {
-                        let note = oxide_git::merge::mark_resolved(&root, &path)
-                            .err()
-                            .map(|e| format!("Can't mark it resolved: {e}"));
-                        git::Done::Conflicts {
-                            result: conflicts_everywhere(&roots),
-                            open: false,
-                            note,
-                        }
-                    });
-                }
+                let repos = self.git.repositories();
+                let file = path.clone();
+                self.git.spawn_repo(&path, move |repo| {
+                    let note = git::merging(repo)
+                        .and_then(|m| m.mark_resolved(&file))
+                        .err()
+                        .map(|e| format!("Can't mark it resolved: {e}"));
+                    git::Done::Conflicts {
+                        result: conflicts_everywhere(&repos),
+                        open: false,
+                        note,
+                    }
+                });
                 continue;
             }
             if key.starts_with("commit:") {
@@ -34275,19 +34286,14 @@ impl Workbench {
             }
             // All conflicts resolved (S15): Continue or Abort.
             if key == "operation" {
-                let op = self
-                    .git
-                    .repo
-                    .as_ref()
-                    .and_then(|r| oxide_git::branch_ops::stopped(r.root()));
-                if let Some(op) = op {
-                    use oxide_git::branch_ops as ops;
+                let op = self.git.stopped();
+                if let Some((op, root)) = op.zip(self.git.primary_root()) {
                     if link == 0 {
                         let title = format!("Continue {}", op.word());
-                        self.git.run(&title, move |root| ops::continue_op(root, op));
+                        self.git.run_merging(&root, &title, move |m| m.resume(op));
                     } else {
                         let title = format!("Abort {}", op.word());
-                        self.git.run(&title, move |root| ops::abort_op(root, op));
+                        self.git.run_merging(&root, &title, move |m| m.abort(op));
                     }
                 }
                 continue;

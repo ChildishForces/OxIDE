@@ -3,41 +3,10 @@
 
 use std::path::Path;
 
-use oxide_vcs::merge::Sides;
+use oxide_vcs::StatusKind;
+use oxide_vcs::merge::{Conflict, Conflicted, Resolution, Sides};
 
 use crate::cli::{git, git_raw};
-
-/// Read `path`'s versions from the index of the repository at `root`.
-pub fn sides(root: &Path, path: &Path) -> Result<Sides, String> {
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    let rel = rel
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/");
-    let stage = |n: u8| git_raw(root, &["show", &format!(":{n}:{rel}")]);
-    Ok(Sides {
-        base: stage(1).unwrap_or_default(),
-        ours: stage(2)?,
-        theirs: stage(3)?,
-    })
-}
-
-/// What kind of conflict a file is in (D-310): text to merge, one side
-/// deleting what the other changed, or binary (no lines to merge).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Conflict {
-    Text(Sides),
-    /// You deleted it; theirs changed it (their text).
-    DeletedByUs {
-        theirs: String,
-    },
-    /// They deleted it; you changed it (your text).
-    DeletedByThem {
-        ours: String,
-    },
-    Binary,
-}
 
 /// The kind of conflict `path` is in, from the index's stages.
 pub fn conflict(root: &Path, path: &Path) -> Result<Conflict, String> {
@@ -58,17 +27,6 @@ pub fn conflict(root: &Path, path: &Path) -> Result<Conflict, String> {
         (Some(ours), None) => Conflict::DeletedByThem { ours },
         (None, None) => return Err(format!("{rel} isn't in conflict")),
     })
-}
-
-/// How a conflict without lines to merge is settled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Resolution {
-    /// Your version (`git checkout --ours`), then `git add`.
-    Ours,
-    /// Theirs.
-    Theirs,
-    /// The file deleted (`git rm`).
-    Delete,
 }
 
 /// Settle `path`'s conflict as `how` says.
@@ -103,27 +61,14 @@ pub fn mark_resolved(root: &Path, path: &Path) -> Result<(), String> {
     git(root, &["add", "--", &p]).map(|_| ())
 }
 
-/// A conflicted file for the Conflicts dialog (S15): its path (relative)
-/// and what each side did to it (`Modified`, `Added`, `Deleted`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Conflicted {
-    pub path: String,
-    /// Its repository (S16: several roots), and the path as shown (the
-    /// root's folder first, for another root than the project's).
-    pub root: std::path::PathBuf,
-    pub shown: String,
-    pub ours: &'static str,
-    pub theirs: &'static str,
-}
-
 /// The files in conflict, from git's status (`UU`, `AA`, `DU`, `UD`,
 /// `AU`, `UA`, `DD`), sorted.
 pub fn conflicted(root: &Path) -> Result<Vec<Conflicted>, String> {
     let out = crate::cli::git_unlogged(root, &["status", "--porcelain=v1", "-z"])?;
-    let word = |c: char| match c {
-        'A' => "Added",
-        'D' => "Deleted",
-        _ => "Modified",
+    let did = |c: char| match c {
+        'A' => StatusKind::Added,
+        'D' => StatusKind::Deleted,
+        _ => StatusKind::Modified,
     };
     let mut all: Vec<Conflicted> = out
         .split('\0')
@@ -133,16 +78,22 @@ pub fn conflicted(root: &Path) -> Result<Vec<Conflicted>, String> {
             let (x, y) = (c.next()?, c.next()?);
             let unmerged = matches!(code, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU");
             unmerged.then(|| Conflicted {
-                path: path.to_string(),
-                root: root.to_path_buf(),
-                shown: path.to_string(),
-                ours: word(x),
-                theirs: word(y),
+                path: root.join(path),
+                ours: did(x),
+                theirs: did(y),
             })
         })
         .collect();
     all.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(all)
+}
+
+/// Whether git's message says the operation stopped on conflicts.
+pub fn stopped_on_conflicts(message: &str) -> bool {
+    message.contains("CONFLICT")
+        || message.contains("Resolve all conflicts")
+        || message.contains("fix conflicts")
+        || message.contains("could not apply")
 }
 
 /// What stopped on conflicts, as the Conflicts dialog's heading says it
@@ -216,10 +167,11 @@ mod tests {
         std::fs::write(&f, "a\nb\nc\nOURS\ne\nf\ng\n").unwrap();
         g(&["commit", "-qam", "ours"]);
         assert!(git(&dir, &["merge", "other"]).is_err(), "conflicts");
-        let s = sides(&dir, &f).unwrap();
+        let Ok(Conflict::Text(s)) = conflict(&dir, &f) else {
+            panic!("text to merge");
+        };
         assert_eq!(s.base, BASE);
         assert!(s.ours.contains("OURS") && s.theirs.contains("THEIRS"));
-        assert!(matches!(conflict(&dir, &f), Ok(Conflict::Text(_))));
         std::fs::write(&f, "a\nb\nc\nBOTH\ne\nf\ng\n").unwrap();
         mark_resolved(&dir, &f).unwrap();
         assert!(!g(&["status", "--porcelain"]).starts_with("UU"));
@@ -241,11 +193,9 @@ mod tests {
         assert_eq!(
             conflicted(&dir).unwrap(),
             [Conflicted {
-                path: "f.txt".into(),
-                root: dir.clone(),
-                shown: "f.txt".into(),
-                ours: "Modified",
-                theirs: "Deleted"
+                path: f.clone(),
+                ours: StatusKind::Modified,
+                theirs: StatusKind::Deleted
             }]
         );
         assert_eq!(heading(&dir), "Merging branch gone into branch main");

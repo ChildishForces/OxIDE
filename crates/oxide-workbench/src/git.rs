@@ -21,6 +21,7 @@ use oxide_editor::{ChangeKind, ChangeMarker};
 use oxide_git::Repo;
 use oxide_ui::Waker;
 use oxide_ui::kit::WidgetId;
+use oxide_vcs::merge::Merging;
 use oxide_vcs::{
     BranchOps, Branches, Changed, FileStatus, Index, LineChangeKind, LocalChanges, NO_LIMIT,
     Remote, Repository, Revision, StatusKind, Target,
@@ -56,6 +57,14 @@ pub(crate) const NO_REMOTE: &str = "This version control system has no remotes";
 /// `repo`'s server side, or why there's none.
 pub(crate) fn remote(repo: &dyn Repository) -> Result<&dyn Remote, String> {
     repo.remote().ok_or_else(|| NO_REMOTE.to_string())
+}
+
+/// Said when a conflict is to be settled, and the system has none.
+pub(crate) const NO_MERGING: &str = "This version control system has no merges to resolve";
+
+/// `repo`'s conflicts, or why it can't have any.
+pub(crate) fn merging(repo: &dyn Repository) -> Result<&dyn Merging, String> {
+    repo.merging().ok_or_else(|| NO_MERGING.to_string())
 }
 
 /// The repository `path` is in, whichever system's. Only for a project
@@ -267,7 +276,7 @@ pub enum Done {
     /// S15): for the dialog to open with (`open`), or after a change it
     /// asked for, with what to say (`note`).
     Conflicts {
-        result: Result<(String, Vec<oxide_git::merge::Conflicted>), String>,
+        result: Result<(String, Vec<crate::conflicts_dialog::Conflicted>), String>,
         open: bool,
         note: Option<String>,
     },
@@ -478,7 +487,7 @@ pub enum Done {
     /// no lines to merge (D-310).
     Merge {
         path: PathBuf,
-        conflict: Result<oxide_git::merge::Conflict, String>,
+        conflict: Result<oxide_vcs::merge::Conflict, String>,
     },
 }
 
@@ -1449,6 +1458,22 @@ impl Git {
         });
     }
 
+    /// [`run_repo`](Self::run_repo) on its conflicts and what stopped on
+    /// them.
+    pub fn run_merging(
+        &mut self,
+        path: &Path,
+        title: &str,
+        op: impl FnOnce(&dyn Merging) -> Result<String, String> + Send + 'static,
+    ) {
+        self.run_repo(path, title, move |repo| op(merging(repo)?));
+    }
+
+    /// The operation stopped part way in the project's own repository.
+    pub fn stopped(&self) -> Option<oxide_vcs::Operation> {
+        self.vcs.as_ref()?.merging()?.stopped()
+    }
+
     /// [`run_repo`](Self::run_repo) on its server side.
     pub fn run_remote(
         &mut self,
@@ -1533,22 +1558,13 @@ impl Git {
     }
 
     /// Ask for a conflicted file's three versions (D-308), off the UI
-    /// thread (three `git show`s).
+    /// thread.
     pub fn merge_sides(&mut self, path: &Path) {
-        let Some(root) = self.root_of(path) else {
-            return;
-        };
-        let (done, waker, path) = (self.done_tx.clone(), self.waker.clone(), path.to_path_buf());
-        std::thread::Builder::new()
-            .name("git-merge".into())
-            .spawn(move || {
-                let conflict = oxide_git::merge::conflict(&root, &path);
-                let _ = done.send(Done::Merge { path, conflict });
-                if let Some(w) = waker {
-                    w.wake();
-                }
-            })
-            .expect("spawn git-merge");
+        let file = path.to_path_buf();
+        self.spawn_repo(path, move |repo| Done::Merge {
+            conflict: merging(repo).and_then(|m| m.conflict(&file)),
+            path: file,
+        });
     }
 
     /// Each frame: start (once there's a waker), and take what's done.
@@ -2413,7 +2429,10 @@ mod tests {
         assert!(refused.ends_with("a.txt"), "{refused}");
         assert!(checkout(&mut git, LocalChanges::Carry).is_ok());
 
-        // It has no server: said.
+        // It has no merges, and no server: said.
+        assert_eq!(git.stopped(), None);
+        git.run_merging(&a, "Resolve", |m| m.resume(oxide_vcs::Operation::Merge));
+        assert_eq!(result(&mut git), Err(NO_MERGING.to_string()));
         git.run_remote(&a, "Fetch", |remote| remote.fetch());
         assert_eq!(result(&mut git), Err(NO_REMOTE.to_string()));
         let _ = std::fs::remove_dir(&empty);

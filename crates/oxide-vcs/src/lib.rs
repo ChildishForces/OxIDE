@@ -251,6 +251,11 @@ pub trait Repository: Send + Sync {
         None
     }
 
+    /// Operations that stop on conflicts, if the system has them.
+    fn merging(&self) -> Option<&dyn merge::Merging> {
+        None
+    }
+
     /// The server its commits are shared through, if there can be one. A
     /// repository with none set up still answers.
     fn remote(&self) -> Option<&dyn Remote> {

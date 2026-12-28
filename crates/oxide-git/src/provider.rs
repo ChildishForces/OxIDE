@@ -7,11 +7,14 @@ use std::path::{Path, PathBuf};
 use oxide_vcs::{
     Annotations, Blame, BlameOptions, BranchOps, Branches, Changed, Checkout, Commit,
     CommitOptions, Committed, Content, DeletedBranch, FileStatus, Index, LineCommits, LineHistory,
-    LocalChanges, LogQuery, NewBranch, PartialCommits, PushError, PushInfo, PushRequest, Ref,
-    Remote, Repository, Revision, StageEntry, Status, Target, UpdateMethod, UpdateOptions, Updated,
+    LocalChanges, LogQuery, NewBranch, Operation, PartialCommits, PushError, PushInfo, PushRequest,
+    Ref, Remote, Repository, Revision, StageEntry, Status, Target, UpdateMethod, UpdateOptions,
+    Updated,
 };
 
-use crate::{Repo, blame, branch_ops, cli, err, history, push, stage};
+use oxide_vcs::merge::{Conflict, Conflicted, Merging, Resolution};
+
+use crate::{Repo, blame, branch_ops, cli, err, history, merge, push, refs, stage};
 
 /// Said for a file outside the repository.
 const OUTSIDE: &str = "not in the repository";
@@ -163,6 +166,10 @@ impl Repository for Repo {
         Some(self)
     }
 
+    fn merging(&self) -> Option<&dyn Merging> {
+        Some(self)
+    }
+
     fn remote(&self) -> Option<&dyn Remote> {
         Some(self)
     }
@@ -242,6 +249,46 @@ impl BranchOps for Repo {
 
     fn restore(&self, branch: &DeletedBranch) -> Result<(), String> {
         branch_ops::restore_branch(&self.root, branch).map(drop)
+    }
+}
+
+impl Merging for Repo {
+    /// In this process, with gitoxide.
+    fn stopped(&self) -> Option<Operation> {
+        let repo = self.local();
+        refs::operation(repo.state(), repo.git_dir()).0
+    }
+
+    fn heading(&self) -> String {
+        merge::heading(&self.root)
+    }
+
+    fn says_conflicts(&self, said: &str) -> bool {
+        merge::stopped_on_conflicts(said)
+    }
+
+    fn conflicted(&self) -> Result<Vec<Conflicted>, String> {
+        merge::conflicted(&self.root)
+    }
+
+    fn conflict(&self, path: &Path) -> Result<Conflict, String> {
+        merge::conflict(&self.root, path)
+    }
+
+    fn settle(&self, path: &Path, how: Resolution) -> Result<(), String> {
+        merge::resolve(&self.root, path, how)
+    }
+
+    fn mark_resolved(&self, path: &Path) -> Result<(), String> {
+        merge::mark_resolved(&self.root, path)
+    }
+
+    fn resume(&self, operation: Operation) -> Result<String, String> {
+        branch_ops::continue_op(&self.root, operation)
+    }
+
+    fn abort(&self, operation: Operation) -> Result<String, String> {
+        branch_ops::abort_op(&self.root, operation)
     }
 }
 
@@ -776,6 +823,70 @@ mod tests {
         for d in [&dir, &up, &work] {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    /// Merging through the interface: what stopped and the files in
+    /// conflict, one settled with a side and one as written, then gone on
+    /// with; and given up.
+    #[test]
+    fn conflicts_through_the_interface() {
+        let (dir, git) = repo();
+        let repo: &dyn Repository = &git;
+        let merging = repo.merging().unwrap();
+        let g = |args: &[&str]| cli::git(&dir, args);
+        let (a, b) = (dir.join("a.txt"), dir.join("src/b.txt"));
+        g(&["switch", "-qc", "side"]).unwrap();
+        std::fs::write(&a, "theirs\n").unwrap();
+        g(&["rm", "-q", "src/b.txt"]).unwrap();
+        g(&["commit", "-qam", "Theirs"]).unwrap();
+        g(&["switch", "-q", "main"]).unwrap();
+        std::fs::write(&a, "ours\n").unwrap();
+        std::fs::write(&b, "ours\n").unwrap();
+        g(&["commit", "-qam", "Ours"]).unwrap();
+        assert_eq!(merging.stopped(), None);
+        assert!(merging.conflicted().unwrap().is_empty());
+        assert!(merging.conflict(&a).is_err());
+
+        let said = g(&["merge", "side"]).unwrap_err();
+        assert!(merging.says_conflicts(&said), "{said}");
+        assert!(!merging.says_conflicts("fatal: not something we can merge"));
+        assert_eq!(merging.stopped(), Some(Operation::Merge));
+        assert_eq!(merging.heading(), "Merging branch side into branch main");
+        let file = |path: &Path, theirs| Conflicted {
+            path: path.to_path_buf(),
+            ours: StatusKind::Modified,
+            theirs,
+        };
+        assert_eq!(
+            merging.conflicted().unwrap(),
+            [
+                file(&a, StatusKind::Modified),
+                file(&b, StatusKind::Deleted)
+            ]
+        );
+        let Ok(Conflict::Text(sides)) = merging.conflict(&a) else {
+            panic!("text to merge");
+        };
+        assert_eq!((&*sides.ours, &*sides.theirs), ("ours\n", "theirs\n"));
+        std::fs::write(&a, "both\n").unwrap();
+        merging.mark_resolved(&a).unwrap();
+        merging.settle(&b, Resolution::Ours).unwrap();
+        assert!(merging.conflicted().unwrap().is_empty());
+        merging.resume(Operation::Merge).unwrap();
+        assert_eq!(merging.stopped(), None);
+        assert_eq!(text(repo, &a, Revision::Current).as_deref(), Some("both\n"));
+
+        // A rebase given up leaves the branch as it was.
+        g(&["switch", "-q", "side"]).unwrap();
+        std::fs::write(&a, "theirs again\n").unwrap();
+        g(&["commit", "-qam", "Theirs again"]).unwrap();
+        let before = repo.resolve("side").unwrap();
+        assert!(g(&["rebase", "main"]).is_err());
+        assert_eq!(merging.stopped(), Some(Operation::Rebase));
+        merging.abort(Operation::Rebase).unwrap();
+        assert_eq!(repo.resolve("HEAD").unwrap(), before);
+        assert_eq!(merging.stopped(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The first commit is on nothing.

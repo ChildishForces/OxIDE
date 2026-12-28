@@ -10,12 +10,35 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 
-use oxide_git::merge::Conflicted;
 use oxide_ui::kit::taffy::{Dimension, Style};
 use oxide_ui::kit::widgets::{Dialog, Label, Link, ListView, Panel, StyledRow};
 use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_vcs::StatusKind;
+
+/// A file in conflict, as the dialog lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflicted {
+    /// Absolute.
+    pub path: PathBuf,
+    /// Its repository (S16: several roots), and the path as shown: from
+    /// that root, with its folder first when it isn't the project's.
+    pub root: PathBuf,
+    pub shown: String,
+    pub ours: StatusKind,
+    pub theirs: StatusKind,
+}
+
+/// What a side did to a file.
+fn did(kind: StatusKind) -> &'static str {
+    match kind {
+        StatusKind::Added => "Added",
+        StatusKind::Deleted => "Deleted",
+        _ => "Modified",
+    }
+}
 
 /// What the dialog asks of the workbench.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +73,11 @@ pub struct ConflictsDialog {
 }
 
 fn row(f: &Conflicted, ticked: bool) -> StyledRow {
-    let detail = format!("    Yours: {}  \u{b7}  Theirs: {}", f.ours, f.theirs);
+    let detail = format!(
+        "    Yours: {}  \u{b7}  Theirs: {}",
+        did(f.ours),
+        did(f.theirs)
+    );
     let text = format!("{}{detail}", f.shown);
     StyledRow {
         spans: vec![(
@@ -287,8 +314,8 @@ mod tests {
             path: p.into(),
             root: "/r".into(),
             shown: p.into(),
-            ours: "Modified",
-            theirs: "Modified",
+            ours: StatusKind::Modified,
+            theirs: StatusKind::Modified,
         }
     }
 

@@ -169,10 +169,6 @@ fn preserving<T>(
 }
 
 /// The operation stopped part way (on conflicts, or to edit), if any.
-pub fn stopped(root: &Path) -> Option<Operation> {
-    operation_stopped(root)
-}
-
 fn operation_stopped(root: &Path) -> Option<Operation> {
     let dir = git(root, &["rev-parse", "--git-dir"]).ok()?;
     let dir = root.join(dir.trim());
