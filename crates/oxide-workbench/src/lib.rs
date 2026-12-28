@@ -2866,9 +2866,9 @@ pub struct Workbench {
     /// and what the Changes list last showed of them.
     partials: std::collections::HashMap<PathBuf, diff::PartialChecks>,
     partials_shown: Option<u64>,
-    /// The staging area (D-655): whether the windows were last set up for
-    /// it, and each file's staged and unstaged state.
-    staging_shown: Option<bool>,
+    /// The Commit window's layout the windows were last set up for.
+    layout_shown: Option<commit::Layout>,
+    /// The staging area's files (D-655): staged and unstaged.
     stage_entries: Vec<oxide_vcs::StageEntry>,
     /// The branch the Push dialog is for (`None`: the current one).
     push_local: Option<String>,
@@ -5275,7 +5275,7 @@ impl Workbench {
             committing: None,
             partials: Default::default(),
             partials_shown: None,
-            staging_shown: None,
+            layout_shown: None,
             stage_entries: Vec::new(),
             push_local: None,
             rerun_ask_name: None,
@@ -28607,7 +28607,7 @@ impl Workbench {
     /// The Commit window's requests (D-154).
     fn run_commit(&mut self, tree: &mut WidgetTree) {
         self.sync_partials(tree);
-        self.sync_staging(tree);
+        self.sync_commit_layout(tree);
         self.run_stage_arrows(tree);
         for r in self.commit.take(tree) {
             match r {
@@ -42377,7 +42377,7 @@ but your token has only been granted the: ['repo'] scopes."
             Some(serde_json::json!(true)),
             settings::Scope::Project,
         );
-        wb.sync_staging(&mut tree);
+        wb.sync_commit_layout(&mut tree);
         std::fs::write(&a, "a3\n").unwrap();
         std::fs::write(&l, "l3\n").unwrap();
         wb.git.refresh();

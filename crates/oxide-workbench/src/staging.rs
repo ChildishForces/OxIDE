@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use oxide_editor::EditorView;
 use oxide_ui::kit::WidgetTree;
 
+use crate::commit::Layout;
 use crate::{Workbench, git, partial};
 
 /// The index with the change at `lines` (the file's lines) of `now`
@@ -59,27 +60,34 @@ pub(crate) fn index_writes()
 }
 
 impl Workbench {
+    /// What the Commit window shows: the staging area where it's turned on
+    /// and the system has one, else the changelists.
+    pub(crate) fn commit_layout(&self) -> Layout {
+        let staging = self.settings.bool("git.staging_area");
+        match staging && self.vcs_offers(&crate::STAGE_ALL) {
+            true => Layout::StagingArea,
+            false => Layout::Changelists,
+        }
+    }
+
     /// Whether the staging area is on, and the system has one.
     pub(crate) fn staging_on(&self) -> bool {
-        self.settings.bool("git.staging_area") && self.vcs_offers(&crate::STAGE_ALL)
+        self.commit_layout() == Layout::StagingArea
     }
 
     /// Each frame: the Commit window and the markers follow the setting.
-    pub(crate) fn sync_staging(&mut self, tree: &mut WidgetTree) {
-        let on = self.staging_on();
-        let was = self.staging_shown;
-        if was == Some(on) {
+    pub(crate) fn sync_commit_layout(&mut self, tree: &mut WidgetTree) {
+        let layout = self.commit_layout();
+        // The list starts as the changelists: nothing to change then.
+        let was = self.layout_shown.replace(layout);
+        if was.unwrap_or_default() == layout {
             return;
         }
-        self.staging_shown = Some(on);
-        // Off from the start: nothing to change.
-        if was.is_none() && !on {
-            return;
-        }
+        let on = layout == Layout::StagingArea;
         self.git
             .staging
             .store(on, std::sync::atomic::Ordering::Relaxed);
-        self.commit.set_staging(tree, on);
+        self.commit.set_layout(tree, layout);
         if !on {
             self.stage_entries.clear();
             // The checkboxes' list, from the status as it is.

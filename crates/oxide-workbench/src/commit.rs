@@ -201,43 +201,89 @@ struct Entry {
     checked: bool,
     /// Only some of its changes are ticked, in its commit diff (D-653).
     partial: bool,
-    /// Its group: Changes or Unversioned Files; with the staging area
-    /// (D-655), Staged, Unstaged, Untracked or Unmerged.
-    group: usize,
+    group: Group,
 }
 
-/// The staging area's groups (D-655), IntelliJ's `stage.tree.node.*`.
-const STAGE_GROUPS: [&str; 4] = ["Staged", "Unstaged", "Untracked", "Unmerged"];
-const STAGED: usize = 0;
-const UNSTAGED: usize = 1;
-const UNTRACKED: usize = 2;
-const UNMERGED: usize = 3;
-/// Ignored Files' group with the staging area (S15); without it, the one
-/// after Unversioned Files.
-const STAGE_IGNORED: usize = 4;
+/// What the Commit window's list shows, by what the repository's system
+/// has. Each says its own groups and what a row does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    /// The changelists (D-669), each file with a checkbox.
+    #[default]
+    Changelists,
+    /// The staging area (D-655): no checkboxes, and a Stage (+) or
+    /// Unstage (−) button on the row under the mouse.
+    StagingArea,
+}
+
+impl Layout {
+    /// Its groups, in the order they're shown: Merge Conflicts first
+    /// (S15), as IntelliJ's. `lists`: how many changelists there are.
+    fn groups(self, lists: usize) -> Vec<Group> {
+        let mut all = vec![Group::Conflicts];
+        match self {
+            Layout::Changelists => {
+                all.extend((0..lists).map(Group::List));
+                all.push(Group::Unversioned);
+            }
+            Layout::StagingArea => {
+                all.extend([Group::Staged, Group::Unstaged, Group::Untracked]);
+            }
+        }
+        all.push(Group::Ignored);
+        all
+    }
+}
+
+/// A group of the list's files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Group {
+    /// Merge Conflicts (S15): resolved, not committed.
+    Conflicts,
+    /// A changelist, by its place.
+    List(usize),
+    Unversioned,
+    /// The staging area's, IntelliJ's `stage.tree.node.*`.
+    Staged,
+    Unstaged,
+    Untracked,
+    /// Ignored Files (S15), when shown.
+    Ignored,
+}
+
+impl Group {
+    /// Whether its files can be committed: ticked, or staged.
+    fn commits(self) -> bool {
+        !matches!(self, Group::Conflicts | Group::Ignored)
+    }
+
+    /// The changelist it is.
+    fn list(self) -> Option<usize> {
+        match self {
+            Group::List(i) => Some(i),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
-    /// A group: 0 Changes, 1 Unversioned Files.
-    Group(usize),
+    Group(Group),
     /// A node of a group's files (Group By ▸ Repository, S16; Module and
     /// Directory, S24): the group, and its place in `nodes`.
-    Node(usize, usize),
+    Node(Group, usize),
     /// An entry, by index.
     File(usize),
 }
 
-/// The changed files, grouped, with checkboxes.
+/// The changed files, grouped as the [`Layout`] says.
 pub struct ChangesList {
     root: PathBuf,
     entries: Vec<Entry>,
-    /// Each group open (the changelists' then Unversioned Files; or the
-    /// staging area's four).
-    expanded: Vec<bool>,
+    /// The groups closed.
+    folded: std::collections::HashSet<Group>,
     lists: SharedLists,
-    /// The staging area's view (D-655): its groups, no checkboxes, and a
-    /// Stage (+) or Unstage (−) button on the row under the mouse.
-    staging: bool,
+    layout: Layout,
     hover: Option<usize>,
     rows: Vec<Row>,
     selected: Option<usize>,
@@ -259,7 +305,7 @@ pub struct ChangesList {
     /// group's files under a node per repository. Empty: no such nodes.
     repos: Vec<PathBuf>,
     /// The nodes closed: their group and key.
-    closed: std::collections::HashSet<(usize, String)>,
+    closed: std::collections::HashSet<(Group, String)>,
     /// Group By ▸ Directory and ▸ Module (S24): directories, and the
     /// module roots (empty: off).
     by_dir: bool,
@@ -310,9 +356,9 @@ impl ChangesList {
         let mut l = Self {
             root,
             entries: Vec::new(),
-            expanded: vec![true; 4],
+            folded: Default::default(),
             lists,
-            staging: false,
+            layout: Layout::default(),
             hover: None,
             rows: Vec::new(),
             selected: None,
@@ -335,18 +381,8 @@ impl ChangesList {
         l
     }
 
-    /// Ignored Files' group (S15).
-    fn ignored_group(&self) -> usize {
-        if self.staging {
-            STAGE_IGNORED
-        } else {
-            self.lists.borrow().names.len() + 1
-        }
-    }
-
     /// The ignored files' entries, in their group.
     fn ignored_entries(&self) -> Vec<Entry> {
-        let group = self.ignored_group();
         self.ignored
             .iter()
             .map(|p| Entry {
@@ -356,7 +392,7 @@ impl ChangesList {
                 },
                 checked: false,
                 partial: false,
-                group,
+                group: Group::Ignored,
             })
             .collect()
     }
@@ -382,23 +418,18 @@ impl ChangesList {
         true
     }
 
-    /// Merge Conflicts' group (S15): shown first.
-    fn conflicts_group(&self) -> usize {
-        if self.staging {
-            UNMERGED
-        } else {
-            self.lists.borrow().names.len() + 2
-        }
+    /// The group a row is, or is in.
+    fn group_of(&self, row: usize) -> Option<Group> {
+        Some(match self.rows.get(row)? {
+            Row::Group(g) | Row::Node(g, _) => *g,
+            Row::File(i) => self.entries[*i].group,
+        })
     }
 
-    /// Whether a row is Merge Conflicts or one of them: no checkbox (a
-    /// conflict is resolved, not committed).
-    fn row_conflicted(&self, row: usize) -> bool {
-        match self.rows.get(row) {
-            Some(Row::Group(g) | Row::Node(g, _)) => *g == self.conflicts_group(),
-            Some(Row::File(i)) => self.entries[*i].group == self.conflicts_group(),
-            None => false,
-        }
+    /// Whether a row's files can be committed. Not Merge Conflicts (they're
+    /// resolved) nor Ignored Files: no checkbox, no Stage button.
+    fn row_commits(&self, row: usize) -> bool {
+        self.group_of(row).is_some_and(Group::commits)
     }
 
     /// The operation stopped on conflicts (its word), for Abort.
@@ -411,13 +442,16 @@ impl ChangesList {
         true
     }
 
-    /// Whether a row is Ignored Files or one of them: no checkbox, no
-    /// Stage button, nothing to roll back.
-    fn row_ignored(&self, row: usize) -> bool {
-        match self.rows.get(row) {
-            Some(Row::Group(g) | Row::Node(g, _)) => *g == self.ignored_group(),
-            Some(Row::File(i)) => is_ignored(&self.entries[*i].status),
-            None => false,
+    /// The changelists' group for a file.
+    fn listed(lists: &mut Changelists, f: &FileStatus) -> Group {
+        if is_conflicted(f) {
+            Group::Conflicts
+        } else if is_ignored(f) {
+            Group::Ignored
+        } else if is_unversioned(f) {
+            Group::Unversioned
+        } else {
+            Group::List(lists.list_of(&f.path))
         }
     }
 
@@ -427,19 +461,12 @@ impl ChangesList {
         let mut lists = self.lists.borrow_mut();
         // Files no longer changed leave their lists (D-669).
         lists.of.retain(|p, _| files.iter().any(|f| f.path == *p));
-        let unversioned = lists.names.len();
-        let active = lists.active;
+        let active = Group::List(lists.active);
         let mut entries: Vec<Entry> = files
             .iter()
             .filter(|f| !is_ignored(f))
             .map(|f| {
-                let group = if is_conflicted(f) {
-                    unversioned + 2
-                } else if is_unversioned(f) {
-                    unversioned
-                } else {
-                    lists.list_of(&f.path)
-                };
+                let group = Self::listed(&mut lists, f);
                 Entry {
                     // New: ticked on the active list (IntelliJ's defaults).
                     checked: self
@@ -479,7 +506,7 @@ impl ChangesList {
     fn set_stage(&mut self, files: &[oxide_vcs::StageEntry]) -> bool {
         let mut entries = Vec::new();
         for f in files {
-            let mut add = |group: usize, kind: StatusKind| {
+            let mut add = |group: Group, kind: StatusKind| {
                 entries.push(Entry {
                     status: FileStatus {
                         path: f.path.clone(),
@@ -491,15 +518,15 @@ impl ChangesList {
                 });
             };
             if f.unmerged {
-                add(UNMERGED, StatusKind::Conflicted);
+                add(Group::Conflicts, StatusKind::Conflicted);
             } else if f.untracked {
-                add(UNTRACKED, StatusKind::Untracked);
+                add(Group::Untracked, StatusKind::Untracked);
             } else {
                 if let Some(k) = f.staged {
-                    add(STAGED, k);
+                    add(Group::Staged, k);
                 }
                 if let Some(k) = f.unstaged {
-                    add(UNSTAGED, k);
+                    add(Group::Unstaged, k);
                 }
             }
         }
@@ -515,12 +542,12 @@ impl ChangesList {
         true
     }
 
-    /// The staging area's view, or the checkboxes'.
-    fn set_staging(&mut self, on: bool) -> bool {
-        if self.staging == on {
+    /// Another layout, empty until its files are given.
+    fn set_layout(&mut self, layout: Layout) -> bool {
+        if self.layout == layout {
             return false;
         }
-        self.staging = on;
+        self.layout = layout;
         self.entries = self.ignored_entries();
         self.selected = None;
         self.rebuild_rows();
@@ -529,21 +556,12 @@ impl ChangesList {
 
     /// The changelists changed (D-669): each file to its list again.
     fn regroup(&mut self) {
-        if self.staging {
+        if self.layout != Layout::Changelists {
             return;
         }
         let mut lists = self.lists.borrow_mut();
-        let unversioned = lists.names.len();
         for e in &mut self.entries {
-            e.group = if is_conflicted(&e.status) {
-                unversioned + 2
-            } else if is_ignored(&e.status) {
-                unversioned + 1
-            } else if is_unversioned(&e.status) {
-                unversioned
-            } else {
-                lists.list_of(&e.status.path)
-            };
+            e.group = Self::listed(&mut lists, &e.status);
         }
         drop(lists);
         self.rebuild_rows();
@@ -582,7 +600,7 @@ impl ChangesList {
     }
 
     /// Whether a node is open.
-    fn node_open(&self, g: usize, n: usize) -> bool {
+    fn node_open(&self, g: Group, n: usize) -> bool {
         self.nodes
             .get(n)
             .is_some_and(|nd| !self.closed.contains(&(g, nd.key.clone())))
@@ -650,7 +668,7 @@ impl ChangesList {
     /// Group `g`'s `members` at `depth`, their nodes from `level` on.
     fn build(
         &mut self,
-        g: usize,
+        g: Group,
         members: &[usize],
         level: usize,
         depth: usize,
@@ -690,24 +708,17 @@ impl ChangesList {
         let mut rows: Vec<(Row, usize)> = Vec::new();
         self.nodes.clear();
         let lists = self.lists.borrow().names.len();
-        let groups = if self.staging { 5 } else { lists + 3 };
-        if self.expanded.len() < groups {
-            self.expanded.resize(groups, true);
-        }
-        // Merge Conflicts first (S15), as IntelliJ's.
-        let first = self.conflicts_group();
-        let order = std::iter::once(first).chain((0..groups).filter(|&g| g != first));
-        for g in order {
+        for g in self.layout.groups(lists) {
             let members: Vec<usize> = (0..self.entries.len())
                 .filter(|&i| self.entries[i].group == g)
                 .collect();
             // Changelists show even when empty, as IntelliJ's; the
             // other groups only with files.
-            if members.is_empty() && (g >= lists || self.staging) {
+            if members.is_empty() && g.list().is_none() {
                 continue;
             }
             rows.push((Row::Group(g), 0));
-            if !self.expanded[g] {
+            if self.folded.contains(&g) {
                 continue;
             }
             // Its nodes (S16, S24): repository, module, folder.
@@ -727,26 +738,29 @@ impl ChangesList {
 
     /// A row's files, and whether they're staged (the staging area).
     fn row_files(&self, row: usize) -> (Vec<PathBuf>, bool) {
-        match self.rows.get(row) {
-            Some(Row::File(i)) => (
-                vec![self.entries[*i].status.path.clone()],
-                self.entries[*i].group == STAGED,
-            ),
-            Some(Row::Group(g)) => (
-                self.entries
-                    .iter()
-                    .filter(|e| e.group == *g)
-                    .map(|e| e.status.path.clone())
-                    .collect(),
-                *g == STAGED,
-            ),
-            Some(Row::Node(g, n)) => (
-                self.node_entries(*n)
-                    .map(|e| e.status.path.clone())
-                    .collect(),
-                *g == STAGED,
-            ),
-            None => (Vec::new(), false),
+        let path = |e: &Entry| e.status.path.clone();
+        let files = match self.rows.get(row) {
+            Some(Row::File(i)) => vec![path(&self.entries[*i])],
+            Some(Row::Group(g)) => {
+                let of = self.entries.iter().filter(|e| e.group == *g);
+                of.map(path).collect()
+            }
+            Some(Row::Node(_, n)) => self.node_entries(*n).map(path).collect(),
+            None => Vec::new(),
+        };
+        (files, self.group_of(row) == Some(Group::Staged))
+    }
+
+    /// What opening an entry asks for: its file, or its diff.
+    fn open_request(&self, i: usize) -> Request {
+        let e = &self.entries[i];
+        let p = e.status.path.clone();
+        if is_ignored(&e.status) || self.open_source {
+            return Request::Open(p);
+        }
+        match self.layout {
+            Layout::Changelists => Request::Diff(p),
+            Layout::StagingArea => Request::StageDiff(p, e.group == Group::Staged),
         }
     }
 
@@ -766,11 +780,7 @@ impl ChangesList {
         if files.is_empty() {
             return;
         }
-        let unmerged = matches!(
-            self.rows.get(row),
-            Some(Row::Group(UNMERGED) | Row::Node(UNMERGED, _))
-        ) || matches!(self.rows.get(row), Some(Row::File(i)) if self.entries[*i].group == UNMERGED);
-        if unmerged || self.row_ignored(row) {
+        if !self.row_commits(row) {
             return;
         }
         self.requests.borrow_mut().push(if staged {
@@ -822,7 +832,7 @@ impl ChangesList {
 
     /// A group's files, how many are ticked whole, and whether any is
     /// partly ticked (D-653: the group is then partly ticked).
-    fn group_state(&self, g: usize) -> (usize, usize) {
+    fn group_state(&self, g: Group) -> (usize, usize) {
         let (n, on, _) = self.group_ticks(g);
         (n, on)
     }
@@ -838,7 +848,7 @@ impl ChangesList {
         (n, on, partly)
     }
 
-    fn group_ticks(&self, g: usize) -> (usize, usize, bool) {
+    fn group_ticks(&self, g: Group) -> (usize, usize, bool) {
         let members = self.entries.iter().filter(|e| e.group == g);
         let (mut n, mut on, mut partly) = (0, 0, false);
         for e in members {
@@ -852,7 +862,7 @@ impl ChangesList {
     /// Tick or untick a row; a partly ticked file is ticked whole (its
     /// selection cleared, `Request::Included`), as IntelliJ's.
     fn toggle(&mut self, row: usize) {
-        if self.row_ignored(row) || self.row_conflicted(row) {
+        if !self.row_commits(row) {
             return;
         }
         let mut included = Vec::new();
@@ -932,24 +942,20 @@ impl ChangesList {
             Row::Group(g) => {
                 let (n, _) = self.group_state(g);
                 let lists = self.lists.borrow();
-                // Merge Conflicts: its links in place of the count.
-                if g == self.conflicts_group() {
-                    return (
-                        "Merge Conflicts".to_string(),
-                        String::new(),
-                        theme::UI_TEXT.get(),
-                    );
-                }
-                let title = if g == self.ignored_group() {
-                    "Ignored Files".to_string()
-                } else if self.staging {
-                    STAGE_GROUPS[g].to_string()
-                } else if g < lists.names.len() {
-                    lists.names[g].clone()
-                } else {
-                    "Unversioned Files".to_string()
+                let title = match g {
+                    // Its links in place of the count.
+                    Group::Conflicts => {
+                        let title = "Merge Conflicts".to_string();
+                        return (title, String::new(), theme::UI_TEXT.get());
+                    }
+                    Group::List(i) => lists.names[i].clone(),
+                    Group::Unversioned => "Unversioned Files".to_string(),
+                    Group::Staged => "Staged".to_string(),
+                    Group::Unstaged => "Unstaged".to_string(),
+                    Group::Untracked => "Untracked".to_string(),
+                    Group::Ignored => "Ignored Files".to_string(),
                 };
-                let active = !self.staging && lists.names.len() > 1 && g == lists.active;
+                let active = lists.names.len() > 1 && g == Group::List(lists.active);
                 (
                     title,
                     format!(
@@ -989,6 +995,56 @@ impl ChangesList {
                 (name, dir, crate::git::status_color(s.kind).get())
             }
         }
+    }
+
+    /// A row's checkbox: ticked, partly (a group), or not.
+    fn draw_checkbox(&self, cx: &mut DrawCx, row: usize, at: (f32, f32)) {
+        let s = cx.scale;
+        let r = Rect::new(at.0, at.1, BOX, BOX);
+        let of = |(n, on, partly): (usize, usize, bool)| {
+            (n > 0 && on == n, partly || (on > 0 && on < n))
+        };
+        let (on, partial) = match self.rows[row] {
+            Row::File(i) => {
+                let e = &self.entries[i];
+                (e.checked && !e.partial, e.checked && e.partial)
+            }
+            Row::Group(g) => of(self.group_ticks(g)),
+            Row::Node(_, node) => of(self.node_ticks(node)),
+        };
+        if !on && !partial {
+            cx.scene.quad(
+                Quad::fill(r, oxide_ui::theme::CHECKBOX.get())
+                    .rounded(3.0)
+                    .border(1.0, oxide_ui::theme::CHECKBOX_BORDER.get()),
+            );
+            return;
+        }
+        cx.scene.quad(Quad::fill(r, CHECKED.get()).rounded(3.0));
+        let mark = if on { "✓" } else { "–" };
+        let color = oxide_ui::theme::TEXT_ON_ACCENT.get();
+        let m = cx.text.shape_line(mark, &[], color, &ui_style(11.0), s);
+        let middle = (
+            r.x + (r.w - m.width / s) / 2.0,
+            r.y + (r.h - m.height / s) / 2.0,
+        );
+        cx.text.paint_line(cx.scene, &m, middle);
+    }
+
+    /// The Stage (+) or Unstage (−) button of the row under the mouse, or
+    /// the selected one (D-655).
+    fn draw_stage_button(&self, cx: &mut DrawCx, row: usize, b: Rect) {
+        let shown = self.hover == Some(row) || self.selected == Some(row);
+        if !shown || !self.row_commits(row) {
+            return;
+        }
+        let btn = self.stage_button(row, b);
+        let icon = match self.group_of(row) {
+            Some(Group::Staged) => oxide_ui::icons::general_remove(),
+            _ => oxide_ui::icons::general_add(),
+        };
+        cx.text
+            .paint_icon(cx.scene, icon, (btn.x + 1.0, btn.y + 1.0), 16.0, 1.0);
     }
 
     fn row_at(&self, y: f32, b: Rect) -> Option<usize> {
@@ -1068,7 +1124,7 @@ impl Widget for ChangesList {
             }
             let mut x = b.x + self.indent(row);
             let open = match self.rows[row] {
-                Row::Group(g) => Some(self.expanded[g]),
+                Row::Group(g) => Some(!self.folded.contains(&g)),
                 Row::Node(g, n) => Some(self.node_open(g, n)),
                 Row::File(_) => None,
             };
@@ -1087,75 +1143,15 @@ impl Widget for ChangesList {
                 );
                 x += 16.0;
             }
-            // The checkbox: ticked, partly (a group), or not. (None with
-            // the staging area: its button is at the row's right, D-655.)
-            let r = Rect::new(x, y + (ROW - BOX) / 2.0, BOX, BOX);
-            let (on, partial) = match self.rows[row] {
-                _ if self.staging => (false, false),
-                Row::File(i) => {
-                    let e = &self.entries[i];
-                    (e.checked && !e.partial, e.checked && e.partial)
+            match self.layout {
+                Layout::Changelists => {
+                    // Its place is kept without one, so names line up.
+                    if self.row_commits(row) {
+                        self.draw_checkbox(cx, row, (x, y + (ROW - BOX) / 2.0));
+                    }
+                    x += BOX + 6.0;
                 }
-                Row::Group(g) => {
-                    let (n, on, partly) = self.group_ticks(g);
-                    (n > 0 && on == n, partly || (on > 0 && on < n))
-                }
-                Row::Node(_, node) => {
-                    let (n, on, partly) = self.node_ticks(node);
-                    (n > 0 && on == n, partly || (on > 0 && on < n))
-                }
-            };
-            if self.staging {
-                // No checkbox: the row's Stage (+) or Unstage (−).
-                let unmerged = match self.rows[row] {
-                    Row::Group(g) | Row::Node(g, _) => g == UNMERGED,
-                    Row::File(i) => self.entries[i].group == UNMERGED,
-                };
-                if (self.hover == Some(row) || Some(row) == self.selected)
-                    && !unmerged
-                    && !self.row_ignored(row)
-                {
-                    let (_, staged) = self.row_files(row);
-                    let btn = self.stage_button(row, b);
-                    let icon = if staged {
-                        oxide_ui::icons::general_remove()
-                    } else {
-                        oxide_ui::icons::general_add()
-                    };
-                    cx.text
-                        .paint_icon(cx.scene, icon, (btn.x + 1.0, btn.y + 1.0), 16.0, 1.0);
-                }
-            } else if self.row_ignored(row) || self.row_conflicted(row) {
-                // Ignored files are never committed, conflicts are
-                // resolved first: no checkbox (its place kept, so names
-                // line up).
-            } else if on || partial {
-                cx.scene.quad(Quad::fill(r, CHECKED.get()).rounded(3.0));
-                let mark = if on { "✓" } else { "–" };
-                let m = cx.text.shape_line(
-                    mark,
-                    &[],
-                    oxide_ui::theme::TEXT_ON_ACCENT.get(),
-                    &ui_style(11.0),
-                    s,
-                );
-                cx.text.paint_line(
-                    cx.scene,
-                    &m,
-                    (
-                        r.x + (r.w - m.width / s) / 2.0,
-                        r.y + (r.h - m.height / s) / 2.0,
-                    ),
-                );
-            } else {
-                cx.scene.quad(
-                    Quad::fill(r, oxide_ui::theme::CHECKBOX.get())
-                        .rounded(3.0)
-                        .border(1.0, oxide_ui::theme::CHECKBOX_BORDER.get()),
-                );
-            }
-            if !self.staging {
-                x += BOX + 6.0;
+                Layout::StagingArea => self.draw_stage_button(cx, row, b),
             }
             if let Row::File(i) = self.rows[row] {
                 let name = self.entries[i]
@@ -1214,7 +1210,7 @@ impl Widget for ChangesList {
                 .paint_line(cx.scene, &line, (x, y + (ROW - line.height / s) / 2.0));
             // Merge Conflicts' links (S15): Resolve, and Abort.
             if let Row::Group(g) = self.rows[row]
-                && g == self.conflicts_group()
+                && g == Group::Conflicts
             {
                 let mut lx = x + line.width / s + 12.0;
                 // Each link's words, longest first: the first that fits
@@ -1250,7 +1246,7 @@ impl Widget for ChangesList {
             // A right-click (D-669): the changelists' menu, for the row's
             // files (the selection's, if it's in it).
             Event::MouseDown { pos, button, .. }
-                if !self.staging
+                if self.layout == Layout::Changelists
                     && (*button == winit::event::MouseButton::Right
                         || (cfg!(target_os = "macos") && cx.modifiers().control_key())) =>
             {
@@ -1260,20 +1256,8 @@ impl Widget for ChangesList {
                 if let Some(r) = row {
                     self.selected = Some(r);
                 }
-                let lists = self.lists.borrow().names.len();
-                let (files, list) = match row.and_then(|r| self.rows.get(r)).copied() {
-                    Some(Row::File(i)) => {
-                        let g = self.entries[i].group;
-                        (
-                            vec![self.entries[i].status.path.clone()],
-                            (g < lists).then_some(g),
-                        )
-                    }
-                    Some(Row::Group(g) | Row::Node(g, _)) => {
-                        (self.row_files(row.unwrap_or(0)).0, (g < lists).then_some(g))
-                    }
-                    None => (Vec::new(), None),
-                };
+                let files = row.map_or_else(Vec::new, |r| self.row_files(r).0);
+                let list = row.and_then(|r| self.group_of(r)?.list());
                 // Ignored files don't go on changelists.
                 let files: Vec<PathBuf> = files
                     .into_iter()
@@ -1309,7 +1293,7 @@ impl Widget for ChangesList {
                     && pos.0 < btn.x + btn.w
                     && pos.1 >= btn.y
                     && pos.1 < btn.y + btn.h;
-                if self.staging && on_button {
+                if self.layout == Layout::StagingArea && on_button {
                     self.stage_row(row);
                     cx.set_needs_display();
                     return true;
@@ -1324,7 +1308,9 @@ impl Widget for ChangesList {
                 if let Row::Group(g) = self.rows[row]
                     && pos.0 < x
                 {
-                    self.expanded[g] = !self.expanded[g];
+                    if !self.folded.remove(&g) {
+                        self.folded.insert(g);
+                    }
                     self.rebuild_rows();
                     cx.set_needs_layout();
                 } else if let Row::Node(g, n) = self.rows[row]
@@ -1336,27 +1322,21 @@ impl Widget for ChangesList {
                     }
                     self.rebuild_rows();
                     cx.set_needs_layout();
-                } else if !self.staging && pos.0 >= x - 2.0 && pos.0 < x + BOX + 2.0 {
+                } else if self.layout == Layout::Changelists
+                    && pos.0 >= x - 2.0
+                    && pos.0 < x + BOX + 2.0
+                {
                     self.toggle(row);
                 } else if *click_count == 2
                     && let Row::File(i) = self.rows[row]
                 {
-                    let e = &self.entries[i];
-                    let p = e.status.path.clone();
-                    self.requests
-                        .borrow_mut()
-                        .push(if is_ignored(&e.status) || self.open_source {
-                            Request::Open(p)
-                        } else if self.staging {
-                            Request::StageDiff(p, e.group == STAGED)
-                        } else {
-                            Request::Diff(p)
-                        });
+                    let request = self.open_request(i);
+                    self.requests.borrow_mut().push(request);
                 }
                 cx.set_needs_display();
                 true
             }
-            Event::MouseMoved { pos } if self.staging => {
+            Event::MouseMoved { pos } if self.layout == Layout::StagingArea => {
                 let hover = self.row_at(pos.1, b);
                 if hover != self.hover {
                     self.hover = hover;
@@ -1364,7 +1344,7 @@ impl Widget for ChangesList {
                 }
                 false
             }
-            Event::MouseExited if self.staging => {
+            Event::MouseExited if self.layout == Layout::StagingArea => {
                 if self.hover.take().is_some() {
                     cx.set_needs_display();
                 }
@@ -1394,17 +1374,8 @@ impl Widget for ChangesList {
             if let Some(row) = self.selected
                 && let Some(Row::File(i)) = self.rows.get(row)
             {
-                let e = &self.entries[*i];
-                let p = e.status.path.clone();
-                self.requests
-                    .borrow_mut()
-                    .push(if is_ignored(&e.status) || self.open_source {
-                        Request::Open(p)
-                    } else if self.staging {
-                        Request::StageDiff(p, e.group == STAGED)
-                    } else {
-                        Request::Diff(p)
-                    });
+                let request = self.open_request(*i);
+                self.requests.borrow_mut().push(request);
             }
             return true;
         }
@@ -2175,14 +2146,14 @@ impl Commit {
         tree.invalidate(f);
     }
 
-    /// The staging area's view or the checkboxes' (D-655).
-    pub fn set_staging(&self, tree: &mut WidgetTree, on: bool) {
+    /// Show the files in this layout.
+    pub fn set_layout(&self, tree: &mut WidgetTree, layout: Layout) {
         let Some(ids) = *self.ids.borrow() else {
             return;
         };
         if tree
             .get_mut::<ChangesList>(ids.list)
-            .is_some_and(|l| l.set_staging(on))
+            .is_some_and(|l| l.set_layout(layout))
         {
             let f = tree.frame(ids.list);
             tree.invalidate(f);
@@ -2569,6 +2540,41 @@ mod tests {
         assert!(!l.set_operation(Some("Merge".into())));
     }
 
+    /// A closed group stays closed, and only it, when a changelist is
+    /// added or the layout changes.
+    #[test]
+    fn closed_groups_are_their_own() {
+        let mut l = ChangesList::new(
+            PathBuf::from("/r"),
+            Rc::default(),
+            Rc::new(|_| oxide_ui::icons::text().clone()),
+            Rc::default(),
+        );
+        l.set_status(&[
+            st("a.rs", StatusKind::Modified),
+            st("n.rs", StatusKind::Untracked),
+        ]);
+        l.folded.insert(Group::Unversioned);
+        l.lists.borrow_mut().names.push("Later".into());
+        l.regroup();
+        let titles =
+            |l: &ChangesList| -> Vec<String> { (0..l.rows.len()).map(|r| l.label(r).0).collect() };
+        assert_eq!(
+            titles(&l),
+            ["Changes", "a.rs", "Later", "Unversioned Files"]
+        );
+        assert!(l.set_layout(Layout::StagingArea));
+        assert!(!l.set_layout(Layout::StagingArea));
+        l.set_stage(&[oxide_vcs::StageEntry {
+            path: PathBuf::from("/r/n.rs"),
+            staged: None,
+            unstaged: None,
+            untracked: true,
+            unmerged: false,
+        }]);
+        assert_eq!(titles(&l), ["Untracked", "n.rs"]);
+    }
+
     /// Show Ignored Files (S15): a group of their own after the others,
     /// never ticked, never rolled back, kept through new statuses and the
     /// staging area's view.
@@ -2593,7 +2599,7 @@ mod tests {
         // A new status keeps them; the staging area's view too.
         l.set_status(&[st("b.rs", StatusKind::Added)]);
         assert_eq!(l.rows.len(), 4);
-        l.set_staging(true);
+        l.set_layout(Layout::StagingArea);
         assert_eq!(l.label(0).0, "Ignored Files");
         l.set_stage(&[]);
         assert_eq!(l.rows.len(), 2);
