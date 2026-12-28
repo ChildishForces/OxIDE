@@ -10,6 +10,7 @@
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 
+use oxide_vcs::locks::Owner;
 use oxide_vcs::merge::{Conflict, Resolution};
 use oxide_vcs::{
     BlameOptions, Checkout, LocalChanges, NewBranch, Operation, PushError, Target, UpdateMethod,
@@ -47,13 +48,22 @@ impl Drop for Server {
 impl Server {
     /// `slot` keeps the tests' ports apart.
     fn start(slot: u16) -> Server {
+        Server::start_with(slot, "")
+    }
+
+    /// One that takes each clone's word for who its user is.
+    fn start_naming(slot: u16) -> Server {
+        Server::start_with(slot, "[server]\ntrust_unsigned_identity = true\n")
+    }
+
+    fn start_with(slot: u16, settings: &str) -> Server {
         let dir = home().join(format!("server-{slot}"));
         std::fs::create_dir_all(dir.join("conf")).unwrap();
         let port = 42_000 + slot * 10;
         let store = dir.join("store");
         let host = "host = \"127.0.0.1\"";
         let conf = format!(
-            "[server.quic]\n{host}\nport = {port}\n[server.grpc]\n{host}\nport = {port}\n\
+            "{settings}[server.quic]\n{host}\nport = {port}\n[server.grpc]\n{host}\nport = {port}\n\
              [server.http]\n{host}\nport = {}\n[immutable_store.local]\npath = {store:?}\n\
              [mutable_store.local]\npath = {store:?}\n",
             port + 2
@@ -623,4 +633,96 @@ fn updates_and_conflicts() {
     assert_eq!(said.unwrap_err(), down);
     assert_eq!(on_a.push_current().unwrap_err(), down);
     assert_eq!(on_a.outgoing(None, None, None).unwrap().commits.len(), 1);
+}
+
+/// Two people's locks: each sees whose they are and hears of changes; one
+/// can't take or let go of the other's.
+#[test]
+#[ignore = "needs lore and loreserver on the PATH"]
+fn locks_between_two_people() {
+    let mut server = Server::start_naming(4);
+    let a = server.create("a");
+    let files = [("x.png", "x"), ("y.png", "y"), ("-z.png", "z")];
+    a.commit(&files, "First");
+    a.repo.remote().unwrap().push_current().unwrap();
+    let b = server.clone("b");
+    let (mine, theirs) = (a.repo.locks().unwrap(), b.repo.locks().unwrap());
+    assert_eq!(mine.list(), Ok(Vec::new()));
+
+    let (tell, told) = std::sync::mpsc::channel();
+    let watch = theirs.watch(Box::new(move || {
+        let _ = tell.send(());
+    }));
+    let wait = std::time::Duration::from_secs(10);
+    told.recv_timeout(wait).expect("subscribed");
+
+    mine.lock(&[a.at("x.png"), a.at("-z.png")]).unwrap();
+    told.recv_timeout(wait).expect("heard of the locks");
+    mine.lock(&[a.at("x.png")]).expect("held already");
+    let owners = |locks: &dyn Locks| {
+        let mut all = locks.list().unwrap();
+        all.sort_by(|a, b| a.path.cmp(&b.path));
+        assert!(all.iter().all(|l| l.since.is_some()));
+        let named = all.into_iter().map(|l| {
+            let name = l.path.file_name().unwrap().to_str().unwrap().to_string();
+            (name, l.owner)
+        });
+        named.collect::<Vec<_>>()
+    };
+    let other = || Owner::Other("a@example.test".into());
+    let both = |o: fn() -> Owner| vec![("-z.png".to_string(), o()), ("x.png".to_string(), o())];
+    assert_eq!(owners(mine), both(|| Owner::Me));
+    assert_eq!(
+        owners(theirs),
+        both(|| Owner::Other("a@example.test".into()))
+    );
+
+    // One held file stops them all.
+    let refused = theirs.lock(&[b.at("y.png"), b.at("x.png")]).unwrap_err();
+    assert_eq!(refused, "x.png is locked by a@example.test");
+    assert_eq!(owners(theirs).len(), 2);
+    let refused = theirs.unlock(&[b.at("x.png")]).unwrap_err();
+    assert!(
+        refused.starts_with("x.png is locked by a@example.test, and"),
+        "{refused}"
+    );
+    b.write("new.png", "n");
+    let refused = theirs.lock(&[b.at("new.png")]).unwrap_err();
+    assert!(refused.contains("committed"), "{refused}");
+
+    // One whose file is gone can still be let go.
+    std::fs::remove_file(a.at("x.png")).unwrap();
+    a.told(&["x.png"]);
+    mine.unlock(&[a.at("x.png")]).unwrap();
+    told.recv_timeout(wait).expect("heard of the unlock");
+    assert_eq!(owners(theirs), [("-z.png".to_string(), other())]);
+    // Another branch's locks aren't this one's.
+    let ops = b.repo.branches().unwrap();
+    ops.create(&NewBranch {
+        name: "side".into(),
+        from: None,
+        checkout: true,
+        overwrite: false,
+    })
+    .unwrap();
+    assert_eq!(theirs.list(), Ok(Vec::new()));
+    drop(watch);
+    server.process.kill().unwrap();
+    server.process.wait().unwrap();
+    assert!(mine.list().unwrap_err().contains("can't be reached"));
+}
+
+/// A server that names nobody: whose a lock is isn't known.
+#[test]
+#[ignore = "needs lore and loreserver on the PATH"]
+fn locks_without_names() {
+    let server = Server::start(5);
+    let a = server.create("a");
+    a.commit(&[("x.png", "x")], "First");
+    a.repo.remote().unwrap().push_current().unwrap();
+    let locks = a.repo.locks().unwrap();
+    locks.lock(&[a.at("x.png")]).unwrap();
+    assert_eq!(locks.list().unwrap()[0].owner, Owner::Unknown);
+    locks.unlock(&[a.at("x.png")]).unwrap();
+    assert_eq!(locks.list(), Ok(Vec::new()));
 }

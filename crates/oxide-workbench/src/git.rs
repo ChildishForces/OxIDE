@@ -262,6 +262,9 @@ pub enum Done {
     /// The commits Amend can amend (S24), newest first: id and message.
     AmendTargets(Vec<(String, String)>),
     Status(Result<Vec<FileStatus>, String>, Branches),
+    /// A repository's locks, by its root, and which asking they answer:
+    /// kept by `poll`.
+    Locks(PathBuf, u64, Result<Vec<oxide_vcs::locks::Lock>, String>),
     /// Another root's status and branches (S16), merged by `poll` into a
     /// `Status` before the workbench sees it.
     RootStatus(PathBuf, Result<Vec<FileStatus>, String>, Branches),
@@ -772,6 +775,8 @@ pub struct Git {
     /// (S16: the merged log's commits act in their own repository).
     root_logs: HashMap<PathBuf, (Vec<oxide_vcs::Commit>, Vec<oxide_vcs::Ref>)>,
     commit_roots: HashMap<String, PathBuf>,
+    /// The files locked on the systems' servers.
+    pub(crate) locks: crate::vcs_locks::Known,
 }
 
 impl Git {
@@ -805,6 +810,7 @@ impl Git {
             mapping: None,
             root_logs: HashMap::new(),
             commit_roots: HashMap::new(),
+            locks: Default::default(),
         }
     }
 
@@ -816,6 +822,7 @@ impl Git {
             self.vcs = None;
             self.others.clear();
             self.other_jobs.clear();
+            self.locks.clear();
             return;
         }
         self.refresh();
@@ -1628,16 +1635,32 @@ impl Git {
 
     /// `f` off the UI thread, repository or not (GitHub's accounts, S15).
     pub fn spawn_free(&mut self, f: impl FnOnce() -> Done + Send + 'static) {
-        let (done, waker) = (self.done_tx.clone(), self.waker.clone());
+        let answer = self.answer();
         std::thread::Builder::new()
             .name("git-free-op".into())
             .spawn(move || {
-                let _ = done.send(f());
-                if let Some(w) = waker {
-                    w.wake();
-                }
+                answer(f());
             })
             .expect("spawn git-free-op");
+    }
+
+    /// Sends what a thread has done to `poll`.
+    pub(crate) fn answer(&self) -> impl Fn(Done) + Send + Sync + use<> {
+        let (done, waker) = (self.done_tx.clone(), self.waker.clone());
+        move |d| {
+            let _ = done.send(d);
+            if let Some(w) = &waker {
+                w.wake();
+            }
+        }
+    }
+
+    /// The branch the repository at `root` is on, as last read.
+    pub(crate) fn branch_of(&self, root: &Path) -> Option<String> {
+        if self.primary_root().as_deref() == Some(root) {
+            return self.branches.current.clone();
+        }
+        self.root_branches.get(root)?.current.clone()
     }
 
     /// Ask for a conflicted file's three versions (D-308), off the UI
@@ -1721,6 +1744,7 @@ impl Git {
                     }
                 }
                 Done::RootLog(_, Err(_)) => {}
+                Done::Locks(root, asked, list) => self.locks.answered(&root, asked, list),
                 Done::Roots(found) => {
                     self.detected = found.clone();
                     self.apply_roots();
@@ -1744,6 +1768,9 @@ impl Git {
                 }
                 _ => {}
             }
+        }
+        if done.iter().any(|d| matches!(d, Done::Status(Ok(_), _))) {
+            self.follow_locks();
         }
         if done
             .iter()
@@ -2170,6 +2197,10 @@ pub(crate) mod tests {
         told: std::sync::Mutex<Vec<Changed>>,
         current: std::sync::Mutex<&'static str>,
         committed: std::sync::Mutex<Vec<(Vec<PathBuf>, String)>>,
+        /// The files locked; `None` for a system without locks.
+        pub(crate) locked: std::sync::Mutex<Option<Vec<oxide_vcs::locks::Lock>>>,
+        /// Who's to hear of locks changing.
+        pub(crate) watching: std::sync::Mutex<Option<Box<dyn Fn() + Send>>>,
     }
 
     /// A [`Told`] repository at `root`, at its revision `r1`.
@@ -2179,6 +2210,8 @@ pub(crate) mod tests {
             told: Default::default(),
             current: std::sync::Mutex::new("r1"),
             committed: Default::default(),
+            locked: Default::default(),
+            watching: Default::default(),
         })
     }
 
@@ -2315,6 +2348,42 @@ pub(crate) mod tests {
         fn annotations(&self) -> Option<&dyn oxide_vcs::Annotations> {
             Some(self)
         }
+
+        fn locks(&self) -> Option<&dyn oxide_vcs::locks::Locks> {
+            let has = self.locked.lock().unwrap().is_some();
+            has.then_some(self as _)
+        }
+    }
+
+    impl oxide_vcs::locks::Locks for Told {
+        fn list(&self) -> Result<Vec<oxide_vcs::locks::Lock>, String> {
+            Ok(self.locked.lock().unwrap().clone().unwrap())
+        }
+
+        fn lock(&self, files: &[PathBuf]) -> Result<(), String> {
+            let mut locked = self.locked.lock().unwrap();
+            let new = files.iter().map(|f| oxide_vcs::locks::Lock {
+                path: f.clone(),
+                owner: oxide_vcs::locks::Owner::Me,
+                since: None,
+            });
+            locked.as_mut().unwrap().extend(new);
+            Ok(())
+        }
+
+        fn unlock(&self, files: &[PathBuf]) -> Result<(), String> {
+            let mut locked = self.locked.lock().unwrap();
+            locked
+                .as_mut()
+                .unwrap()
+                .retain(|l| !files.contains(&l.path));
+            Ok(())
+        }
+
+        fn watch(&self, changed: Box<dyn Fn() + Send>) -> Box<dyn Send> {
+            *self.watching.lock().unwrap() = Some(changed);
+            Box::new(())
+        }
     }
 
     /// What a system that says nothing more gets: a commit as text, the
@@ -2326,6 +2395,8 @@ pub(crate) mod tests {
             told: Default::default(),
             current: std::sync::Mutex::new("r2"),
             committed: Default::default(),
+            locked: Default::default(),
+            watching: Default::default(),
         };
         let text = told.commit_text("r2").unwrap();
         assert!(text.starts_with("commit r2\nAuthor: "), "{text}");

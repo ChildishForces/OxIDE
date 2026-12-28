@@ -12,6 +12,7 @@ mod dates;
 mod diff;
 mod graph;
 mod history;
+pub mod locks;
 pub mod merge;
 mod remote;
 
@@ -377,6 +378,11 @@ pub trait Repository: Send + Sync {
 
     /// The staging area, if the system has one that keeps the text staged.
     fn index(&self) -> Option<&dyn Index> {
+        None
+    }
+
+    /// Files held for one person at a time, if the system has that.
+    fn locks(&self) -> Option<&dyn locks::Locks> {
         None
     }
 }

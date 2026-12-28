@@ -25,11 +25,11 @@ use oxide_editor::EditorView;
 use oxide_lsp::Severity;
 use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
 use oxide_ui::kit::{WidgetId, WidgetTree};
-use oxide_ui::tree::TreeView;
+use oxide_ui::tree::{Badge, TreeView};
 use serde_json::{Value, json};
 
 use crate::scopes::{self, Facts, Matcher, Scopes};
-use crate::{CtxAct, FilePrompt, FormatRun, ToolMenuAct, Workbench, settings, usages};
+use crate::{CtxAct, FilePrompt, FormatRun, ToolMenuAct, Workbench, settings, usages, vcs_locks};
 
 /// A bookmark on a file or folder itself, not a line of it (D-733).
 pub(crate) const WHOLE: usize = usize::MAX;
@@ -221,8 +221,8 @@ pub(crate) struct State {
     /// What the problem marks were worked out for: the diagnostics'
     /// generation, the open files, the setting.
     problems_for: Option<(u64, usize, bool)>,
-    /// The bookmarks the tree's badges show.
-    badges_for: Option<Vec<(PathBuf, usize)>>,
+    /// The bookmarks the tree's badges show, and the locks' generation.
+    badges_for: Option<(Vec<(PathBuf, usize)>, u64)>,
     /// The ignored names applied (D-732); `None` before the first.
     ignored: Option<Vec<String>>,
     /// The appearance applied (S22): sort, folders mixed, excluded
@@ -743,20 +743,28 @@ impl Workbench {
         }
     }
 
-    // ── Bookmarks on files and folders (D-733) ──────────────────────────
+    // ── Bookmarks on files and folders (D-733), locks ──────────────────────────
 
     fn sync_badges(&mut self, tree: &mut WidgetTree) {
-        if self.pv.badges_for.as_ref() == Some(&self.bookmarks) {
+        let locks = self.git.locks.generation;
+        let shown = self.pv.badges_for.as_ref();
+        if shown.is_some_and(|(b, l)| *b == self.bookmarks && *l == locks) {
             return;
         }
-        self.pv.badges_for = Some(self.bookmarks.clone());
-        let icon = oxide_ui::icons::bookmark().clone();
-        let badges: HashMap<String, oxide_render::Icon> = self
-            .bookmarks
-            .iter()
-            .filter(|(_, l)| *l == WHOLE)
-            .filter_map(|(p, _)| Some((rel(&self.root_dir, p)?, icon.clone())))
-            .collect();
+        self.pv.badges_for = Some((self.bookmarks.clone(), locks));
+        let mark = Badge {
+            icon: oxide_ui::icons::bookmark().clone(),
+            text: String::new(),
+        };
+        let marked = self.bookmarks.iter().filter(|(_, l)| *l == WHOLE);
+        let marked = marked.map(|(p, _)| (p, mark.clone()));
+        let locked = self.git.locked().map(|l| (&l.path, vcs_locks::badge(l)));
+        let mut badges: HashMap<String, Vec<Badge>> = HashMap::new();
+        for (path, badge) in marked.chain(locked) {
+            if let Some(path) = rel(&self.root_dir, path) {
+                badges.entry(path).or_default().push(badge);
+            }
+        }
         for v in self.project_trees(tree) {
             if let Some(t) = tree.get_mut_quiet::<TreeView>(v)
                 && t.set_badges(badges.clone())

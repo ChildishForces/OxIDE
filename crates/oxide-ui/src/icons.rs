@@ -232,6 +232,8 @@ icon!(arrow_up, "arrowUp.svg");
 // A padlock, shut and open: an agent's permission mode (D-272).
 icon!(lock, "lock.svg");
 icon!(unlock, "unlock.svg");
+// A file someone else has locked.
+icon!(lock_other, "lockOther.svg");
 icon!(general_move_down, "generalMoveDown.svg");
 icon!(run_rerun, "runRerun.svg");
 icon!(run_rerun_on_fill, "runRerunOnFill.svg");
