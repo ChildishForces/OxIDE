@@ -2956,9 +2956,11 @@ pub struct Workbench {
     inspect_status: Option<String>,
     save_export: Option<(String, String)>,
     check_results: std::collections::HashMap<usize, Result<(), profile::CheckFailure>>,
+    /// How many checks' runs there have been: the last one's id.
+    check_runs: u64,
     todo_found: Option<commit_checks::TodoFound>,
     check_links: Vec<usize>,
-    committing: Option<Vec<PathBuf>>,
+    committing: Option<commit_checks::Committing>,
     /// Partial commits (D-653): each file's selection in its commit diff,
     /// and what the Changes list last showed of them.
     partials: std::collections::HashMap<PathBuf, diff::PartialChecks>,
@@ -5361,6 +5363,7 @@ impl Workbench {
             inspect_status: None,
             save_export: None,
             check_results: Default::default(),
+            check_runs: 0,
             todo_found: None,
             check_links: Vec::new(),
             committing: None,
@@ -27897,10 +27900,10 @@ impl Workbench {
                         self.notice = Some(format!("Can't combine changes: {}", first_line(&e)))
                     }
                 },
-                git::Done::CommitCheck(i, result) => {
-                    self.check_results.insert(i, result);
+                git::Done::CommitCheck(run, i, result) => {
+                    self.commit_checked(run, i, result);
                 }
-                git::Done::TodoChecked(found) => self.todo_found = Some(found),
+                git::Done::TodoChecked(run, found) => self.todo_checked(run, found),
                 git::Done::PushInfo(result, after_commit) => {
                     self.push_loaded(tree, result, after_commit);
                 }
@@ -27909,13 +27912,11 @@ impl Workbench {
                 }
                 git::Done::Op(title, result) => {
                     // The commit's advanced checks, after it (D-652).
-                    let committed = if title.starts_with("Commit") {
-                        self.committing.take()
-                    } else {
-                        None
-                    };
-                    if let (Some(files), true) = (committed, result.is_ok()) {
-                        self.start_post_checks(tree, files);
+                    if title.starts_with("Commit")
+                        && result.is_ok()
+                        && let Some((files, base)) = self.committed()
+                    {
+                        self.start_post_checks(tree, files, base);
                     }
                     if title.starts_with("Commit") && result.is_ok() {
                         // Local History's label (S19, IntelliJ's).
@@ -40463,6 +40464,112 @@ but your token has only been granted the: ['repo'] scopes."
             wb.checks_shown.as_ref().map(|s| s.found.lines()),
             wb.check_run.is_some()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A commit made while the last one's end is still to be handled: the
+    /// checks after it are its own, not the last one's on its files.
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_after_another_gets_its_own_checks() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("oxide-checks-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&dir, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        git(&["config", "core.hooksPath", ".git/hooks"]);
+        let a = dir.join("a.txt");
+        std::fs::write(&a, "alpha\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        let mut tree = WidgetTree::new();
+        let mut wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tool("project", Anchor::Left, true)],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        for (k, v) in [
+            ("commit.postpone_slow_checks", true),
+            ("commit.check.analyze", false),
+            ("commit.check.todo", true),
+            ("commit.check.reformat", false),
+        ] {
+            wb.settings.set(
+                k,
+                Some(serde_json::Value::Bool(v)),
+                settings::Scope::Project,
+            );
+        }
+        let commit = |message: &str| commit_checks::CommitRequest {
+            files: vec![a.clone()],
+            message: message.into(),
+            amend: false,
+            amend_target: None,
+            push: false,
+            parts: Vec::new(),
+            stage: None,
+        };
+        let wait = |until: &mut dyn FnMut() -> bool| {
+            for _ in 0..400 {
+                if until() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("timed out");
+        };
+        std::fs::write(&a, "alpha\nTODO: tidy this\n").unwrap();
+        wb.start_commit(&mut tree, commit("two"));
+        // Made, but its end not handled yet.
+        wait(&mut || git(&["log", "-1", "--format=%s"]) == "two");
+        // The next one held in its hook until let go.
+        let hook = dir.join(".git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\nwhile [ ! -f .git/go ]; do sleep 0.02; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&a, "alpha\nTODO: tidy this\nFIXME: and this\n").unwrap();
+        wb.start_commit(&mut tree, commit("three"));
+        wait(&mut || {
+            wb.run_git(&mut tree);
+            wb.git.running.len() == 1
+        });
+        assert!(
+            wb.check_run.is_none(),
+            "the last commit's checks aren't run on the next one's files"
+        );
+        std::fs::write(dir.join(".git/go"), "").unwrap();
+        wait(&mut || {
+            wb.run_git(&mut tree);
+            wb.run_checks(&mut tree);
+            wb.checks_shown
+                .as_ref()
+                .is_some_and(|s| s.actions.contains(&commit_checks::RowAction::Ignore))
+        });
+        assert_eq!(git(&["log", "-1", "--format=%s"]), "three");
+        let hits = &wb.checks_shown.as_ref().unwrap().found.todo.hits;
+        assert_eq!(hits.iter().map(|h| h.line).collect::<Vec<_>>(), [2]);
+        // What a stopped run's work finds late never takes the place of
+        // the last run's.
+        let last = wb.check_runs;
+        wb.todo_checked(last, Default::default());
+        wb.commit_checked(last, 0, Ok(()));
+        let late = commit_checks::TodoFound {
+            skipped: 1,
+            ..Default::default()
+        };
+        wb.todo_checked(last - 1, late);
+        wb.commit_checked(last - 1, 1, Ok(()));
+        assert_eq!(wb.todo_found.as_ref().unwrap().skipped, 0);
+        assert_eq!(wb.check_results.keys().collect::<Vec<_>>(), [&0]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
