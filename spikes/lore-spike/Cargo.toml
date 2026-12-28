@@ -1,0 +1,11 @@
+[package]
+name = "lore-spike"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Lore through its CLI's JSON events (ADR 0027).
+[dependencies]
+serde_json = "1"
