@@ -61,14 +61,6 @@ pub fn fetch_tag_args() -> &'static [&'static str] {
     }
 }
 
-/// A run of lines blamed on one commit.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlameRange {
-    /// 0-based lines in the file at `HEAD`.
-    pub lines: std::ops::Range<usize>,
-    pub commit: String,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Branches {
     /// The current branch's short name, or `None` when `HEAD` is detached.
@@ -332,27 +324,6 @@ impl Repo {
         Ok(out)
     }
 
-    /// Who last changed each line of `path` at `HEAD`, in line order.
-    pub fn blame(&self, path: &Path) -> Result<Vec<BlameRange>, String> {
-        let rel = self.rela(path).ok_or("not in the repository")?;
-        let repo = self.local();
-        let head = repo.head_id().map_err(err)?.detach();
-        let outcome = repo
-            .blame_file(rel.as_str().into(), head, Default::default())
-            .map_err(err)?;
-        Ok(outcome
-            .entries
-            .iter()
-            .map(|e| {
-                let start = e.start_in_blamed_file as usize;
-                BlameRange {
-                    lines: start..start + e.len.get() as usize,
-                    commit: e.commit_id.to_string(),
-                }
-            })
-            .collect())
-    }
-
     /// One commit, by id.
     pub fn commit(&self, id: &str) -> Result<Commit, String> {
         let repo = self.local();
@@ -484,10 +455,6 @@ mod tests {
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].summary, "First");
         assert_eq!(log[0].author, "Tester");
-        let blame = repo.blame(&dir.join("a.txt")).unwrap();
-        assert_eq!(blame.len(), 1);
-        assert_eq!(blame[0].lines, 0..3);
-        assert_eq!(blame[0].commit, log[0].id);
         let refs = repo.refs().unwrap();
         assert_eq!(refs.len(), 1);
         assert_eq!(
@@ -612,10 +579,10 @@ mod timing {
         );
         let f = repo.root().join("crates/oxide-workbench/src/lib.rs");
         let t = std::time::Instant::now();
-        let b = repo.blame(&f).unwrap();
+        let b = oxide_vcs::Annotations::latest(&repo, &f).unwrap();
         eprintln!(
-            "blame lib.rs: {} ranges in {:.1} ms",
-            b.len(),
+            "blame lib.rs: {} commits in {:.1} ms",
+            b.commits.len(),
             t.elapsed().as_secs_f64() * 1e3
         );
         let t = std::time::Instant::now();

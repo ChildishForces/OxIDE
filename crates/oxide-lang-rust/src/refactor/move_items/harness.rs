@@ -73,11 +73,8 @@ fn project_with(before: &str, deps: &[&str]) -> Project {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "oxide-mv-{:?}-{}-{}",
-        std::thread::current().id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
+        "oxide-mv-{}-{}",
+        std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(dir.join("src")).unwrap();

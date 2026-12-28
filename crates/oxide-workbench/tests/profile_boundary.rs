@@ -282,6 +282,8 @@ fn language_crates_bring_no_tooling() {
             }
             for (n, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
                 let code = line.split("//").next().unwrap_or("");
+                // Its own id runs nothing (tests name their folders by it).
+                let code = code.replace("std::process::id()", "");
                 for word in NOT_IN_LANGUAGES {
                     if ALLOWED_IN_LANGUAGES.contains(&(rel.as_str(), *word)) {
                         continue;
