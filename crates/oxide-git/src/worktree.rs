@@ -57,6 +57,21 @@ pub struct Listed {
     pub bare: bool,
 }
 
+/// Add a worktree at `path` with `branch` checked out, made at `from` if
+/// it's a new one.
+pub fn add_at(
+    repo: &Path,
+    path: &Path,
+    branch: &str,
+    from: Option<&str>,
+) -> Result<String, String> {
+    let path = path.to_string_lossy();
+    match from {
+        Some(from) => git(repo, &["worktree", "add", "-b", branch, "--", &path, from]),
+        None => git(repo, &["worktree", "add", "--", &path, branch]),
+    }
+}
+
 /// Remove the worktree at `path`; refused if it has changes.
 pub fn remove_at(repo: &Path, path: &Path) -> Result<String, String> {
     git(repo, &["worktree", "remove", &path.to_string_lossy()])

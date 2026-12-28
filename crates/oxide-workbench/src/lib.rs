@@ -115,6 +115,7 @@ mod hover;
 mod ide_tools;
 mod ide_tools_debug;
 mod ide_tools_git;
+mod ide_tools_vcs;
 mod import_dialog;
 mod inline_blame;
 mod inspect;

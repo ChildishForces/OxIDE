@@ -60,9 +60,12 @@ pub(crate) enum Held {
 /// the project's code or tools on it (builds, runs, the Terminal, the
 /// build tool's model, language servers and formatters, previews).
 pub(crate) fn held_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "build_project"
+    // Version control's run the system's program, as the repository's
+    // settings and hooks say, and nothing is known of it untrusted.
+    name.starts_with("vcs_")
+        || matches!(
+            name,
+            "build_project"
             | "execute_run_configuration"
             | "execute_terminal_command"
             | "xdebug_start_debug_session"
@@ -83,7 +86,7 @@ pub(crate) fn held_tool(name: &str) -> bool {
             // A push runs the repository's pre-push hook (D-1146).
             | "push_branch"
             | "create_pull_request"
-    )
+        )
 }
 
 impl Held {
