@@ -130,7 +130,7 @@ gave identical trees and captures.
 
 ### Reproducing
 
-- **Plugin calls:** `spikes/plugin-spike` (see its README; build the plugin first).
+- **Plugin calls:** `spikes/plugin-spike`, since removed: check out `b3fcb7ed` and see its README (build the plugin first).
 - **Grammars:** `spikes/grammar-wasm-spike` (see its README).
   - It's its own Cargo workspace.
   - `tree-sitter build --wasm` (the CLI from npm, `tree-sitter-cli@0.27`) builds the grammars. It downloads a WASI SDK and wasm-opt into `~/.cache/tree-sitter`, about 630 MB.

@@ -38,7 +38,7 @@ These rules apply to anyone (human or agent) working in this repo.
 - **Porting from IntelliJ CE (Apache-2.0) or `intellij-rust` (MIT) is allowed.** Keep their license and NOTICE text with the ported code and mark it as modified.
 - **Pure Rust.** A C/C++ dependency (e.g. Skia) needs a decision entry first. Platform bindings (objc2, etc.) are fine. Approved exceptions: native Linux menus (GTK/KDE via muda, D-057), fontconfig on Linux (D-071), `ring` as rustls's crypto provider in `oxide-net`, OxIDE's one HTTP client (D-766, D-767; make HTTP requests through it, never a `curl` process), and tree-sitter: its runtime in `oxide-syntax`, each grammar crate in its language crate (D-072, D-077, ADR 0006), or, where a grammar's crate links another tree-sitter or the grammar needs OxIDE's changes, its generated parser vendored in the language crate's `grammar/` and built by its `build.rs` with `cc` (D-400; patched, with the modified `grammar.js` and a patch beside it: D-483).
 - **macOS first, cross-platform by construction** (D-003). Only add dependencies that also support Windows and Linux. Put platform-specific code behind `cfg` in a `platform` module, with no-ops elsewhere.
-- **MSRV is 1.97** for the workspace (wasmtime, for plugins; D-378). Exception: `spikes/ra-spike` needs 1.98 (`ra_ap_*` track the latest stable).
+- **MSRV is 1.97** for the workspace (wasmtime, for plugins; D-378).
 - **rust-analyzer runs out of process, over LSP** (the user's rustup binary; D-065). Don't add `ra_ap_*` to product crates.
 
 ### Languages and their tooling (D-070, ADR 0006, ADR 0021)
@@ -205,7 +205,6 @@ The framework is AppKit-style retained widgets, chosen by the maintainer. A Swif
   - `render-spike --bench`
   - `ui-spike --bench-headless`
   - `core-spike`
-  - `plugin-spike` (build the plugin first; see its README)
 
 ## Environment gotchas
 

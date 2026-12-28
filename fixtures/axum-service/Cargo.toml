@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 # A realistic small web service for measuring rust-analyzer in OxIDE
-# (spikes/ra-spike, D-064). Not part of the OxIDE workspace.
+# (spikes/lsp-spike, D-064). Not part of the OxIDE workspace.
 
 [dependencies]
 axum = "0.8"

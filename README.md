@@ -30,7 +30,7 @@ OxIDE is shaped like IntelliJ. It has the same actions, keymap, tool windows, se
 ## Requirements
 
 - **macOS 14 or later.** Apple Silicon is the release target. The code is cross-platform by construction (D-003): platform code sits behind `cfg` in `platform` modules, and every dependency also supports Windows and Linux. Those platforms aren't built or tested yet.
-- **Rust 1.97 or later** (the workspace's MSRV, needed by wasmtime; D-378). Exception: `spikes/ra-spike` needs 1.98.
+- **Rust 1.97 or later** (the workspace's MSRV, needed by wasmtime; D-378).
 - **For plugins:** the `wasm32-wasip2` target (`rustup target add wasm32-wasip2`).
 - **Language tools aren't bundled.** OxIDE uses what's installed, as RustRover does:
   - Rust: rustup with rust-analyzer (`rustup component add rust-analyzer`)
@@ -179,7 +179,7 @@ A new C or C++ dependency needs a decision entry first. Code ported from Intelli
 | Path | Contents |
 |---|---|
 | `crates/` | The product: platform crates, one crate per language, agents, `oxide-keymaps` (other editors' keymaps), `oxide-import` (VS Code and JetBrains settings), `oxide-plugins`, `oxide-app` |
-| `spikes/` | Experiments that measure and verify: `render-spike`, `ui-spike`, `kit-spike`, `editor-spike` (the damage verifiers and benchmarks), `core-spike`, `lsp-spike`, `plugin-spike`, and more. Each has a README |
+| `spikes/` | Experiments that measure and verify: `render-spike`, `ui-spike`, `kit-spike`, `editor-spike` (the damage verifiers and benchmarks), `core-spike`, `lsp-spike`, and more. Each has a README |
 | `servers/intellij-lsp/` | Java's language server: an IntelliJ Community plugin in Kotlin, shipped prebuilt in `dist/` (ADR 0019) |
 | `plugins/` | Example plugins |
 | `wit/` | The plugin interface (`oxide:plugin`) |

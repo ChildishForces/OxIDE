@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
-# Stock rust-analyzer over LSP (D-065): the same scenario as ra-spike.
+# Stock rust-analyzer over LSP (D-065): the same scenario as the in-process
+# ra-spike, since removed.
 [dependencies]
 serde_json = "1"
