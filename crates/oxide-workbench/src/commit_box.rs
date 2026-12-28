@@ -472,7 +472,7 @@ impl Workbench {
         self.run_commit_options(tree);
         // The template, the authors and the hooks: once there's a
         // repository, and again after each commit.
-        if self.git.repo.is_some() && !self.commit_setup_asked {
+        if self.git.git_root().is_some() && !self.commit_setup_asked {
             self.commit_setup_asked = true;
             self.git
                 .spawn(|root| git::Done::CommitSetup(Setup::load(root)));

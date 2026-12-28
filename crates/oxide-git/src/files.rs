@@ -18,9 +18,27 @@ pub fn git_dir(dir: &Path) -> Option<PathBuf> {
     Some(dir.join(to.trim()))
 }
 
-/// The nearest folder with a `.git`, from `dir` up.
+/// Whether `dir` is a repository's folder, or a worktree's.
+pub fn is_root(dir: &Path) -> bool {
+    dir.join(".git").exists()
+}
+
+/// The nearest folder that's a repository's, from `dir` up.
 pub fn containing(dir: &Path) -> Option<&Path> {
-    dir.ancestors().find(|d| d.join(".git").exists())
+    dir.ancestors().find(|d| is_root(d))
+}
+
+/// Where the repository at `dir` keeps what its worktrees share: its Git
+/// folder, or a worktree's main one's.
+fn common_dir(dir: &Path) -> Option<PathBuf> {
+    let git = git_dir(dir)?;
+    let common = std::fs::read_to_string(git.join("commondir"));
+    Some(common.map_or(git.clone(), |c| git.join(c.trim())))
+}
+
+/// Whether it's a clone without its whole history (S15).
+pub fn is_shallow(dir: &Path) -> bool {
+    common_dir(dir).is_some_and(|d| d.join("shallow").exists())
 }
 
 /// The branch checked out at `dir`, from its `HEAD`: its name, or a
@@ -37,11 +55,9 @@ pub fn branch(dir: &Path) -> Option<String> {
 /// The branches of the repository at `dir`, its own and its remotes'
 /// (`origin/main`), each sorted; a worktree's from its common folder.
 pub fn branches(dir: &Path) -> (Vec<String>, Vec<String>) {
-    let Some(git) = git_dir(dir) else {
+    let Some(common) = common_dir(dir) else {
         return Default::default();
     };
-    let common = std::fs::read_to_string(git.join("commondir"));
-    let common = common.map_or(git.clone(), |c| git.join(c.trim()));
     let packed = std::fs::read_to_string(common.join("packed-refs")).unwrap_or_default();
     let under = |prefix: &str| {
         let base = common.join(prefix);

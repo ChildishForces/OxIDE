@@ -1060,7 +1060,7 @@ mod clone_tests {
         let dest = base.join("work");
         let cancel = std::sync::atomic::AtomicBool::new(false);
         clone_with(&url, &dest, Some(1), &cancel, |_| {}).unwrap();
-        let shallow = || crate::Repo::discover(&dest).unwrap().is_shallow();
+        let shallow = || crate::files::is_shallow(&dest);
         assert!(shallow());
         assert_eq!(git(&dest, &["rev-list", "--count", "HEAD"]).unwrap(), "1");
         unshallow(&dest).unwrap();

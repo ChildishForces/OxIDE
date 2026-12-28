@@ -178,9 +178,31 @@ pub struct StageEntry {
 /// No limit on a file's size ([`Repository::content`]).
 pub const NO_LIMIT: u64 = u64::MAX;
 
+/// A version control system: how its repositories are recognized, before
+/// one is opened. `is_root` and `is_state` only look at names and what's
+/// there: they're for folders that may not be trusted too.
+pub trait System: Sync {
+    /// Its name, as the user knows it: "Git".
+    fn name(&self) -> &'static str;
+
+    /// The repository `path` is in: the nearest, from it up.
+    fn find(&self, path: &Path) -> Option<std::sync::Arc<dyn Repository>>;
+
+    /// The repositories inside `project`, itself left out: their folders.
+    fn inside(&self, project: &Path) -> Vec<PathBuf>;
+
+    /// Whether `dir` is a repository's own folder.
+    fn is_root(&self, dir: &Path) -> bool;
+
+    /// Whether `path` is where the repository at `root` keeps its state
+    /// (what's checked out, its branches): when it changes, the repository
+    /// is read again.
+    fn is_state(&self, root: &Path, path: &Path) -> bool;
+}
+
 /// A repository the project's files are in, read from any thread.
 pub trait Repository: Send + Sync {
-    /// The system's name, as the user knows it: "Git".
+    /// Its system's name ([`System::name`]).
     fn system(&self) -> &'static str;
 
     /// The working files' folder (canonical).
@@ -304,6 +326,13 @@ pub trait Repository: Send + Sync {
     fn commit_times(&self, limit: usize) -> Result<Vec<(String, i64)>, String> {
         let log = self.log(limit)?;
         Ok(log.into_iter().map(|c| (c.id, c.time)).collect())
+    }
+
+    /// The files and folders left out of version control, absolute; a
+    /// folder that's ignored whole once, as itself. None, for a system
+    /// that can't list them.
+    fn ignored(&self) -> Result<Vec<PathBuf>, String> {
+        Ok(Vec::new())
     }
 
     /// The email address the user's own commits have, if it's known.

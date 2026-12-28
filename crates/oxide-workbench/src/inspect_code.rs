@@ -532,7 +532,7 @@ impl Workbench {
             self.last_inspect.as_ref(),
             preset,
             named,
-            self.git.repo.is_some(),
+            self.git.vcs().is_some(),
         ));
     }
 
