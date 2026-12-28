@@ -346,7 +346,8 @@ mod tests {
     /// A clone of a bare remote with one pushed commit.
     fn repos(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
         let base = std::env::temp_dir().join(format!(
-            "oxide-push-{tag}-{:?}",
+            "oxide-push-{tag}-{}-{:?}",
+            std::process::id(),
             std::thread::current().id()
         ));
         let _ = std::fs::remove_dir_all(&base);

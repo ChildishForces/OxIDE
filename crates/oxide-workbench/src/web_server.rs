@@ -341,8 +341,11 @@ mod tests {
         let script = page.find("<script>").unwrap();
         assert!(script > page.find("hi").unwrap() && script < page.find("</BODY>").unwrap());
         assert!(page.contains("/t0k/__oxide_reload"));
-        let dir =
-            std::env::temp_dir().join(format!("oxide-web-r-{:?}", std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-web-r-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let generation = |dir: &Path| -> u64 {
@@ -363,7 +366,11 @@ mod tests {
     /// nothing without it, nothing outside the project.
     #[test]
     fn serves_the_project_under_its_token_only() {
-        let dir = std::env::temp_dir().join(format!("oxide-web-{:?}", std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-web-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("site/css")).unwrap();
         std::fs::write(dir.join("site/index.html"), "<link href=\"css/a b.css\">").unwrap();
