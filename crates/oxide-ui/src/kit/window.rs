@@ -1151,6 +1151,9 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 }
                 handled
             }
+            WindowEvent::KeyboardInput { event: key, .. } => {
+                self.tree.key_released(&key.logical_key)
+            }
             WindowEvent::Ime(ime) => self.tree.key_event(&Event::Ime(ime.clone())),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 self.tree.invalidate_all();
@@ -1442,6 +1445,9 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                         Resolved::Actions(mapped) => actions.push((mapped, Some(key.clone()))),
                         Resolved::Waiting | Resolved::Dropped => {}
                     }
+                }
+                WindowEvent::KeyboardInput { event: key, .. } => {
+                    w.tree.key_released(&key.logical_key);
                 }
                 WindowEvent::Ime(ime) => {
                     w.tree.key_event(&Event::Ime(ime.clone()));

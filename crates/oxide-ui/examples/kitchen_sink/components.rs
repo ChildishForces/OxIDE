@@ -362,9 +362,9 @@ pub fn stories() -> Vec<Story> {
             group: "Inputs",
             name: "Segmented control",
             icon: icons::split_down,
-            lead: "One of two to four options, all in view, the choice's fill sliding to it. For modes and views (Editor, Both, Preview).",
+            lead: "One of two to four options, all in view, the choice on glass that slides to it. For modes and views (Editor, Both, Preview).",
             api: "kit::widgets::SegmentedControl",
-            refs: &[],
+            refs: &["D-302", "D-1798414511"],
             knobs: &[
                 Knob::Choice("Options", &["Two", "Three", "Four"], 1),
                 Knob::Choice("Width", &["Snug", "Roomy"], 1),
