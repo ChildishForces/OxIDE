@@ -26,12 +26,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use oxide_editor::EditorView;
-use oxide_git::{LineChange, LineChangeKind};
 use oxide_render::{Color, Quad, Rect};
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{IconBar, Label, Panel, PopUpButton, Toggle};
 use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree};
 use oxide_ui::theme::{self, Paint, Token};
+use oxide_vcs::{LineChange, LineChangeKind};
 
 const ADDED: oxide_ui::theme::Token = oxide_ui::theme::DIFF_ADDED;
 const MODIFIED: oxide_ui::theme::Token = oxide_ui::theme::DIFF_MODIFIED;
@@ -886,7 +886,7 @@ fn normalize(text: &str, ws: Whitespace) -> String {
 /// The changes between `old` and `new`, whitespace counted as `ws` says.
 pub fn changes(old: &str, new: &str, ws: Whitespace) -> Vec<LineChange> {
     match ws {
-        Whitespace::Exact => oxide_git::line_changes(old, new),
+        Whitespace::Exact => oxide_vcs::line_changes(old, new),
         // Empty lines added or removed aren't changes (S19).
         Whitespace::IgnoreEmpty => {
             let (o, n) = (normalize(old, ws), normalize(new, ws));
@@ -895,12 +895,12 @@ pub fn changes(old: &str, new: &str, ws: Whitespace) -> Vec<LineChange> {
                 ls.get(r.clone())
                     .is_none_or(|v| v.iter().all(|l| l.is_empty()))
             };
-            oxide_git::line_changes(&o, &n)
+            oxide_vcs::line_changes(&o, &n)
                 .into_iter()
                 .filter(|c| !(blank(&ol, &c.old) && blank(&nl, &c.new)))
                 .collect()
         }
-        _ => oxide_git::line_changes(&normalize(old, ws), &normalize(new, ws)),
+        _ => oxide_vcs::line_changes(&normalize(old, ws), &normalize(new, ws)),
     }
 }
 
@@ -2575,8 +2575,8 @@ fn inner_changes(
         return (Vec::new(), Vec::new());
     }
     let (wa, wb) = match granularity {
-        Granularity::Words => oxide_git::word_changes(a, b),
-        Granularity::Chars => oxide_git::char_changes(a, b),
+        Granularity::Words => oxide_vcs::word_changes(a, b),
+        Granularity::Chars => oxide_vcs::char_changes(a, b),
         Granularity::Lines | Granularity::None => return (Vec::new(), Vec::new()),
         // Line by line (S19): each old line against the new one in its
         // place, the rest of the longer side's lines whole.
@@ -2590,7 +2590,7 @@ fn inner_changes(
             for i in 0..al.len().max(bl.len()) {
                 match (al.get(i), bl.get(i)) {
                     (Some(x), Some(y)) => {
-                        let (ra, rb) = oxide_git::word_changes(x, y);
+                        let (ra, rb) = oxide_vcs::word_changes(x, y);
                         wa.extend(ra.into_iter().map(|r| r.start + oa..r.end + oa));
                         wb.extend(rb.into_iter().map(|r| r.start + ob..r.end + ob));
                     }
@@ -2991,7 +2991,7 @@ mod tests {
     fn modified_lines_get_word_highlights() {
         let old = "a\nlet x = 1;\nz\n";
         let new = "a\nlet y = 1;\nz\n";
-        let changes = oxide_git::line_changes(old, new);
+        let changes = oxide_vcs::line_changes(old, new);
         let ((ol, ow), (nl, nw)) =
             backgrounds(old, new, &changes, Granularity::Words, Whitespace::Exact);
         assert_eq!(ol, [(1..2, Paint::from(MODIFIED))]);

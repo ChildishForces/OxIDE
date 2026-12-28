@@ -182,7 +182,7 @@ pub fn sort(old: Option<&str>, new: &str, c: &Comments) -> Sorted {
     };
     let before = items(old, c);
     let mut out = Sorted::default();
-    for ch in oxide_git::line_changes(old, new) {
+    for ch in oxide_vcs::line_changes(old, new) {
         if ch.new.is_empty() {
             continue;
         }

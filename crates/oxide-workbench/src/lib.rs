@@ -11158,7 +11158,7 @@ impl Workbench {
                     // local remote base [output]: the output is the local
                     // file when it isn't given.
                     let output = files.get(3).unwrap_or(&files[0]).clone();
-                    let sides = oxide_git::merge::Sides {
+                    let sides = oxide_vcs::merge::Sides {
                         ours: read(&files[0]),
                         theirs: read(&files[1]),
                         base: read(&files[2]),
@@ -28453,7 +28453,7 @@ impl Workbench {
         self.focus_editor(tree);
     }
 
-    fn open_merge(&mut self, tree: &mut WidgetTree, path: PathBuf, sides: oxide_git::merge::Sides) {
+    fn open_merge(&mut self, tree: &mut WidgetTree, path: PathBuf, sides: oxide_vcs::merge::Sides) {
         if self.merges.iter().any(|m| m.path == path) {
             return;
         }
@@ -28695,7 +28695,7 @@ impl Workbench {
                     let rel = p.strip_prefix(root).unwrap_or(p).to_string_lossy();
                     let old = repo.head_text(p);
                     let new = std::fs::read_to_string(p).ok();
-                    oxide_git::patch::unified_text(&rel, old.as_deref(), new.as_deref())
+                    oxide_vcs::unified_text(&rel, old.as_deref(), new.as_deref())
                 })
                 .collect();
             git::Done::MessageDiff { diff, files }
@@ -33940,7 +33940,7 @@ impl Workbench {
                             let Ok(m::Conflict::Text(sides)) = m::conflict(root, &path) else {
                                 continue;
                             };
-                            if let Some(text) = m::resolve_file(&sides)
+                            if let Some(text) = oxide_vcs::merge::resolve_file(&sides)
                                 && std::fs::write(&path, text).is_ok()
                                 && m::mark_resolved(root, &path).is_ok()
                             {

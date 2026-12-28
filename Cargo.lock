@@ -7747,7 +7747,6 @@ name = "oxide-git"
 version = "0.3.11"
 dependencies = [
  "gix",
- "imara-diff",
  "oxide-text",
  "oxide-vcs",
  "regex",
@@ -8465,6 +8464,9 @@ dependencies = [
 [[package]]
 name = "oxide-vcs"
 version = "0.3.11"
+dependencies = [
+ "imara-diff",
+]
 
 [[package]]
 name = "oxide-voice"

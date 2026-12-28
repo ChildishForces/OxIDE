@@ -18,10 +18,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use oxide_editor::{ChangeKind, ChangeMarker};
-use oxide_git::{Branches, LineChangeKind, Repo};
+use oxide_git::{Branches, Repo};
 use oxide_ui::Waker;
 use oxide_ui::kit::WidgetId;
-use oxide_vcs::{Changed, FileStatus, Index, NO_LIMIT, Repository, Revision, StatusKind};
+use oxide_vcs::{
+    Changed, FileStatus, Index, LineChangeKind, NO_LIMIT, Repository, Revision, StatusKind,
+};
 
 /// Said when something needs a staging area and the system has none.
 pub(crate) const NO_INDEX: &str = "This version control system has no staging area";
@@ -508,7 +510,7 @@ pub fn status_color(kind: StatusKind) -> oxide_ui::theme::Token {
 /// staged ones marked so and drawn hollow.
 fn stage_hunks(head: &str, index: &str, text: &str) -> Vec<Hunk> {
     let mut out = hunks(index, text);
-    let unstaged = oxide_git::line_changes(index, text);
+    let unstaged = oxide_vcs::line_changes(index, text);
     // An index line's place in the text, if the text hasn't changed it.
     let place = |il: usize| -> Option<usize> {
         let mut delta: isize = 0;
@@ -524,7 +526,7 @@ fn stage_hunks(head: &str, index: &str, text: &str) -> Vec<Hunk> {
         Some((il as isize + delta).max(0) as usize)
     };
     let head_lines: Vec<&str> = head.split_inclusive('\n').collect();
-    for c in oxide_git::line_changes(head, index) {
+    for c in oxide_vcs::line_changes(head, index) {
         let lines = if c.new.is_empty() {
             match place(c.new.start) {
                 Some(at) => at..at,
@@ -562,7 +564,7 @@ pub(crate) fn hunks(head: &str, text: &str) -> Vec<Hunk> {
     let old_lines: Vec<&str> = head.split_inclusive('\n').collect();
     let new_lines: Vec<&str> = text.split_inclusive('\n').collect();
     let squeeze = |ls: &[&str]| -> String { ls.concat().split_whitespace().collect() };
-    oxide_git::line_changes(head, text)
+    oxide_vcs::line_changes(head, text)
         .into_iter()
         .map(|c| {
             let old = old_lines.get(c.old.clone()).unwrap_or(&[]);

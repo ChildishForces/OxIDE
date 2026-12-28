@@ -15,7 +15,6 @@ pub mod blame;
 pub mod branch_ops;
 pub mod cli;
 pub mod console;
-pub mod diff;
 pub mod forge;
 pub mod history;
 pub mod ignore;
@@ -36,8 +35,6 @@ pub mod worktree;
 use std::path::{Path, PathBuf};
 
 use oxide_vcs::{Commit, FileStatus, Ref, RefKind, Repository, Revision, StatusKind};
-
-pub use diff::{LineChange, LineChangeKind, char_changes, line_changes, word_changes};
 
 /// Fetch's tags (S19, IntelliJ's Fetch tags): `auto` (git's own: those
 /// on the branches fetched), `always` (`--tags`) or `never`
@@ -630,7 +627,7 @@ mod timing {
         );
         let now = std::fs::read_to_string(&f).unwrap();
         let t = std::time::Instant::now();
-        let c = super::line_changes(&head, &now);
+        let c = oxide_vcs::line_changes(&head, &now);
         eprintln!(
             "diff: {} hunks over {} lines in {:.2} ms",
             c.len(),

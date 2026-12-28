@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
-use oxide_git::LineChange;
+use oxide_vcs::LineChange;
 
 /// What's left out of a file's commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -130,7 +130,7 @@ impl Selection {
 pub fn keyed(old: &str, new: &str) -> Vec<(u64, LineChange)> {
     let ol: Vec<&str> = old.split_inclusive('\n').collect();
     let nl: Vec<&str> = new.split_inclusive('\n').collect();
-    oxide_git::line_changes(old, new)
+    oxide_vcs::line_changes(old, new)
         .into_iter()
         .map(|c| (key(&ol, &nl, &c), c))
         .collect()
@@ -157,7 +157,7 @@ pub fn content(old: &str, new: &str, sel: &Selection) -> String {
     let nl: Vec<&str> = new.split_inclusive('\n').collect();
     let mut out = String::new();
     let mut at = 0;
-    for c in oxide_git::line_changes(old, new) {
+    for c in oxide_vcs::line_changes(old, new) {
         let k = key(&ol, &nl, &c);
         let chosen = sel.chosen(&c);
         for l in &ol[at.min(ol.len())..c.old.start.min(ol.len())] {

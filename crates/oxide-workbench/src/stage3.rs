@@ -24,11 +24,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use oxide_editor::EditorView;
-use oxide_git::LineChange;
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{IconBar, Label, Panel};
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
+use oxide_vcs::LineChange;
 
 use crate::diff::{ArrowSide, Arrows, Band, Divider, y_of};
 
@@ -197,9 +197,9 @@ fn v_of(segs: &[Seg], row: f32, pane: usize) -> f32 {
 
 fn tint(c: &LineChange) -> theme::Token {
     match c.kind {
-        oxide_git::LineChangeKind::Added => theme::DIFF_ADDED,
-        oxide_git::LineChangeKind::Modified => theme::DIFF_MODIFIED,
-        oxide_git::LineChangeKind::Deleted => theme::DIFF_DELETED,
+        oxide_vcs::LineChangeKind::Added => theme::DIFF_ADDED,
+        oxide_vcs::LineChangeKind::Modified => theme::DIFF_MODIFIED,
+        oxide_vcs::LineChangeKind::Deleted => theme::DIFF_DELETED,
     }
 }
 
@@ -383,7 +383,7 @@ impl ThreeWayTab {
         local.set_line_backgrounds_in_gutter(true);
         local.set_scroll_sink(Some(sink.clone()));
         let local_id = tree.add_child(body, local);
-        let staged_changes = oxide_git::line_changes(&head, &index);
+        let staged_changes = oxide_vcs::line_changes(&head, &index);
         Self {
             container,
             path,
@@ -430,7 +430,7 @@ impl ThreeWayTab {
         Self::replace(tree, self.head, &head, true);
         Self::replace(tree, self.staged, &index, false);
         self.staged_version = self.pane_version(tree, self.staged);
-        self.staged_changes = oxide_git::line_changes(&head, &index);
+        self.staged_changes = oxide_vcs::line_changes(&head, &index);
         self.head_text = head;
         self.index_text = index;
         self.version = None;
@@ -467,7 +467,7 @@ impl ThreeWayTab {
     fn set_index(&mut self, tree: &mut WidgetTree, text: String) -> Effect {
         Self::replace(tree, self.staged, &text, false);
         self.staged_version = self.pane_version(tree, self.staged);
-        self.staged_changes = oxide_git::line_changes(&self.head_text, &text);
+        self.staged_changes = oxide_vcs::line_changes(&self.head_text, &text);
         self.index_text = text.clone();
         self.unsaved = false;
         self.version = None;
@@ -566,7 +566,7 @@ impl ThreeWayTab {
                 .map(|e| e.buffer.text())
                 .unwrap_or_default();
             if text != self.index_text {
-                self.staged_changes = oxide_git::line_changes(&self.head_text, &text);
+                self.staged_changes = oxide_vcs::line_changes(&self.head_text, &text);
                 self.index_text = text;
                 self.unsaved = true;
                 self.version = None;
@@ -578,7 +578,7 @@ impl ThreeWayTab {
                 .get_mut_quiet::<EditorView>(self.local)
                 .map(|e| e.buffer.text())
                 .unwrap_or_default();
-            self.local_changes = oxide_git::line_changes(&self.index_text, &local);
+            self.local_changes = oxide_vcs::line_changes(&self.index_text, &local);
             self.tint(tree, &local);
             self.shown = None;
         }
@@ -588,7 +588,7 @@ impl ThreeWayTab {
                 out.push(self.set_index(tree, text));
                 // The file against the new index.
                 let local = self.local_text(tree);
-                self.local_changes = oxide_git::line_changes(&self.index_text, &local);
+                self.local_changes = oxide_vcs::line_changes(&self.index_text, &local);
                 self.tint(tree, &local);
             }
         }
@@ -778,15 +778,15 @@ mod tests {
     #[test]
     fn changes_group_by_the_index_lines_they_touch() {
         // HEAD a b c d; index a B c d (b staged); file a B c d e (e not).
-        let staged = oxide_git::line_changes("a\nb\nc\nd\n", "a\nB\nc\nd\n");
-        let local = oxide_git::line_changes("a\nB\nc\nd\n", "a\nB\nc\nd\ne\n");
+        let staged = oxide_vcs::line_changes("a\nb\nc\nd\n", "a\nB\nc\nd\n");
+        let local = oxide_vcs::line_changes("a\nB\nc\nd\n", "a\nB\nc\nd\ne\n");
         assert_eq!(
             groups(&staged, &local),
             [[1..2, 1..2, 1..2], [4..4, 4..4, 4..5]]
         );
         // The same line staged and changed again: one group.
-        let staged = oxide_git::line_changes("a\nb\n", "a\nB\n");
-        let local = oxide_git::line_changes("a\nB\n", "a\nBB\nx\n");
+        let staged = oxide_vcs::line_changes("a\nb\n", "a\nB\n");
+        let local = oxide_vcs::line_changes("a\nB\n", "a\nBB\nx\n");
         assert_eq!(groups(&staged, &local), [[1..2, 1..2, 1..3]]);
     }
 }

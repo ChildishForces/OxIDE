@@ -423,7 +423,7 @@ pub(super) fn work(entries: &[Entry], subagents: &HashSet<String>) -> Work {
 
 /// Lines added and removed from `old` to `new`.
 pub(super) fn diff_counts(old: &str, new: &str) -> (usize, usize) {
-    oxide_git::line_changes(old, new)
+    oxide_vcs::line_changes(old, new)
         .iter()
         .fold((0, 0), |(a, r), c| (a + c.new.len(), r + c.old.len()))
 }

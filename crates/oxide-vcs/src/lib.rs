@@ -8,14 +8,19 @@
 
 mod annotate;
 mod dates;
+mod diff;
 mod graph;
 mod history;
+pub mod merge;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 pub use annotate::{Annotations, Blame, BlameLine, BlameOptions, LineCommits, Movements};
 pub use dates::{date_of, pretty_dates, set_date_format, when};
+pub use diff::{
+    LineChange, LineChangeKind, char_changes, line_changes, unified_text, word_changes,
+};
 pub use graph::{GraphRow, graph};
 pub use history::{
     CombinedFile, Commit, LogQuery, MergeFiles, Ref, RefKind, When, combined_files, merge_files,

@@ -863,7 +863,7 @@ fn pair_words(rows: &mut [Row]) {
             let (Row::Line(o, _), Row::Line(n, _)) = (&rows[del + p], &rows[add + p]) else {
                 continue;
             };
-            let (wo, wn) = oxide_git::word_changes(&o.text, &n.text);
+            let (wo, wn) = oxide_vcs::word_changes(&o.text, &n.text);
             // A line changed all over reads better without.
             let all = |w: &[Range<usize>], len: usize| {
                 w.iter().map(|r| r.len()).sum::<usize>() * 10 >= len * 7

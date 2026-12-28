@@ -8,3 +8,4 @@ license.workspace = true
 
 # What the workbench asks of any version control system (ADR 0027).
 [dependencies]
+imara-diff = "0.2"

@@ -223,7 +223,7 @@ impl Agents {
                     .map(|ch| {
                         let first = ch.steps.first().and_then(|s| s.0.as_deref());
                         let last = ch.steps.last().map(|s| s.1.as_str());
-                        oxide_git::patch::unified_text(&rel(&ch.path), first, last)
+                        oxide_vcs::unified_text(&rel(&ch.path), first, last)
                     })
                     .collect();
                 let conversation: String = c
