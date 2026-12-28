@@ -68,7 +68,7 @@ pub struct Status {
 pub enum Revision {
     /// The one the working files are compared with (Git's `HEAD`).
     Current,
-    /// By its full id.
+    /// By its id, or another name the system has for it: a branch, a tag.
     Id(String),
 }
 

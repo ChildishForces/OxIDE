@@ -38,8 +38,15 @@ impl Repository for Repo {
                 Err(e) => return Err(err(e)),
             },
             Revision::Id(id) => {
-                let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(err)?;
-                repo.find_commit(id).map_err(err)?
+                let object = match gix::ObjectId::from_hex(id.as_bytes()) {
+                    Ok(id) => repo.find_object(id).map_err(err)?,
+                    // A name: a branch, a tag, `stash@{0}^1`.
+                    Err(_) => {
+                        let id = repo.rev_parse_single(id.as_str()).map_err(err)?;
+                        id.object().map_err(err)?
+                    }
+                };
+                object.peel_to_commit().map_err(err)?
             }
         };
         let tree = commit.tree().map_err(err)?;
@@ -239,6 +246,31 @@ mod tests {
         assert!(index.status().unwrap()[0].unstaged.is_none());
         index.unstage(std::slice::from_ref(&a)).unwrap();
         assert!(index.status().unwrap()[0].staged.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file at what isn't a full id: a branch, a tag, the start of an
+    /// id, and a stash and the commit it was made on.
+    #[test]
+    fn revisions_by_name() {
+        let (dir, git) = repo();
+        let g = |args: &[&str]| cli::git(&dir, args).unwrap();
+        let a = dir.join("a.txt");
+        let first = g(&["rev-parse", "HEAD"]).trim().to_string();
+        g(&["branch", "topic/old"]);
+        g(&["tag", "-a", "v1", "-m", "One"]);
+        std::fs::write(&a, "committed\n").unwrap();
+        g(&["commit", "-qam", "Second"]);
+        std::fs::write(&a, "stashed\n").unwrap();
+        g(&["stash", "-q"]);
+        let read = |rev: &str| text(&git, &a, Revision::Id(rev.into()));
+        for old in ["topic/old", "v1", &first[..8], &first, "HEAD~1"] {
+            assert_eq!(read(old).as_deref(), Some("one\ntwo\nthree\n"), "{old}");
+        }
+        assert_eq!(read("stash@{0}^1").as_deref(), Some("committed\n"));
+        assert_eq!(read("stash@{0}").as_deref(), Some("stashed\n"));
+        let none = git.content(&a, &Revision::Id("no-such-branch".into()), NO_LIMIT);
+        assert!(none.is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -11,6 +11,7 @@ This guide covers OxIDE's version control: Git (the `oxide-git` crate and the wo
 - **`status` is told what may have changed** (`Changed`): the file watcher's paths through `Git::refresh_changed`, or `Everything` through `Git::refresh`. Git looks at the disk itself and ignores it; another system may not. Its answer has the current revision too, so a system that runs a process needs one, not two.
 - **An optional part is a method that returns another trait or `None`.** Where a system has none, the operation says so (`git::NO_INDEX`); it's never done some other way, such as a whole file committed for its ticked lines. A commit asked for an option the system can't do (`CommitOptions`) fails too, and doesn't leave it out (D-1798454348).
 - **Operations on a repository** go through `Git::run_repo` (a title, and its end as `Done::Op`), `run_index` (the same, on the staging area) and `spawn_repo` (answering with a `Done`), each on the repository the path is in. `run_at` and `spawn_at`, which hand over a folder, are for what only Git does.
+- **A `Revision::Id` is an id or another name the system has for a revision** (a branch, a tag, Git's `<stash>^1`): Compare with Branch and a stash's diffs pass names. A name it doesn't know is an error, not a missing file.
 - **`content` takes a size limit** and says `TooLarge` without fetching the file. The reader passes `NO_LIMIT` for now, as Git's files are local.
 
 ### Reads with gitoxide, writes with the user's git
