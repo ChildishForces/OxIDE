@@ -22,7 +22,7 @@ This guide covers OxIDE's plugin system: plugins as WebAssembly components on wa
   - never reuse an instance after it traps: drop it, and the next call makes a fresh one;
   - give each call an epoch budget sized to the operation (sleep granularity matters: 50 ticks of 10 ms fired at about 0.74 s in the spike);
   - don't copy whole files into plugins where a host resource will do: expose WIT `resource`s (document or syntax-tree handles). (D-043)
-- **Cache compiled code**, keyed by the component's bytes and the engine's compatibility hash. Phase 0's spike (wasmtime 51, M4 Max): compiling 37 ms, loading precompiled 0.15 ms, instantiating 0.3 ms; a call's overhead 1.5 µs (native 0.26 µs); a 3.2 MB file processed in 11.7 ms against 3.5 ms native, copying included; an infinite loop stopped by epoch interruption (10 ms ticks), with a fresh instance in 0.1 ms; about 60 KB per instance. The spike and its draft interface (`oxide:plugin@0.1.0`, world `inspection`) are in `spikes/plugin-spike/`. (D-043, D-380)
+- **Cache compiled code**, keyed by the component's bytes and the engine's compatibility hash. Phase 0's spike (wasmtime 51, M4 Max): compiling 37 ms, loading precompiled 0.15 ms, instantiating 0.3 ms; a call's overhead 1.5 µs (native 0.26 µs); a 3.2 MB file processed in 11.7 ms against 3.5 ms native, copying included; an infinite loop stopped by epoch interruption (10 ms ticks), with a fresh instance in 0.1 ms; about 60 KB per instance. The spike and its draft interface (`oxide:plugin@0.1.0`, world `inspection`) are removed, with the `todo-inspection` plugin they ran; they're in git history (`git show b3fcb7ed:spikes/plugin-spike/src/main.rs`). (D-043, D-380, D-1798495184)
 
 ## WASM grammars and language packs
 

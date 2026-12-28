@@ -231,7 +231,7 @@ The hierarchy markers plan (`hierarchy-markers-plan.md`, approved by the maintai
 
 ## Measured baselines
 
-- **In-process ra-spike on this repo** (450 crates): load 0.6–1.0 s, priming 3.1 s, warm diagnostics ~1 ms, completion 5.8 ms warm, 3.5–3.6 GB RSS; on the Axum fixture (90 crates) ~950 MB, so most memory is the dependency closure. Without priming, first diagnostics took 8.2 s: prime in parallel at startup. `spikes/ra-spike` is kept as this historical baseline (D-063, D-064).
+- **In-process ra-spike on this repo** (450 crates): load 0.6–1.0 s, priming 3.1 s, warm diagnostics ~1 ms, completion 5.8 ms warm, 3.5–3.6 GB RSS; on the Axum fixture (90 crates) ~950 MB, so most memory is the dependency closure. Without priming, first diagnostics took 8.2 s: prime in parallel at startup. The spike is removed; its code is in git history (`git show b3fcb7ed:spikes/ra-spike/src/main.rs`) (D-063, D-064, D-1798495184).
 - **Over LSP in the workbench** (`fixtures/axum-service`): rust-analyzer ready in 2.8–2.9 s; `definition` 0.3 ms warm; hover 12 ms; code actions 12 ms; 26 inlay hints in 18 ms; `workspace/symbol` 0.2 ms warm (D-068, D-076, D-082, D-085, D-095, D-101).
 
 ## Superseded and historical decisions
