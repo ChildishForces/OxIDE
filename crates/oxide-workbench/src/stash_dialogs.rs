@@ -166,8 +166,9 @@ impl Component for UnstashForm {
 pub enum UnstashAsk {
     /// The selected stash's files.
     Files(String),
-    /// A file's change in the stash: the stash's commit, and the file.
-    View(String, PathBuf),
+    /// A file's change in the stash: the stash's commit, the file, and
+    /// whether it was untracked.
+    View(String, PathBuf, bool),
     Apply {
         name: String,
         pop: bool,
@@ -311,8 +312,8 @@ impl UnstashDialog {
                     .on_activate(move |_, i| {
                         let mut s = s4.borrow_mut();
                         let id = s.stashes.get(s.selected).map(|x| x.id.clone());
-                        if let (Some(id), Some((_, p))) = (id, s.files.get(i).cloned()) {
-                            s.asks.push(UnstashAsk::View(id, p));
+                        if let (Some(id), Some((k, p))) = (id, s.files.get(i).cloned()) {
+                            s.asks.push(UnstashAsk::View(id, p, k == '?'));
                         }
                     }),
                 );
@@ -483,6 +484,11 @@ impl UnstashDialog {
         if let Some(p) = *self.form.pop.borrow() {
             p.set(pop);
         }
+    }
+
+    #[cfg(test)]
+    pub fn ask_for_tests(&self, ask: UnstashAsk) {
+        self.shared.borrow_mut().asks.push(ask);
     }
 
     #[cfg(test)]

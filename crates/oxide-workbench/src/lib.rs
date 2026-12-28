@@ -34595,7 +34595,7 @@ impl Workbench {
                                 d.set_files(tree, &name, files);
                             }
                         }
-                        UnstashAsk::View(id, path) => {
+                        UnstashAsk::View(id, path, _) => {
                             let Some(s) = shelf_of(shelves, &id) else {
                                 continue;
                             };
@@ -34656,10 +34656,13 @@ impl Workbench {
                             let result = stash::files(root, &name);
                             git::Done::StashFiles { name, result }
                         }),
-                        UnstashAsk::View(id, path) => {
+                        UnstashAsk::View(id, path, untracked) => {
                             // Untracked files are the stash's third parent.
-                            let (old, new) = (format!("{id}^1"), id.clone());
-                            self.git.pair(&path, Some(old), &new);
+                            let (old, new) = match untracked {
+                                true => (None, format!("{id}^3")),
+                                false => (Some(format!("{id}^1")), id),
+                            };
+                            self.git.pair(&path, old, &new);
                         }
                         UnstashAsk::Apply {
                             name,
@@ -41699,6 +41702,19 @@ but your token has only been granted the: ['repo'] scopes."
                     && p.item(1).is_none()
             })
         });
+        // On a file: its text on the branch against the local one.
+        wb.git.start_for_tests();
+        wb.git_file_act(
+            &mut tree,
+            GitFileAct::CompareRef {
+                rev: "feature".into(),
+                path: a.clone(),
+            },
+        );
+        pump(&mut wb, &mut tree, &|wb, _| !wb.diffs.is_empty());
+        let left = wb.diffs[0].left();
+        let left = tree.get_mut_quiet::<EditorView>(left).unwrap();
+        assert_eq!(left.buffer.text(), "v1\n");
         // Get from Revision into the open document: one undo step, saved.
         wb.open(&mut tree, &a).unwrap();
         wb.get_from_revision(a.clone(), first.clone());
@@ -44989,10 +45005,11 @@ but your token has only been granted the: ['repo'] scopes."
             panic!("the stash dialog");
         };
         d.answer_for_tests("work in progress", false);
+        // Git lists the stash before it puts the files back.
         pump(&mut wb, &mut tree, &|_| {
             out(&["stash", "list"]).contains("work in progress")
+                && out(&["status", "--porcelain"]).is_empty()
         });
-        assert_eq!(out(&["status", "--porcelain"]), "");
         // Unstash: the stash and its file; Pop.
         perform(&mut wb, &mut tree, &GIT_UNSTASH);
         pump(
@@ -45013,7 +45030,8 @@ but your token has only been granted the: ['repo'] scopes."
         // Two stashes: drop one (asked), then clear.
         git(&["stash", "push", "-m", "one"]);
         std::fs::write(dir.join("a.txt"), "B\n").unwrap();
-        git(&["stash", "push", "-m", "two"]);
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        git(&["stash", "push", "-u", "-m", "two"]);
         perform(&mut wb, &mut tree, &GIT_UNSTASH);
         pump(&mut wb, &mut tree, &|wb| {
             matches!(wb.stash_dialog, Some(StashDialogs::Unstash(_)))
@@ -45022,6 +45040,30 @@ but your token has only been granted the: ['repo'] scopes."
             unreachable!()
         };
         assert_eq!(d.stash_count_for_tests(), 2);
+        // A file's change opened, and an untracked file's.
+        let id = git(&["rev-parse", "stash@{0}"]).trim().to_string();
+        let view = |name: &str, untracked| {
+            stash_dialogs::UnstashAsk::View(id.clone(), root.join(name), untracked)
+        };
+        d.ask_for_tests(view("a.txt", false));
+        d.ask_for_tests(view("new.txt", true));
+        wb.git.start_for_tests();
+        pump(&mut wb, &mut tree, &|wb| wb.diffs.len() == 2);
+        let mut texts = Vec::new();
+        for d in &wb.diffs {
+            for side in d.panes() {
+                texts.push(
+                    tree.get_mut_quiet::<EditorView>(side)
+                        .unwrap()
+                        .buffer
+                        .text(),
+                );
+            }
+        }
+        assert_eq!(texts, ["a\n", "B\n", "", "new\n"]);
+        let Some(StashDialogs::Unstash(d)) = wb.stash_dialog.as_mut() else {
+            unreachable!()
+        };
         d.press_for_tests(1);
         wb.run_stash_dialog(&mut tree);
         let Some(StashDialogs::Unstash(d)) = wb.stash_dialog.as_ref() else {
