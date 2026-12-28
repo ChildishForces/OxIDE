@@ -474,22 +474,6 @@ pub fn fetch(root: &Path) -> Result<String, String> {
     git(root, &args)
 }
 
-/// Switch to `branch`: a local one, or a remote one (`origin/x`) as a new
-/// local branch tracking it.
-pub fn checkout(root: &Path, branch: &str, remote: bool) -> Result<String, String> {
-    if remote {
-        let local = branch.split_once('/').map_or(branch, |(_, b)| b);
-        git(root, &["switch", "--track", "-c", local, branch])
-    } else {
-        git(root, &["switch", branch])
-    }
-}
-
-/// A new branch from `HEAD`, switched to.
-pub fn new_branch(root: &Path, name: &str) -> Result<String, String> {
-    git(root, &["switch", "-c", name])
-}
-
 /// The files a commit changed: (status letter, path). A merge's are what
 /// it changed against its first parent, as IntelliJ shows them; the first
 /// commit's, everything it added.
@@ -631,26 +615,6 @@ pub(crate) fn changed_since(
     let mut args = vec!["diff", "--name-status", "--no-renames", rev, "--"];
     args.extend(scope);
     Ok(changed_files(root, &git(root, &args)?))
-}
-
-/// The files that differ between commits `old` and `new` (D-658: Compare
-/// Versions), with their status letters.
-pub fn diff_files_between(
-    root: &Path,
-    old: &str,
-    new: &str,
-) -> Result<Vec<(char, String)>, String> {
-    let out = git(
-        root,
-        &["diff", "--name-status", "--no-renames", old, new, "--"],
-    )?;
-    Ok(out
-        .lines()
-        .filter_map(|l| {
-            let (s, p) = l.split_once('\t')?;
-            Some((s.chars().next()?, p.to_string()))
-        })
-        .collect())
 }
 
 /// The commits `q` finds, newest first, at most `limit`.

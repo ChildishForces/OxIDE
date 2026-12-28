@@ -376,7 +376,8 @@ impl Welcome {
             recent::GitAsk::Update => {
                 self.say(tree, format!("Updating {name}…"));
                 self.git_run(cx, path, format!("Updated {name}"), |p| {
-                    oxide_git::cli::git(p, &["pull"]).map(|o| o.trim().to_string())
+                    let repo = crate::git::find(p).ok_or("Not in a repository")?;
+                    crate::git::remote(&*repo)?.pull()
                 });
             }
             recent::GitAsk::Checkout(b) => {

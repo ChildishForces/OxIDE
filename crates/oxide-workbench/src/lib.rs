@@ -551,35 +551,6 @@ fn url_source_ext(url: &str, kind: Option<&str>) -> String {
     "html".into()
 }
 
-/// Files changed in the working tree that the upstream's new commits
-/// change too (S19: Check for conflicts with the server), absolute.
-fn server_conflicts(root: &Path) -> Vec<PathBuf> {
-    let names = |args: &[&str]| -> Vec<String> {
-        oxide_git::cli::git(root, args)
-            .map(|o| {
-                o.lines()
-                    .map(str::to_string)
-                    .filter(|l| !l.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let incoming = names(&["diff", "--name-only", "HEAD...@{upstream}"]);
-    if incoming.is_empty() {
-        return Vec::new();
-    }
-    let mut local = names(&["diff", "--name-only", "HEAD"]);
-    local.extend(names(&["diff", "--name-only", "--cached"]));
-    let mut out: Vec<PathBuf> = incoming
-        .into_iter()
-        .filter(|f| local.contains(f))
-        .map(|f| root.join(f))
-        .collect();
-    out.sort();
-    out.dedup();
-    out
-}
-
 /// A file's read-only attribute (S19): its write permission taken away,
 /// or given back to its owner.
 fn set_file_read_only(path: &Path, read_only: bool) -> std::io::Result<()> {
@@ -3841,7 +3812,7 @@ enum PushFlow {
         overlay: WidgetId,
         choice: Rc<std::cell::Cell<Option<usize>>>,
         dont_warn: Rc<std::cell::Cell<bool>>,
-        request: oxide_git::push::PushRequest,
+        request: oxide_vcs::PushRequest,
     },
     /// Define Remote: Name and URL.
     DefineRemote {
@@ -3857,7 +3828,7 @@ enum PushFlow {
         overlay: WidgetId,
         choice: Rc<std::cell::Cell<Option<usize>>>,
         remember: Rc<std::cell::Cell<bool>>,
-        request: oxide_git::push::PushRequest,
+        request: oxide_vcs::PushRequest,
         force_allowed: bool,
     },
 }
@@ -3865,7 +3836,7 @@ enum PushFlow {
 /// What pushing remembers per project (D-650).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct PushMemory {
-    tags: Option<oxide_git::push::TagMode>,
+    tags: Option<oxide_vcs::TagMode>,
     force_targets: Vec<String>,
 }
 
@@ -3873,8 +3844,8 @@ impl PushMemory {
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "tags": match self.tags {
-                Some(oxide_git::push::TagMode::All) => "all",
-                Some(oxide_git::push::TagMode::Follow) => "follow",
+                Some(oxide_vcs::TagMode::All) => "all",
+                Some(oxide_vcs::TagMode::Follow) => "follow",
                 None => "",
             },
             "force_targets": self.force_targets,
@@ -3884,8 +3855,8 @@ impl PushMemory {
     fn from_json(v: &serde_json::Value) -> Self {
         PushMemory {
             tags: match v.get("tags").and_then(serde_json::Value::as_str) {
-                Some("all") => Some(oxide_git::push::TagMode::All),
-                Some("follow") => Some(oxide_git::push::TagMode::Follow),
+                Some("all") => Some(oxide_vcs::TagMode::All),
+                Some("follow") => Some(oxide_vcs::TagMode::Follow),
                 _ => None,
             },
             force_targets: v
@@ -27083,13 +27054,14 @@ impl Workbench {
         self.next_fetch = Some(now + period);
         tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), now + period);
         let check = self.settings.bool("git.check_server_conflicts");
-        self.git.spawn(move |root| {
-            git::Done::Fetched(oxide_git::cli::fetch(root).map(|_| {
-                if check {
-                    server_conflicts(root)
+        self.git.spawn_primary(move |repo| {
+            git::Done::Fetched(git::remote(repo).and_then(|remote| {
+                remote.fetch()?;
+                Ok(if check {
+                    remote.incoming_conflicts()
                 } else {
                     Vec::new()
-                }
+                })
             }))
         });
     }
@@ -27223,8 +27195,10 @@ impl Workbench {
                         self.fetched_on_start = true;
                         self.lookup_github_repo();
                         self.lookup_gitlab_project();
-                        if self.settings.bool("git.fetch_on_start") {
-                            self.git.run("Fetch", oxide_git::cli::fetch);
+                        if self.settings.bool("git.fetch_on_start")
+                            && let Some(root) = self.git.primary_root()
+                        {
+                            self.git.run_remote(&root, "Fetch", |r| r.fetch());
                         }
                     }
                     // Files committed lately (S19), when HEAD or the days
@@ -29010,7 +28984,7 @@ impl Workbench {
     /// The protected branch patterns (D-650): the setting's, and
     /// GitHub's when loaded.
     fn protected_patterns(&self, github: &[String]) -> Vec<String> {
-        let mut p = oxide_git::push::patterns(&self.settings.text("git.protected_branches"));
+        let mut p = push_dialog::patterns(&self.settings.text("git.protected_branches"));
         p.extend(github.iter().cloned());
         p
     }
@@ -29033,7 +29007,7 @@ impl Workbench {
         self.push_local = local.clone();
         // The current repository's (S16).
         self.push_root = self.current_root();
-        if self.git.repo.is_none() {
+        if self.git.vcs().is_none() {
             self.notice = Some("No Git repository".into());
             return;
         }
@@ -29041,7 +29015,7 @@ impl Workbench {
             self.notice = Some("A push is under way".into());
             return;
         }
-        let github = self.settings.bool("git.github_protection_rules");
+        let github = self.settings.bool("git.github_protection_rules") && self.git.repo.is_some();
         if !matches!(self.push_flow, Some(PushFlow::Open(_))) {
             self.push_flow = Some(PushFlow::Loading);
         }
@@ -29049,10 +29023,10 @@ impl Workbench {
             .push_root
             .clone()
             .unwrap_or_else(|| self.root_dir.clone());
-        self.git.spawn_at(&at, move |root| {
+        self.git.spawn_repo(&at, move |repo| {
             git::Done::PushInfo(
                 push_dialog::load(
-                    root,
+                    repo,
                     local.as_deref(),
                     remote.as_deref(),
                     target.as_deref(),
@@ -29080,7 +29054,7 @@ impl Workbench {
             }
         };
         let protected =
-            oxide_git::push::is_protected(&l.info.target, &self.protected_patterns(&l.github));
+            push_dialog::is_protected(&l.info.target, &self.protected_patterns(&l.github));
         // Commit and Push: the dialog as the settings say.
         if after_commit {
             let show = self.settings.bool("git.push_dialog")
@@ -29088,7 +29062,7 @@ impl Workbench {
             if !show {
                 if let (Some(remote), Some(branch)) = (l.info.remote.clone(), l.info.branch.clone())
                 {
-                    let request = oxide_git::push::PushRequest {
+                    let request = oxide_vcs::PushRequest {
                         remote,
                         branch,
                         target: l.info.target.clone(),
@@ -29110,13 +29084,8 @@ impl Workbench {
         }
         let repo = self
             .git
-            .repo
-            .as_ref()
-            .and_then(|r| {
-                r.root()
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-            })
+            .primary_root()
+            .and_then(|r| r.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_default();
         let checks = self.push_checks_note();
         let d = push_dialog::PushDialog::show(
@@ -29132,14 +29101,16 @@ impl Workbench {
     }
 
     /// Push in the background; the result comes back as `pushed`.
-    fn do_push(&mut self, request: oxide_git::push::PushRequest) {
+    fn do_push(&mut self, request: oxide_vcs::PushRequest) {
         self.push_flow = Some(PushFlow::Pushing);
         let at = self
             .push_root
             .clone()
             .unwrap_or_else(|| self.root_dir.clone());
-        self.git.spawn_at(&at, move |root| {
-            let r = oxide_git::push::push(root, &request);
+        self.git.spawn_repo(&at, move |repo| {
+            let r = git::remote(repo)
+                .map_err(oxide_vcs::PushError::Other)
+                .and_then(|remote| remote.push(&request));
             git::Done::Pushed(r, request)
         });
     }
@@ -29149,10 +29120,10 @@ impl Workbench {
     fn pushed(
         &mut self,
         tree: &mut WidgetTree,
-        result: Result<String, oxide_git::push::PushError>,
-        request: oxide_git::push::PushRequest,
+        result: Result<String, oxide_vcs::PushError>,
+        request: oxide_vcs::PushRequest,
     ) {
-        use oxide_git::push::PushError;
+        use oxide_vcs::PushError;
         self.push_flow = None;
         match result {
             Ok(msg) => self.notice = Some(msg),
@@ -29173,12 +29144,12 @@ impl Workbench {
             }
             Err(PushError::Rejected(_)) => {
                 if self.settings.bool("git.auto_update_on_push_rejected") {
-                    let rebase = self.settings.text("git.update_method") == "rebase";
-                    self.update_and_push(request, rebase);
+                    let method = self.update_method();
+                    self.update_and_push(request, method);
                     return;
                 }
                 let protected =
-                    oxide_git::push::is_protected(&request.target, &self.protected_patterns(&[]));
+                    push_dialog::is_protected(&request.target, &self.protected_patterns(&[]));
                 let msg1 = format!(
                     "Push of the current branch \u{201c}{}\u{201d} was rejected.",
                     request.branch
@@ -29215,14 +29186,20 @@ impl Workbench {
 
     /// Merge or rebase onto the remote's branch, then push again (Push
     /// Rejected's Merge or Rebase).
-    fn update_and_push(&mut self, request: oxide_git::push::PushRequest, rebase: bool) {
+    fn update_and_push(
+        &mut self,
+        request: oxide_vcs::PushRequest,
+        method: oxide_vcs::UpdateMethod,
+    ) {
         self.push_flow = Some(PushFlow::Pushing);
         let at = self
             .push_root
             .clone()
             .unwrap_or_else(|| self.root_dir.clone());
-        self.git.spawn_at(&at, move |root| {
-            let r = oxide_git::push::update_and_push(root, &request, rebase);
+        self.git.spawn_repo(&at, move |repo| {
+            let r = git::remote(repo)
+                .map_err(oxide_vcs::PushError::Other)
+                .and_then(|remote| remote.update_and_push(&request, method));
             git::Done::Pushed(r, request)
         });
     }
@@ -29242,7 +29219,7 @@ impl Workbench {
                     parent,
                     path,
                 }) => {
-                    if let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) {
+                    if let Some(root) = self.git.primary_root() {
                         self.git.pair(&root.join(&path), parent, &commit);
                     }
                     self.push_flow = Some(PushFlow::Open(d));
@@ -29301,8 +29278,7 @@ impl Workbench {
                         self.do_push(request);
                         return;
                     }
-                    if oxide_git::push::is_protected(&request.target, &self.protected_patterns(&[]))
-                    {
+                    if push_dialog::is_protected(&request.target, &self.protected_patterns(&[])) {
                         self.notice =
                             Some(format!("Force push to {} is prohibited", request.target));
                         self.push_flow = Some(PushFlow::Open(d));
@@ -29445,7 +29421,12 @@ impl Workbench {
                             );
                             self.save_settings();
                         }
-                        self.update_and_push(request, rebase);
+                        let method = if rebase {
+                            oxide_vcs::UpdateMethod::Rebase
+                        } else {
+                            oxide_vcs::UpdateMethod::Merge
+                        };
+                        self.update_and_push(request, method);
                     }
                     3 if force_allowed => {
                         let mut r = request;
@@ -30633,10 +30614,9 @@ impl Workbench {
                 }
                 Op::Update { current: true, .. } => self.update_current(tree),
                 Op::Update { name, .. } => {
+                    let title = format!("Update {name}");
                     self.git
-                        .run_at(&at, &format!("Update {name}"), move |root| {
-                            ops::update_branch(root, &name)
-                        });
+                        .run_remote(&at, &title, move |r| r.update_branch(&name));
                 }
                 Op::Push(name) if cur.as_deref() == Some(name.as_str()) => {
                     self.perform_action_without_cx(tree, &GIT_PUSH);
@@ -30698,12 +30678,13 @@ impl Workbench {
                 }
                 Op::CheckoutAndUpdate(name) => {
                     self.save_everything(tree);
-                    self.git
-                        .run_at(&at, &format!("Checkout and update {name}"), move |root| {
-                            let out = oxide_git::cli::checkout(root, &name, false)?;
-                            let pulled = oxide_git::cli::pull(root)?;
-                            Ok(format!("{out}{pulled}"))
-                        });
+                    let title = format!("Checkout and update {name}");
+                    self.git.run_repo(&at, &title, move |repo| {
+                        let target = oxide_vcs::Target::Local(&name);
+                        let branches = repo.branches().ok_or(git::NO_BRANCHES)?;
+                        branches.checkout(target, Default::default())?.done()?;
+                        git::remote(repo)?.pull()
+                    });
                 }
                 Op::NewWorktree(name) => {
                     self.worktree_from = Some(name);
@@ -31007,10 +30988,11 @@ impl Workbench {
                         });
                 }
                 BranchAnswer::DeleteRemote(name) => {
-                    self.git
-                        .run(&format!("Delete remote branch {name}"), move |root| {
-                            ops::delete_remote(root, &name)
-                        });
+                    if let Some(root) = self.git.primary_root() {
+                        let title = format!("Delete remote branch {name}");
+                        self.git
+                            .run_remote(&root, &title, move |r| r.delete_branch(&name));
+                    }
                 }
             }
         }
@@ -33827,10 +33809,10 @@ impl Workbench {
                 }
             }
             "Delete Tracked Branch" => {
-                if let Some(u) = d.upstream.clone() {
-                    self.git.run(&format!("Delete {u}"), move |root| {
-                        oxide_git::branch_ops::delete_remote(root, &u)
-                    });
+                if let Some((u, root)) = d.upstream.clone().zip(self.git.primary_root()) {
+                    let title = format!("Delete {u}");
+                    self.git
+                        .run_remote(&root, &title, move |r| r.delete_branch(&u));
                 }
             }
             _ => {}
@@ -34014,7 +33996,7 @@ impl Workbench {
     /// Update Project (⌘T, S15): its dialog, unless "Don't show again"
     /// was ticked; then the update.
     fn update_project(&mut self, tree: &mut WidgetTree) {
-        if self.update_dialog.is_some() || self.git.repo.is_none() {
+        if self.update_dialog.is_some() || self.git.vcs().is_none() {
             return;
         }
         if self.settings.bool("git.update_dialog") {
@@ -34055,46 +34037,44 @@ impl Workbench {
         self.start_update(tree);
     }
 
+    /// Merge or rebase, as Update Project's dialog last said.
+    fn update_method(&self) -> oxide_vcs::UpdateMethod {
+        use oxide_vcs::UpdateMethod;
+        match self.settings.text("git.update_method").as_str() {
+            "rebase" => UpdateMethod::Rebase,
+            _ => UpdateMethod::Merge,
+        }
+    }
+
     /// The update itself, off the UI thread.
     fn start_update(&mut self, tree: &mut WidgetTree) {
-        use oxide_git::branch_ops::{UpdateMethod, update_project};
-        let method = if self.settings.text("git.update_method") == "rebase" {
-            UpdateMethod::Rebase
-        } else {
-            UpdateMethod::Merge
-        };
-        let store = (self.settings.text("git.update_save") == "shelve")
+        let shelf = (self.settings.text("git.update_save") == "shelve")
             .then(|| self.shelf_store.clone())
             .flatten();
         self.save_everything(tree);
         // Every root (S16), one after another; what arrived in each, and
         // the first error, said together.
-        let roots = self.git.roots();
-        self.git.spawn(move |primary| {
-            let mut all = oxide_git::branch_ops::Updated::default();
+        let options = oxide_vcs::UpdateOptions {
+            method: self.update_method(),
+            shelf,
+        };
+        let repos = self.git.repositories();
+        self.git.spawn_primary(move |_| {
+            let mut all = oxide_vcs::Updated::default();
             let mut errors = Vec::new();
-            for root in &roots {
-                match update_project(root, method, store.as_deref()) {
+            for repo in &repos {
+                match git::remote(&**repo).and_then(|r| r.update(&options)) {
                     Ok(u) => {
-                        let prefix = root
-                            .strip_prefix(primary)
-                            .ok()
-                            .filter(|p| !p.as_os_str().is_empty())
-                            .map(|p| format!("{}/", p.display()))
-                            .unwrap_or_default();
                         if all.branch.is_empty() {
                             all.branch = u.branch.clone();
                         }
                         all.commits.extend(u.commits);
-                        all.files.extend(
-                            u.files
-                                .into_iter()
-                                .map(|(k, f)| (k, format!("{prefix}{f}"))),
-                        );
+                        all.files.extend(u.files);
                         all.submodules |= u.submodules;
                     }
-                    Err(e) if roots.len() > 1 => {
-                        let name = root
+                    Err(e) if repos.len() > 1 => {
+                        let name = repo
+                            .root()
                             .file_name()
                             .map_or(String::new(), |n| n.to_string_lossy().into_owned());
                         errors.push(format!("{name}: {}", e.lines().next().unwrap_or("")));
@@ -34112,7 +34092,7 @@ impl Workbench {
     /// Update Project's result: "All files are up to date", or a
     /// notification of what arrived with View Commits (the Update Info
     /// tab), as IntelliJ's.
-    fn updated(&mut self, result: Result<oxide_git::branch_ops::Updated, String>) {
+    fn updated(&mut self, result: Result<oxide_vcs::Updated, String>) {
         self.git.refresh();
         let u = match result {
             Ok(u) => u,
@@ -36881,7 +36861,7 @@ impl Workbench {
         } else if *action == GIT_FETCH {
             // Every root (S16).
             for root in self.git.roots() {
-                self.git.run_at(&root, "Fetch", oxide_git::cli::fetch);
+                self.git.run_remote(&root, "Fetch", |r| r.fetch());
             }
         } else if *action == GIT_PULL || *action == GIT_MERGE || *action == GIT_REBASE {
             let kind = if *action == GIT_PULL {
@@ -39977,39 +39957,6 @@ pub(crate) mod tests {
         let mut text = oxide_render::TextSystem::new();
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         (tree, wb, dir)
-    }
-
-    /// Check for conflicts with the server (S19): a file changed here that
-    /// the upstream's new commits change too is named; one only changed
-    /// here isn't.
-    #[test]
-    fn server_conflicts_are_files_changed_on_both_sides() {
-        let base =
-            std::env::temp_dir().join(format!("oxide-server-conflicts-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let (orig, mine) = (base.join("orig"), base.join("mine"));
-        std::fs::create_dir_all(&orig).unwrap();
-        let g = |dir: &Path, a: &[&str]| oxide_git::cli::git(dir, a).unwrap();
-        g(&orig, &["init", "-q", "-b", "main"]);
-        for (k, v) in [
-            ("user.name", "T"),
-            ("user.email", "t@t"),
-            ("commit.gpgsign", "false"),
-        ] {
-            g(&orig, &["config", k, v]);
-        }
-        std::fs::write(orig.join("a.txt"), "a\n").unwrap();
-        std::fs::write(orig.join("b.txt"), "b\n").unwrap();
-        g(&orig, &["add", "."]);
-        g(&orig, &["commit", "-qm", "first"]);
-        g(&base, &["clone", "-q", &orig.to_string_lossy(), "mine"]);
-        std::fs::write(orig.join("a.txt"), "a from the server\n").unwrap();
-        g(&orig, &["commit", "-qam", "theirs"]);
-        std::fs::write(mine.join("a.txt"), "a here\n").unwrap();
-        std::fs::write(mine.join("b.txt"), "b here\n").unwrap();
-        g(&mine, &["fetch", "-q"]);
-        assert_eq!(server_conflicts(&mine), [mine.join("a.txt")]);
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Bookmarks (S19): a description given and kept with the workspace,

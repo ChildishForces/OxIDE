@@ -13,6 +13,7 @@ mod diff;
 mod graph;
 mod history;
 pub mod merge;
+mod remote;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,9 @@ pub use diff::{
 pub use graph::{GraphRow, graph};
 pub use history::{
     CombinedFile, Commit, LogQuery, MergeFiles, Ref, RefKind, When, combined_files, merge_files,
+};
+pub use remote::{
+    PushError, PushInfo, PushRequest, Remote, TagMode, UpdateMethod, UpdateOptions, Updated,
 };
 
 /// A changed file.
@@ -244,6 +248,12 @@ pub trait Repository: Send + Sync {
 
     /// Its branches, if the system has them.
     fn branches(&self) -> Option<&dyn BranchOps> {
+        None
+    }
+
+    /// The server its commits are shared through, if there can be one. A
+    /// repository with none set up still answers.
+    fn remote(&self) -> Option<&dyn Remote> {
         None
     }
 

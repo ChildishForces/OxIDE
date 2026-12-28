@@ -14,12 +14,13 @@
 
 use std::sync::mpsc::Receiver;
 
-use oxide_git::push::{self, PushError, PushRequest};
 use oxide_ui::kit::WidgetTree;
+use oxide_vcs::{PushError, PushInfo, PushRequest, Repository};
 use serde_json::{Value, json};
 
 use crate::Workbench;
 use crate::agent_tools::{ToolCall, text};
+use crate::git;
 use crate::github;
 use crate::github_dialogs::NewPr;
 
@@ -102,7 +103,7 @@ fn commits(n: usize) -> String {
 }
 
 /// The commits pushed, newest first, at most 20 shown.
-fn commit_lines(info: &push::PushInfo) -> String {
+fn commit_lines(info: &PushInfo) -> String {
     let mut s: Vec<String> = info
         .commits
         .iter()
@@ -117,7 +118,7 @@ fn commit_lines(info: &push::PushInfo) -> String {
 
 /// The push `info` describes, or why there's none to make: a branch the
 /// remote has moved on from is refused (never forced).
-fn push_of(info: &push::PushInfo, branch: &str) -> Result<Option<PushRequest>, String> {
+fn push_of(info: &PushInfo, branch: &str) -> Result<Option<PushRequest>, String> {
     let Some(remote) = info.remote.clone() else {
         return Err("The repository has no remote to push to.".into());
     };
@@ -143,7 +144,7 @@ fn push_of(info: &push::PushInfo, branch: &str) -> Result<Option<PushRequest>, S
 }
 
 /// The dialog's row for a push.
-fn push_row(info: &push::PushInfo, p: &PushRequest) -> (String, String) {
+fn push_row(info: &PushInfo, p: &PushRequest) -> (String, String) {
     let mut to = format!(
         "{} to {}/{}",
         commits(info.commits.len()),
@@ -163,8 +164,8 @@ fn push_row(info: &push::PushInfo, p: &PushRequest) -> (String, String) {
 }
 
 /// `push_branch`'s plan, off the UI thread.
-fn plan_push(root: &std::path::Path, branch: &str, who: &str) -> Result<GitPlan, String> {
-    let info = push::info(root, Some(branch), None, None)?;
+fn plan_push(vcs: &dyn Repository, branch: &str, who: &str) -> Result<GitPlan, String> {
+    let info = git::remote(vcs)?.outgoing(Some(branch), None, None)?;
     let push = push_of(&info, branch)?;
     let Some(p) = push else {
         return Err(format!(
@@ -199,7 +200,7 @@ struct PrAsk {
 /// default branch unless named), the push it needs, and no pull request
 /// open for the branch already.
 fn plan_pr(
-    root: &std::path::Path,
+    vcs: &dyn Repository,
     repo: &github::Repo,
     account: &github::Account,
     ask: PrAsk,
@@ -213,7 +214,7 @@ fn plan_pr(
         Some(b) => b,
         None => github::default_branch(&api, &token, repo)?,
     };
-    let info = push::info(root, Some(&ask.head), Some(&remote), None)?;
+    let info = git::remote(vcs)?.outgoing(Some(&ask.head), Some(&remote), None)?;
     if info.target == base {
         return Err(format!(
             "{} would go to {remote}/{base}, the base itself: create the pull request from another branch.",
@@ -223,7 +224,7 @@ fn plan_pr(
     let push = push_of(&info, &ask.head)?;
     // The pull request's commits: the branch's that the base hasn't.
     let range = format!("{remote}/{base}..refs/heads/{}", ask.head);
-    let ahead: usize = oxide_git::cli::git(root, &["rev-list", "--count", &range])
+    let ahead: usize = oxide_git::cli::git(vcs.root(), &["rev-list", "--count", &range])
         .map_err(|e| format!("Can't compare {} with {remote}/{base}: {e}", ask.head))?
         .trim()
         .parse()
@@ -296,10 +297,11 @@ fn plan_pr(
 
 /// Do what `plan` says, off the UI thread: the push, then the pull
 /// request. The call's answer.
-fn carry_out(root: &std::path::Path, plan: GitPlan) -> Value {
+fn carry_out(vcs: &dyn Repository, plan: GitPlan) -> Value {
     let mut said = Vec::new();
     if let Some(p) = &plan.push {
-        match push::push(root, p) {
+        let pushed = git::remote(vcs).map_err(PushError::Other);
+        match pushed.and_then(|r| r.push(p)) {
             Ok(s) => said.push(s),
             Err(PushError::Rejected(e)) => {
                 return text(
@@ -386,10 +388,9 @@ impl Workbench {
     pub(crate) fn git_tool(&mut self, call: ToolCall) {
         let a = &call.arguments;
         let s = |k: &str| a[k].as_str().unwrap_or("").trim().to_string();
-        let Some(repo) = &self.git.repo else {
+        let Some(vcs) = self.git.vcs().cloned() else {
             return self.tool_fail(&call, "The project isn't under version control.");
         };
-        let root = repo.root().to_path_buf();
         let branch = |key: &str| -> Result<String, String> {
             let b = s(key);
             if !b.is_empty() {
@@ -424,7 +425,7 @@ impl Workbench {
                     Ok(b) => b,
                     Err(e) => return self.tool_fail(&call, e),
                 };
-                Box::new(move || plan_push(&root, &b, &who))
+                Box::new(move || plan_push(&*vcs, &b, &who))
             }
             _ => {
                 let title = s("title");
@@ -447,7 +448,7 @@ impl Workbench {
                     body: a["body"].as_str().unwrap_or("").to_string(),
                     draft: a["draft"].as_bool().unwrap_or(false),
                 };
-                Box::new(move || plan_pr(&root, &repo, &account, ask, &who))
+                Box::new(move || plan_pr(&*vcs, &repo, &account, ask, &who))
             }
         };
         let (tx, rx) = std::sync::mpsc::channel();
@@ -492,11 +493,10 @@ impl Workbench {
     /// Push and create as `plan` says (the IDE's branches are refreshed
     /// when it's done, in `run_tool_waits`).
     pub(crate) fn carry_out_plan(&mut self, call: ToolCall, plan: GitPlan) {
-        let Some(repo) = &self.git.repo else {
+        let Some(vcs) = self.git.vcs().cloned() else {
             return self.tool_fail(&call, "The project isn't under version control.");
         };
-        let root = repo.root().to_path_buf();
-        self.answer_on_worker(call, move || carry_out(&root, plan));
+        self.answer_on_worker(call, move || carry_out(&*vcs, plan));
     }
 }
 
@@ -538,7 +538,7 @@ mod tests {
     #[test]
     fn a_push_is_planned_then_done_as_shown() {
         let (base, dir) = repo("push");
-        let plan = plan_push(&dir, "feat", "An agent").unwrap();
+        let plan = plan_push(&*git::find(&dir).unwrap(), "feat", "An agent").unwrap();
         let p = plan.push.clone().unwrap();
         assert_eq!((p.remote.as_str(), p.target.as_str()), ("origin", "feat"));
         assert!(p.set_upstream && p.force.is_none() && !p.no_verify);
@@ -552,13 +552,13 @@ mod tests {
             "{rows}"
         );
         assert!(rows.contains("Feature"), "{rows}");
-        let v = carry_out(&dir, plan);
+        let v = carry_out(&*git::find(&dir).unwrap(), plan);
         assert_eq!(v["isError"], json!(false), "{v}");
         assert_eq!(
             g(&base.join("up.git"), &["log", "-1", "--format=%s", "feat"]),
             "Feature"
         );
-        let e = plan_push(&dir, "feat", "An agent").unwrap_err();
+        let e = plan_push(&*git::find(&dir).unwrap(), "feat", "An agent").unwrap_err();
         assert!(e.starts_with("Nothing to push"), "{e}");
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -573,7 +573,7 @@ mod tests {
         std::fs::write(dir.join("g.txt"), "g\n").unwrap();
         g(&dir, &["add", "."]);
         g(&dir, &["commit", "-qm", "Other"]);
-        let e = plan_push(&dir, "feat", "An agent").unwrap_err();
+        let e = plan_push(&*git::find(&dir).unwrap(), "feat", "An agent").unwrap_err();
         assert!(
             e.contains("origin/feat has 1 commit this branch hasn't"),
             "{e}"
@@ -621,7 +621,14 @@ mod tests {
             body: "Adds f.".into(),
             draft: false,
         };
-        let plan = plan_pr(&dir, &repo, &account, ask(), "An MCP client").unwrap();
+        let plan = plan_pr(
+            &*git::find(&dir).unwrap(),
+            &repo,
+            &account,
+            ask(),
+            "An MCP client",
+        )
+        .unwrap();
         assert!(
             plan.first
                 .starts_with("An MCP client wants to create a pull request")
@@ -637,7 +644,7 @@ mod tests {
             rows.contains("Title: Features") && rows.contains("Description: Adds f."),
             "{rows}"
         );
-        let v = carry_out(&dir, plan);
+        let v = carry_out(&*git::find(&dir).unwrap(), plan);
         let said = v["content"][0]["text"].as_str().unwrap_or("").to_string();
         assert_eq!(v["isError"], json!(false), "{said}");
         assert!(
@@ -662,7 +669,7 @@ mod tests {
         // The base itself, or a branch with nothing new: refused.
         let mut on_main = ask();
         on_main.head = "main".into();
-        let e = plan_pr(&dir, &repo, &account, on_main, "x").unwrap_err();
+        let e = plan_pr(&*git::find(&dir).unwrap(), &repo, &account, on_main, "x").unwrap_err();
         assert!(e.contains("the base itself"), "{e}");
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -701,7 +708,7 @@ mod tests {
             body: String::new(),
             draft: false,
         };
-        let e = plan_pr(&dir, &repo, &account, ask, "x").unwrap_err();
+        let e = plan_pr(&*git::find(&dir).unwrap(), &repo, &account, ask, "x").unwrap_err();
         assert!(
             e.contains("already has an open pull request: #7 Feature"),
             "{e}"

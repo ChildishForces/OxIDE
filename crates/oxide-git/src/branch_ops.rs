@@ -2,10 +2,10 @@
 //! `ide-vcs` `write.rs`, `manage.rs`, `ops.rs`), through the user's `git`
 //! (ADR 0007). Each is quick but runs `git`: off the UI thread.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::cli::git;
-use oxide_vcs::{Checkout, DeletedBranch, Operation, local_name};
+use oxide_vcs::{Checkout, DeletedBranch, Operation, UpdateMethod, Updated, local_name};
 
 fn local_exists(root: &Path, name: &str) -> bool {
     git(
@@ -314,28 +314,6 @@ pub fn rebase_with(
     preserving(root, "Local changes saved before rebase", || git(root, &a))
 }
 
-/// Update Project's way of bringing in what arrived (S15).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UpdateMethod {
-    Merge,
-    Rebase,
-}
-
-/// What Update Project did (S15): `HEAD` before and after, and the
-/// commits and files that arrived (none: it was up to date).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Updated {
-    pub branch: String,
-    pub before: String,
-    pub after: String,
-    /// Newest first.
-    pub commits: Vec<crate::Commit>,
-    /// Status letter and path relative to the repository.
-    pub files: Vec<(char, String)>,
-    /// Submodules updated (`git submodule update`), if there are any.
-    pub submodules: bool,
-}
-
 /// Update Project (⌘T, S15), IntelliJ's: fetch the current branch's
 /// remote, then merge or rebase onto its upstream, local changes saved
 /// around it (stashed, or with `shelf_store` shelved there, as IntelliJ's
@@ -399,7 +377,7 @@ pub fn update_project(
     } else {
         (
             crate::cli::log_range(root, &format!("{before}..{after}"), 1000)?,
-            crate::cli::diff_files_between(root, &before, &after)?,
+            crate::cli::files_between(root, &before, &after)?,
         )
     };
     Ok(Updated {
@@ -410,6 +388,30 @@ pub fn update_project(
         files,
         submodules,
     })
+}
+
+/// Files changed here, not committed, and by the upstream's commits `HEAD`
+/// hasn't (S19).
+pub(crate) fn incoming_conflicts(root: &Path) -> Vec<PathBuf> {
+    let names = |args: &[&str]| -> Vec<String> {
+        let out = git(root, args).unwrap_or_default();
+        let names = out.lines().filter(|l| !l.is_empty());
+        names.map(str::to_string).collect()
+    };
+    let incoming = names(&["diff", "--name-only", "HEAD...@{upstream}"]);
+    if incoming.is_empty() {
+        return Vec::new();
+    }
+    let mut local = names(&["diff", "--name-only", "HEAD"]);
+    local.extend(names(&["diff", "--name-only", "--cached"]));
+    let mut out: Vec<PathBuf> = incoming
+        .into_iter()
+        .filter(|f| local.contains(f))
+        .map(|f| root.join(f))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Update a local branch that isn't current: fetch its remote, then
@@ -548,19 +550,6 @@ pub fn delete_remote(root: &Path, remote_branch: &str) -> Result<String, String>
     git(root, &["push", remote, "--delete", branch])
 }
 
-/// Push branch `name` to `remote` (its upstream set if it had none).
-pub fn push_branch(root: &Path, name: &str, remote: &str) -> Result<String, String> {
-    git(
-        root,
-        &[
-            "push",
-            "--set-upstream",
-            remote,
-            &format!("refs/heads/{name}:refs/heads/{name}"),
-        ],
-    )
-}
-
 /// New Tag (D-658): a lightweight tag `name` on `rev`.
 pub fn new_tag(root: &Path, name: &str, rev: &str) -> Result<String, String> {
     git(root, &["tag", name, rev])
@@ -678,7 +667,9 @@ mod tests {
         let store = w.parent().unwrap().join("shelf");
         let u = update_project(&w, UpdateMethod::Merge, Some(&store)).unwrap();
         assert!(
-            u.files.contains(&('A', "u3.txt".to_string())),
+            u.files
+                .iter()
+                .any(|f| f.path == w.join("u3.txt") && f.kind.letter() == 'A'),
             "{:?}",
             u.files
         );
@@ -702,6 +693,39 @@ mod tests {
             "{e}"
         );
         let _ = std::fs::remove_dir_all(w.parent().unwrap());
+    }
+
+    /// Check for conflicts with the server (S19): a file changed here that
+    /// the upstream's new commits change too is named; one only changed
+    /// here isn't.
+    #[test]
+    fn server_conflicts_are_files_changed_on_both_sides() {
+        let base =
+            std::env::temp_dir().join(format!("oxide-server-conflicts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (orig, mine) = (base.join("orig"), base.join("mine"));
+        std::fs::create_dir_all(&orig).unwrap();
+        let g = |dir: &Path, a: &[&str]| git(dir, a).unwrap();
+        g(&orig, &["init", "-q", "-b", "main"]);
+        for (k, v) in [
+            ("user.name", "T"),
+            ("user.email", "t@t"),
+            ("commit.gpgsign", "false"),
+        ] {
+            g(&orig, &["config", k, v]);
+        }
+        std::fs::write(orig.join("a.txt"), "a\n").unwrap();
+        std::fs::write(orig.join("b.txt"), "b\n").unwrap();
+        g(&orig, &["add", "."]);
+        g(&orig, &["commit", "-qm", "first"]);
+        g(&base, &["clone", "-q", &orig.to_string_lossy(), "mine"]);
+        std::fs::write(orig.join("a.txt"), "a from the server\n").unwrap();
+        g(&orig, &["commit", "-qam", "theirs"]);
+        std::fs::write(mine.join("a.txt"), "a here\n").unwrap();
+        std::fs::write(mine.join("b.txt"), "b here\n").unwrap();
+        g(&mine, &["fetch", "-q"]);
+        assert_eq!(incoming_conflicts(&mine), [mine.join("a.txt")]);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The Pull, Merge and Rebase dialogs' operations (S15) with options.

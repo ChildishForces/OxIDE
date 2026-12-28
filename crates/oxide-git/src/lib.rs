@@ -456,10 +456,10 @@ mod tests {
         let first = repo.log(10, false).unwrap().last().unwrap().id.clone();
         assert_eq!(cli::commit_files(&dir, &first).unwrap().len(), 2);
         // A merge's: what it brought in against its first parent.
-        cli::new_branch(&dir, "side").unwrap();
+        branch_ops::new_branch(&dir, "side", "", true, false).unwrap();
         std::fs::write(dir.join("side.txt"), "s\n").unwrap();
         cli::commit(&dir, &[dir.join("side.txt")], "Side", false, true).unwrap();
-        cli::checkout(&dir, "main", false).unwrap();
+        branch_ops::checkout(&dir, "main", false, false, false).unwrap();
         cli::git(
             &dir,
             &["merge", "-q", "--no-ff", "side", "-m", "Merge side"],
@@ -500,9 +500,9 @@ mod tests {
             "bee\r\n"
         );
         // A new branch, and back.
-        cli::new_branch(&dir, "feature").unwrap();
+        branch_ops::new_branch(&dir, "feature", "", true, false).unwrap();
         assert_eq!(repo.branches().unwrap().current.as_deref(), Some("feature"));
-        cli::checkout(&dir, "main", false).unwrap();
+        branch_ops::checkout(&dir, "main", false, false, false).unwrap();
         assert_eq!(repo.branches().unwrap().local, ["feature", "main", "side"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
