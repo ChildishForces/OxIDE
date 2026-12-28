@@ -27548,6 +27548,11 @@ impl Workbench {
                     refresh,
                     seq,
                 } => self.three_way_texts(tree, path, head, index, refresh, seq),
+                git::Done::MessageDiff { diff, files } => {
+                    for e in self.agents.generate_commit_message(&diff, files) {
+                        self.agent_effect(tree, e);
+                    }
+                }
                 git::Done::StageTexts {
                     path,
                     staged,
@@ -28678,19 +28683,21 @@ impl Workbench {
         let Some((files, _, _)) = self.commit.commit_input(tree) else {
             return;
         };
-        let root = repo.root().to_path_buf();
-        let diff: String = files
-            .iter()
-            .map(|p| {
-                let rel = p.strip_prefix(&root).unwrap_or(p).to_string_lossy();
-                let old = repo.head_text(p);
-                let new = std::fs::read_to_string(p).ok();
-                oxide_git::patch::unified_text(&rel, old.as_deref(), new.as_deref())
-            })
-            .collect();
-        for e in self.agents.generate_commit_message(&diff, files) {
-            self.agent_effect(tree, e);
-        }
+        // The files are read off the UI thread; the agent's asked when
+        // the diff comes back.
+        let repo = repo.clone();
+        self.git.spawn(move |root| {
+            let diff = files
+                .iter()
+                .map(|p| {
+                    let rel = p.strip_prefix(root).unwrap_or(p).to_string_lossy();
+                    let old = repo.head_text(p);
+                    let new = std::fs::read_to_string(p).ok();
+                    oxide_git::patch::unified_text(&rel, old.as_deref(), new.as_deref())
+                })
+                .collect();
+            git::Done::MessageDiff { diff, files }
+        });
     }
 
     /// A commit message an agent wrote (D-1077): in the Commit window's
@@ -40819,8 +40826,18 @@ but your token has only been granted the: ['repo'] scopes."
         assert_eq!(message, "Change a\n\nIt was one.");
         assert_eq!(ticked, std::slice::from_ref(&a));
         // No agent can start here: Generate says so.
+        // Said once the changes are read, off the UI thread.
+        wb.notice = None;
         wb.commit.push_request_for_tests(commit::Request::Generate);
         wb.run_commit(&mut tree);
+        assert_eq!(wb.notice, None);
+        for _ in 0..500 {
+            if wb.notice.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            wb.run_git(&mut tree);
+        }
         assert!(
             wb.notice
                 .as_deref()

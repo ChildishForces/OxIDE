@@ -320,6 +320,12 @@ pub enum Done {
         commit: String,
         result: Result<Vec<(char, PathBuf)>, String>,
     },
+    /// The ticked changes as a diff, for an agent to write a commit
+    /// message for (D-1077).
+    MessageDiff {
+        diff: String,
+        files: Vec<PathBuf>,
+    },
     /// A file's texts for a staging diff (D-655): `HEAD`'s and the index's.
     StageTexts {
         path: PathBuf,
