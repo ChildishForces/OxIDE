@@ -46,8 +46,11 @@ output and exit code (the user may be asked first). `search_text`, `search_regex
 `create_new_file`, `replace_text_in_file` and `apply_patch` read and change the project's files \
 (unsaved editor text included; Local History keeps what they were; paths outside the project \
 are refused); `get_all_open_file_paths` and \
-`open_file_in_editor` show what the user is looking at; `get_repositories` and `git_status` \
-give version control's state; `push_branch` pushes a branch, `create_pull_request` creates a pull \
+`open_file_in_editor` show what the user is looking at; `get_repositories` says \
+which version control system the project is in (not always Git) and which of the tools work there, and \
+`git_status` what has changed, in any system; the `vcs_` tools do the rest (log, diff, commit, branches, \
+update, conflicts, locks and more): use them rather than a system's own command line, which may not be \
+the one you expect; `push_branch` pushes a branch, `create_pull_request` creates a pull \
 request on GitHub (pushing its branch first) and `list_pull_requests` lists them, with the \
 user's GitHub account (the user is asked first). The debugger's tools: `xdebug_add_breakpoint`, \
 `xdebug_remove_breakpoint` and `xdebug_list_breakpoints` manage breakpoints; \
@@ -310,27 +313,28 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "get_repositories",
-            "The project's version control repositories: each one's folder, its current branch and its remotes.",
+            "The project's version control repositories, its own (the active one) first: each one's folder, which system it is (`vcs`: Git, or another), its current branch, its remotes, a merge or other operation stopped part way, and which of the version control tools work in it (`tools`).",
             json!({}),
             &[],
             true,
         ),
         tool(
             "git_status",
-            "The files changed in the working tree (modified, added, deleted, untracked, conflicted), and the current branch.",
+            "Which version control system the project is in (Git or another), the current branch, and the files changed in the working tree (modified, added, deleted, untracked, conflicted).",
             json!({}),
             &[],
             true,
         ),
     ]
     .into_iter()
+    .chain(crate::ide_tools_vcs::tools())
     .chain(crate::ide_tools_git::tools())
     .chain(crate::ide_tools_debug::tools())
     .collect()
 }
 
 /// The tools that ask the user first (D-700, D-1146), unless brave mode
-/// is on: they run the project's code or publish.
+/// is on: they run the project's code, publish, or change a repository.
 pub const ASKS_FIRST: &[&str] = &[
     "build_project",
     "execute_run_configuration",
@@ -338,6 +342,25 @@ pub const ASKS_FIRST: &[&str] = &[
     "xdebug_start_debug_session",
     "push_branch",
     "create_pull_request",
+    "vcs_commit",
+    "vcs_stage",
+    "vcs_rollback",
+    "vcs_update",
+    "vcs_checkout",
+    "vcs_branch",
+    "vcs_merge",
+    "vcs_rebase",
+    "vcs_apply_commits",
+    "vcs_rewrite_commits",
+    "vcs_reset",
+    "vcs_resolve_conflict",
+    "vcs_operation",
+    "vcs_lock",
+    "vcs_tag",
+    "vcs_stash",
+    "vcs_worktree",
+    "vcs_remote",
+    "vcs_init",
 ];
 
 /// How a run's (or command's) output is cut to `max` lines.
@@ -1829,79 +1852,22 @@ impl Workbench {
             }
             "apply_patch" => self.tool_apply_patch(tree, &call),
             "push_branch" | "create_pull_request" | "list_pull_requests" => self.git_tool(call),
+            name if name.starts_with("vcs_") => self.vcs_tool(tree, call),
             "get_repositories" => {
-                let Some(repo) = self.git.vcs().cloned() else {
-                    return self.answer_tool(
-                        &call,
-                        text("The project isn't under version control.", false),
-                    );
-                };
-                let branch = self
-                    .git
-                    .branches
-                    .current
-                    .clone()
-                    .unwrap_or_else(|| "detached HEAD".into());
-                let tx = self.tool_results.0.clone();
-                let wake = self.waker.clone();
-                std::thread::spawn(move || {
-                    let remotes = repo.remote().and_then(|r| r.addresses().ok());
-                    let remotes: Vec<String> = remotes
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|(name, url)| format!("{name} {url}"))
-                        .collect();
-                    let out = json!([{
-                        "root": repo.root().display().to_string(),
-                        "vcs": repo.system(),
-                        "branch": branch,
-                        "remotes": remotes,
-                    }]);
-                    let _ = tx.send((
-                        call,
-                        text(
-                            serde_json::to_string_pretty(&out).unwrap_or_default(),
-                            false,
-                        ),
-                    ));
-                    if let Some(w) = wake {
-                        w.wake();
-                    }
-                });
+                let all = self.git.repositories();
+                if all.is_empty() {
+                    return self.answer_tool(&call, text(self.no_vcs(), false));
+                }
+                self.answer_on_worker(call, move || crate::ide_tools_vcs::repositories(&all));
             }
             "git_status" => {
-                if self.git.vcs().is_none() {
-                    return self.answer_tool(
-                        &call,
-                        text("The project isn't under version control.", false),
-                    );
+                let all = self.git.repositories();
+                if all.is_empty() {
+                    return self.answer_tool(&call, text(self.no_vcs(), false));
                 }
-                let mut files: Vec<(&PathBuf, &oxide_vcs::StatusKind)> =
-                    self.git.status.iter().collect();
-                files.sort();
-                let branch = self
-                    .git
-                    .branches
-                    .current
-                    .clone()
-                    .unwrap_or_else(|| "detached HEAD".into());
-                let mut out = format!("On branch {branch}\n");
-                if files.is_empty() {
-                    out.push_str("Nothing changed: the working tree is clean.\n");
-                }
-                for (p, k) in files {
-                    let kind = match k {
-                        oxide_vcs::StatusKind::Modified => "modified",
-                        oxide_vcs::StatusKind::Added => "added",
-                        oxide_vcs::StatusKind::Deleted => "deleted",
-                        oxide_vcs::StatusKind::Renamed => "renamed",
-                        oxide_vcs::StatusKind::Untracked => "untracked",
-                        oxide_vcs::StatusKind::Conflicted => "conflicted",
-                        oxide_vcs::StatusKind::Ignored => "ignored",
-                    };
-                    out.push_str(&format!("{kind}: {}\n", self.rel(p)));
-                }
-                self.answer_tool(&call, text(out, false));
+                self.save_all(tree);
+                let project = self.root_dir.clone();
+                self.answer_on_worker(call, move || crate::ide_tools_vcs::status(&all, &project));
             }
             other => self.tool_fail(&call, format!("No tool {other}.")),
         }
@@ -2502,8 +2468,10 @@ impl Workbench {
     /// waits moved on: each frame and wake while there are any.
     pub(crate) fn run_tool_waits(&mut self, tree: &mut WidgetTree) {
         while let Ok((call, v)) = self.tool_results.1.try_recv() {
-            // A push changes what the IDE shows of the branches.
-            if crate::ide_tools_git::PUBLISHING.contains(&call.name.as_str()) {
+            // A push, a commit, a checkout change what the IDE shows.
+            if crate::ide_tools_git::PUBLISHING.contains(&call.name.as_str())
+                || crate::ide_tools_vcs::changes(&call.name)
+            {
                 self.git.refresh();
             }
             self.answer_tool(&call, v);
@@ -2950,7 +2918,7 @@ impl Workbench {
                         self.save_settings();
                     }
                     match plan {
-                        Some(p) => self.carry_out_plan(call, *p),
+                        Some(p) => self.carry_out_plan(tree, call, *p),
                         None => self.run_confirmed(tree, call),
                     }
                     None

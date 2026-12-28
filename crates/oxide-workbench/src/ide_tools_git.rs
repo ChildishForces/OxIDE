@@ -24,6 +24,9 @@ use crate::git;
 use crate::github;
 use crate::github_dialogs::NewPr;
 
+/// The title of the question before publishing.
+pub(crate) const PUBLISH_TITLE: &str = "Publish on the Agent's Behalf?";
+
 /// The tools' names that publish (asked about first).
 pub(crate) const PUBLISHING: [&str; 2] = ["push_branch", "create_pull_request"];
 
@@ -88,6 +91,11 @@ pub(crate) struct GitPlan {
     /// The pull request: its repository, account, branch at the remote,
     /// and what it says.
     pub pr: Option<(github::Repo, github::Account, String, NewPr)>,
+    /// Any other change to a repository, and the call that asked for it.
+    pub act: Option<(
+        crate::ide_tools_vcs::Act,
+        Option<std::sync::Arc<crate::ide_tools_vcs::Ask>>,
+    )>,
 }
 
 /// A plan still being worked out.
@@ -184,6 +192,7 @@ fn plan_push(vcs: &dyn Repository, branch: &str, who: &str) -> Result<GitPlan, S
         rows,
         push: Some(p),
         pr: None,
+        act: None,
     })
 }
 
@@ -288,6 +297,7 @@ fn plan_pr(
                 draft: ask.draft,
             },
         )),
+        act: None,
     })
 }
 
@@ -447,6 +457,15 @@ impl Workbench {
                 Box::new(move || plan_pr(&*vcs, &repo, &account, ask, &who))
             }
         };
+        self.work_out(call, work);
+    }
+
+    /// Work a plan out off the UI thread; it's asked about once it's here.
+    pub(crate) fn work_out(
+        &mut self,
+        call: ToolCall,
+        work: impl FnOnce() -> Result<GitPlan, String> + Send + 'static,
+    ) {
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.waker.clone();
         std::thread::spawn(move || {
@@ -462,16 +481,16 @@ impl Workbench {
     /// A plan worked out: asked about (unless brave mode), or done.
     pub(crate) fn git_plan_ready(&mut self, tree: &mut WidgetTree, call: ToolCall, plan: GitPlan) {
         if self.settings.bool(crate::ide_tools::BRAVE_KEY) {
-            return self.carry_out_plan(call, plan);
+            return self.carry_out_plan(tree, call, plan);
         }
-        let label = if plan.pr.is_some() {
-            "Create Pull Request"
-        } else {
-            "Push"
+        let (title, label) = match &plan.act {
+            Some((act, _)) => act.asked(),
+            None if plan.pr.is_some() => (PUBLISH_TITLE, "Create Pull Request"),
+            None => (PUBLISH_TITLE, "Push"),
         };
         let (overlay, choice, brave, shown) = crate::ide_tools::consent_dialog(
             tree,
-            "Publish on the Agent's Behalf?",
+            title,
             &plan.first,
             &plan.rows,
             &[label, "Cancel"],
@@ -488,7 +507,10 @@ impl Workbench {
 
     /// Push and create as `plan` says (the IDE's branches are refreshed
     /// when it's done, in `run_tool_waits`).
-    pub(crate) fn carry_out_plan(&mut self, call: ToolCall, plan: GitPlan) {
+    pub(crate) fn carry_out_plan(&mut self, tree: &mut WidgetTree, call: ToolCall, plan: GitPlan) {
+        if plan.act.is_some() {
+            return self.carry_out_act(tree, call, plan);
+        }
         let Some(vcs) = self.git.vcs().cloned() else {
             return self.tool_fail(&call, "The project isn't under version control.");
         };

@@ -24,6 +24,8 @@ This guide covers OxIDE's version control: Git (the `oxide-git` crate and the wo
 - **A `Revision::Id` is an id or another name the system has for a revision** (a branch, a tag, Git's `<stash>^1`): Compare with Branch and a stash's diffs pass names. A name it doesn't know is an error, not a missing file.
 - **`content` takes a size limit** and says `TooLarge` without fetching the file. The reader passes `NO_LIMIT` for now, as Git's files are local.
 
+- **Agents reach version control through the `vcs_*` tools** (`ide_tools_vcs.rs`, D-1798488830; see the [agents' guide](agents-ai.md)): a new action, or a new optional part of the interface, gets its tool in the same change.
+
 ### Locks
 
 - **`oxide_vcs::locks` is an optional part Git hasn't** (D-1798470156); `vcs_locks.rs` in the workbench shows them for any system that has: padlocks in the Project view (`TreeView::set_badges`), the notice over the editor, Lock and Unlock (offered through `Git::has_locks`, whichever repository in the project it is). The notice shows over any tab of the file's own (a picture's viewer, not only a text editor; not a diff); languages' and profiles' notices are for text editors only (D-1798487333).
