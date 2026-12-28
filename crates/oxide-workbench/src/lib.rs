@@ -4194,6 +4194,11 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
     if registry.title(&SHOW_MESSAGE_HISTORY).is_none() {
         registry.register_owned(SHOW_MESSAGE_HISTORY, "Commit Message History…".to_string());
     }
+    for (action, title) in commit_view::TITLES {
+        if registry.title(&action).is_none() {
+            registry.register_owned(action, title.to_string());
+        }
+    }
     for (action, title) in [
         (INCLUDE_LINES, "Include Lines into Commit"),
         (EXCLUDE_LINES, "Exclude Lines from Commit"),
@@ -23008,6 +23013,7 @@ impl Workbench {
         ws.branches["changelists"] = self.commit.lists.borrow().to_json();
         ws.branches["contexts"] = serde_json::json!(self.branch_contexts);
         ws.branches["show_ignored"] = serde_json::json!(self.commit.show_ignored());
+        ws.branches["message_height"] = serde_json::json!(self.commit.message_height(tree));
         ws.folders = self.folders.marks_json();
         ws.stripes = self.stripe_order(tree);
         ws.problem_levels = serde_json::Value::Object(
@@ -23136,6 +23142,9 @@ impl Workbench {
         self.load_gitlab_accounts();
         if let Some(c) = ws.branches["contexts"].as_object() {
             self.branch_contexts = c.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        }
+        if let Some(h) = ws.branches["message_height"].as_f64() {
+            self.commit.set_message_height(tree, h as f32);
         }
         if ws.branches["show_ignored"].as_bool() == Some(true) {
             self.set_show_ignored(tree, true);
@@ -28008,6 +28017,7 @@ impl Workbench {
         // created (here or in a terminal) switches them on (D-158).
         let has = self.git.repo.is_some();
         self.commit.set_repository(tree, has);
+        self.sync_commit_controls(tree, has);
         self.git_log.set_repository(tree, has);
         self.run_commit(tree);
         self.run_commit_box(tree);
@@ -35965,6 +35975,9 @@ impl Workbench {
             self.show_three_way(tree, path, false);
             return true;
         }
+        if self.perform_commit_view(tree, action) {
+            return true;
+        }
         // The staging area's Stage All (D-655).
         if (*action == STAGE_ALL || *action == STAGE_ALL_TRACKED) && self.staging_on() {
             let tracked = *action == STAGE_ALL_TRACKED;
@@ -37767,6 +37780,9 @@ impl WindowDelegate for Workbench {
         if *action == SHOW_MESSAGE_HISTORY {
             return self.commit.message().is_some();
         }
+        if commit_view::TITLES.iter().any(|(a, _)| a == action) {
+            return self.git.repo.is_some();
+        }
         if *action == STAGE_ALL || *action == STAGE_ALL_TRACKED {
             return self.git.repo.is_some() && self.settings.bool("git.staging_area");
         }
@@ -38736,6 +38752,7 @@ impl WindowDelegate for Workbench {
         self.run_gist(tree);
         self.run_commit_view_menu(tree);
         self.sync_commit_view(tree);
+        self.commit.sync_focus(tree);
         self.run_bookmark_dialog(tree);
         self.run_url_dialog(tree);
         self.run_proxy_dialog(tree);
@@ -44316,7 +44333,119 @@ but your token has only been granted the: ['repo'] scopes."
         assert!(wb.commit.controls_shown_for_tests(&tree));
         wb.choose_commit_view(&mut tree, 4);
         assert!(!wb.commit.controls_shown_for_tests(&tree));
+        // And back, the message's section at the height it had.
+        wb.commit.set_message_height(&mut tree, 260.0);
+        wb.choose_commit_view(&mut tree, 4);
+        assert!(wb.commit.controls_shown_for_tests(&tree));
+        assert_eq!(wb.commit.message_height(&mut tree), Some(260.0));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Commit window's toolbar is in its header: a weighted row, gone
+    /// without a repository; View Options opens under its button.
+    #[test]
+    fn the_commit_toolbar_is_in_the_header() {
+        let (mut tree, mut wb, _dir) = bench();
+        let commit = Action::new("toolwindow.commit");
+        let i = wb.tool_controls.iter().position(|c| c.0 == commit).unwrap();
+        let (kinds, bars) = (wb.tool_controls[i].2.clone(), wb.tool_controls[i].3.clone());
+        assert_eq!(kinds.len(), 6, "four of its own, Options and Hide");
+        wb.sync_commit_controls(&mut tree, false);
+        assert!(bars[..4].iter().all(|&b| tree.is_hidden(b)));
+        assert!(bars[4..].iter().all(|&b| !tree.is_hidden(b)));
+        wb.sync_commit_controls(&mut tree, true);
+        assert!(bars.iter().all(|&b| !tree.is_hidden(b)));
+        perform(&mut wb, &mut tree, &commit);
+        wb.sync_tool_controls(&mut tree);
+        let (a, _) = wb.find_tool_window(&commit).unwrap();
+        let split = wb.areas[a].split;
+        oxide_ui::kit::widgets::set_pane_visible(&mut tree, split, true, false);
+        let mut text = oxide_render::TextSystem::new();
+        let mut order: Vec<usize> = Vec::new();
+        for w in (60..=400).rev().step_by(2) {
+            oxide_ui::kit::widgets::set_pane_size(&mut tree, split, w as f32);
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+            for (i, &b) in bars.iter().enumerate() {
+                if tree.is_dropped(b) && !order.contains(&i) {
+                    order.push(i);
+                }
+            }
+        }
+        assert_eq!(
+            order,
+            [0, 3, 1, 2, 5, 4],
+            "Refresh, View Options, Rollback, Show Diff, Hide, Options"
+        );
+        assert!(wb.commit_view_menu.is_none());
+        wb.control_clicks.borrow_mut().push((i, 3));
+        wb.run_tool_controls(&mut tree);
+        assert!(wb.commit_view_menu.is_some());
+    }
+
+    /// The message section's rows drop what doesn't fit: over the box the
+    /// history, Generate, then the options, with Amend always there; under
+    /// it Commit and Push…, with the default button always there. A long
+    /// subject to amend is cut before any of them goes.
+    #[test]
+    fn the_commit_rows_drop_by_weight() {
+        let (mut tree, mut wb, _dir) = bench();
+        let commit = Action::new("toolwindow.commit");
+        wb.commit.set_repository(&mut tree, true);
+        wb.show_tool_window(&mut tree, &commit, false);
+        let (a, _) = wb.find_tool_window(&commit).unwrap();
+        let split = wb.areas[a].split;
+        oxide_ui::kit::widgets::set_pane_visible(&mut tree, split, true, false);
+        let (top, bottom) = wb.commit.rows_for_tests(&tree);
+        assert_eq!((top.len(), bottom.len()), (6, 2));
+        let mut text = oxide_render::TextSystem::new();
+        let (mut over, mut under) = (Vec::new(), Vec::new());
+        for w in (60..=300).rev().step_by(2) {
+            oxide_ui::kit::widgets::set_pane_size(&mut tree, split, w as f32);
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+            for (row, order) in [(&top, &mut over), (&bottom, &mut under)] {
+                for (i, &b) in row.iter().enumerate() {
+                    if tree.is_dropped(b) && !order.contains(&i) {
+                        order.push(i);
+                    }
+                }
+            }
+        }
+        // Amend, its target, a space, history, options, Generate.
+        assert_eq!(over, [3, 5, 4]);
+        assert_eq!(under, [1], "never Commit");
+        oxide_ui::kit::widgets::set_pane_size(&mut tree, split, 260.0);
+        let long = "A subject far too long for the row it's shown in, by a lot".to_string();
+        let commits = vec![
+            ("1234567890".into(), long.clone()),
+            ("abcdef0123".into(), long),
+        ];
+        wb.commit.set_amend_targets(&mut tree, true, commits);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        assert!(top.iter().chain(&bottom).all(|&b| !tree.is_dropped(b)));
+        assert!(tree.frame(top[1]).w >= 90.0);
+    }
+
+    /// The Commit window's message fills its section under the divider, and
+    /// the section's height is kept with the workspace.
+    #[test]
+    fn the_commit_message_fills_its_section() {
+        let (mut tree, mut wb, _dir) = bench();
+        wb.commit.set_repository(&mut tree, true);
+        wb.show_tool_window(&mut tree, &Action::new("toolwindow.commit"), false);
+        let mut text = oxide_render::TextSystem::new();
+        let (section, field) = wb.commit.message_parts_for_tests();
+        tree.layout((1200.0, 800.0), 2.0, &mut text);
+        let (s0, f0) = (tree.frame(section).h, tree.frame(field).h);
+        assert!(f0 > 80.0, "{f0}");
+        wb.commit.set_message_height(&mut tree, s0 + 150.0);
+        tree.layout((1200.0, 800.0), 2.0, &mut text);
+        assert_eq!(tree.frame(section).h, s0 + 150.0);
+        assert_eq!(tree.frame(field).h, f0 + 150.0, "all of it the message's");
+        let ws = wb.capture_state(&mut tree);
+        assert_eq!(
+            ws.branches["message_height"].as_f64(),
+            Some(f64::from(s0 + 150.0))
+        );
     }
 
     /// Local Changes as a Git-window tab (S24): the Commit window's
@@ -44328,6 +44457,10 @@ but your token has only been granted the: ['repo'] scopes."
         let content = wb.commit.content().expect("built");
         let home = tree.parent(content).unwrap();
         assert!(wb.tool_window_available(&commit));
+        // The toolbar is in the Commit window's header, over the list in
+        // the tab.
+        wb.commit.set_repository(&mut tree, true);
+        assert!(!wb.commit.toolbar_shown_for_tests(&tree));
         wb.settings.set(
             commit_view::LOCAL_TAB_KEY,
             Some(serde_json::Value::from(true)),
@@ -44335,6 +44468,9 @@ but your token has only been granted the: ['repo'] scopes."
         );
         wb.sync_commit_view(&mut tree);
         assert!(!wb.tool_window_available(&commit));
+        assert!(wb.commit.toolbar_shown_for_tests(&tree));
+        wb.commit.set_repository(&mut tree, false);
+        assert!(!wb.commit.toolbar_shown_for_tests(&tree), "no repository");
         assert_ne!(tree.parent(content), Some(home));
         assert_eq!(
             wb.git_log.open_pages_for_tests()[0],

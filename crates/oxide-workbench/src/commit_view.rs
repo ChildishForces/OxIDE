@@ -10,10 +10,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
-use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 
-use crate::Workbench;
+use crate::commit::Request;
 use crate::settings::{Scope, SettingDef};
+use crate::{Controls, ToolControl, Workbench};
 
 pub const BY_DIR_KEY: &str = "vcs.group_by_directory";
 pub const BY_MODULE_KEY: &str = "vcs.group_by_module";
@@ -21,6 +22,44 @@ pub const BY_REPO_KEY: &str = "vcs.group_by_repository";
 pub const CONTROLS_KEY: &str = "vcs.commit_controls";
 pub const DOUBLE_CLICK_KEY: &str = "vcs.commit_double_click";
 pub const LOCAL_TAB_KEY: &str = "vcs.local_changes_tab";
+
+/// The Commit window's header controls, dropped as it narrows.
+pub const REFRESH: Action = Action::new("commit.refresh");
+pub const ROLLBACK: Action = Action::new("commit.rollback");
+pub const SHOW_DIFF: Action = Action::new("commit.showDiff");
+pub const VIEW_OPTIONS: Action = Action::new("commit.viewOptions");
+
+/// The actions' names, for the registry.
+pub const TITLES: [(Action, &str); 4] = [
+    (REFRESH, "Refresh Changes"),
+    (ROLLBACK, "Rollback Changes…"),
+    (SHOW_DIFF, "Show Diff of Selected Change"),
+    (VIEW_OPTIONS, "Commit View Options"),
+];
+
+pub(crate) fn controls() -> Controls {
+    let control = |icon: &oxide_render::Icon, title: &str, action| ToolControl {
+        icon: icon.clone(),
+        title: title.into(),
+        action,
+    };
+    Controls {
+        custom: vec![
+            control(oxide_ui::icons::refresh(), "Refresh", REFRESH),
+            control(oxide_ui::icons::vcs_revert(), "Rollback", ROLLBACK),
+            control(oxide_ui::icons::vcs_diff(), "Show Diff", SHOW_DIFF),
+            control(
+                oxide_ui::icons::general_show(),
+                "View Options",
+                VIEW_OPTIONS,
+            ),
+        ],
+        // The status refreshes itself, so Refresh is missed least.
+        drop_first: vec![REFRESH, VIEW_OPTIONS, ROLLBACK, SHOW_DIFF],
+        menus: vec![VIEW_OPTIONS],
+        ..Default::default()
+    }
+}
 
 /// The menu's rows.
 const DIR: usize = 0;
@@ -61,6 +100,42 @@ pub fn settings() -> Vec<SettingDef> {
 pub(crate) type ViewMenu = (WidgetId, Rc<Cell<Option<usize>>>);
 
 impl Workbench {
+    /// One of the header controls' actions; false if it's another.
+    pub(crate) fn perform_commit_view(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
+        let request = if *action == REFRESH {
+            Request::Refresh
+        } else if *action == ROLLBACK {
+            Request::Rollback
+        } else if *action == SHOW_DIFF {
+            // The selected file's.
+            Request::Diff(PathBuf::new())
+        } else if *action == VIEW_OPTIONS {
+            // At once: its button's place is known only now.
+            self.show_commit_view_options(tree);
+            return true;
+        } else {
+            return false;
+        };
+        self.commit.request(request);
+        self.run_commit(tree);
+        true
+    }
+
+    /// Without a repository there's nothing for the header's own controls
+    /// to do: only Options and Hide.
+    pub(crate) fn sync_commit_controls(&self, tree: &mut WidgetTree, has: bool) {
+        let window = Action::new("toolwindow.commit");
+        let Some((_, _, kinds, bars)) = self.tool_controls.iter().find(|c| c.0 == window) else {
+            return;
+        };
+        for (kind, &bar) in kinds.iter().zip(bars) {
+            if matches!(kind, crate::ControlKind::Custom(_)) && tree.is_hidden(bar) == has {
+                tree.set_hidden(bar, !has);
+                tree.set_needs_layout();
+            }
+        }
+    }
+
     /// The module roots of the changed files: each one's nearest folder
     /// (inside its repository) holding a project file the profile names.
     fn module_roots(&self) -> Vec<PathBuf> {
@@ -132,6 +207,7 @@ impl Workbench {
                 tree.detach(content);
                 tree.append(page, content);
                 self.local_changes_home = Some(home);
+                self.commit.set_in_tab(tree, true);
                 self.sync_available(tree, &commit);
                 tree.set_needs_layout();
             }
@@ -140,6 +216,7 @@ impl Workbench {
                 tree.detach(content);
                 tree.append(home, content);
                 self.local_changes_home = None;
+                self.commit.set_in_tab(tree, false);
                 self.sync_available(tree, &commit);
                 tree.set_needs_layout();
             }
@@ -184,7 +261,9 @@ impl Workbench {
             )
             .into(),
         ];
-        let at = self.commit.view_options_at(tree);
+        let at = self
+            .menu_anchor
+            .unwrap_or_else(|| self.commit.view_options_at(tree));
         let chosen: Rc<Cell<Option<usize>>> = Rc::default();
         let menu = ContextMenu::show(tree, entries, at, chosen.clone());
         self.commit_view_menu = Some((menu, chosen));
