@@ -35,6 +35,7 @@ struct Server {
     process: Child,
     dir: PathBuf,
     url: String,
+    port: u16,
 }
 
 impl Drop for Server {
@@ -69,7 +70,17 @@ impl Server {
             port + 2
         );
         std::fs::write(dir.join("conf/default.toml"), conf).unwrap();
-        let process = Command::new("loreserver")
+        Server {
+            process: Server::spawn(&dir, port),
+            dir,
+            url: format!("lore://127.0.0.1:{port}/test"),
+            port,
+        }
+    }
+
+    /// The process, once it answers.
+    fn spawn(dir: &Path, port: u16) -> Child {
+        let mut process = Command::new("loreserver")
             .arg("--config")
             .arg(dir.join("conf"))
             .env("HOME", home())
@@ -77,19 +88,25 @@ impl Server {
             .stderr(Stdio::null())
             .spawn()
             .expect("loreserver is on the PATH");
-        let server = Server {
-            process,
-            dir,
-            url: format!("lore://127.0.0.1:{port}/test"),
-        };
-        let up = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
         for _ in 0..100 {
-            if up() {
-                return server;
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return process;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+        let _ = process.kill();
+        let _ = process.wait();
         panic!("loreserver didn't start");
+    }
+
+    /// Stopped as a service is, so that it writes its stores, and started
+    /// again. It forgets the locks, which it keeps in memory.
+    #[cfg(unix)]
+    fn restart(&mut self) {
+        let id = self.process.id().to_string();
+        assert!(Command::new("kill").arg(id).status().unwrap().success());
+        self.process.wait().unwrap();
+        self.process = Server::spawn(&self.dir, self.port);
     }
 
     fn create(&self, name: &str) -> Working {
@@ -710,6 +727,34 @@ fn locks_between_two_people() {
     server.process.kill().unwrap();
     server.process.wait().unwrap();
     assert!(mine.list().unwrap_err().contains("can't be reached"));
+}
+
+/// A server started again leaves a subscription that hears nothing: the
+/// next one says that the locks are to be read again (D-1798487333).
+#[cfg(unix)]
+#[test]
+#[ignore = "needs lore and loreserver on the PATH"]
+fn locks_after_the_server_starts_again() {
+    use std::time::Duration;
+    let mut server = Server::start_naming(6);
+    let a = server.create("a");
+    a.commit(&[("x.png", "x"), ("y.png", "y")], "First");
+    a.repo.remote().unwrap().push_current().unwrap();
+    let locks = a.repo.locks().unwrap();
+    locks.lock(&[a.at("x.png")]).unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    let changed = Box::new(move || {
+        let _ = tell.send(());
+    });
+    let second = Duration::from_secs(1);
+    let _watch = crate::locks::watch(&a.root, 5 * second, second, changed);
+    told.recv_timeout(10 * second).expect("subscribed");
+    server.restart();
+    locks.lock(&[a.at("y.png")]).unwrap();
+    told.recv_timeout(15 * second).expect("subscribed again");
+    let held = locks.list().unwrap();
+    assert_eq!(held.len(), 1, "the first went with the server");
+    assert_eq!(held[0].path, a.at("y.png"));
 }
 
 /// A server that names nobody: whose a lock is isn't known.

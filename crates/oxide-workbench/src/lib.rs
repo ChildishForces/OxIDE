@@ -2489,7 +2489,7 @@ pub struct Workbench {
     /// generations).
     banner: WidgetId,
     banner_clicks: Rc<std::cell::Cell<Option<usize>>>,
-    notices_key: Option<(Option<PathBuf>, bool, u64, u64, u64)>,
+    notices_key: Option<safe_mode::NoticesKey>,
     /// LightEdit (S23, IntelliJ's `-e`): files open without their
     /// project; nothing of a project runs.
     light_edit: bool,

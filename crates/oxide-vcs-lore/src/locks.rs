@@ -15,9 +15,11 @@ use crate::{Lore, lock};
 
 /// Whom a server without sign-in says every lock is held by.
 const UNKNOWN: &str = "<unknown>";
-/// How long one subscription lasts, in seconds. If OxIDE is killed, its
-/// `lore` is gone by then.
-const SUBSCRIBED: u64 = 300;
+/// How long one subscription lasts. A server that starts again leaves
+/// `lore` running but hearing nothing, and says nothing of it, so what's
+/// shown can be this old (D-1798487333). If OxIDE is killed, its `lore` is gone by
+/// then too.
+const SUBSCRIBED: Duration = Duration::from_secs(60);
 /// How long to wait before asking a server again that didn't answer, at
 /// first and at most.
 const WAIT: Duration = Duration::from_secs(30);
@@ -132,17 +134,27 @@ impl Locks for Lore {
     }
 
     fn watch(&self, changed: Box<dyn Fn() + Send>) -> Box<dyn Send> {
-        let shared = Arc::new(Shared::default());
-        let (root, watched) = (self.root.clone(), shared.clone());
-        let thread = std::thread::Builder::new().name("lore-locks".into());
-        // Without a thread to spare, locks are read when asked for.
-        let _ = thread.spawn(move || watched.follow(&root, &*changed));
-        Box::new(Watch(shared))
+        Box::new(watch(&self.root, SUBSCRIBED, WAIT, changed))
     }
 }
 
+/// Subscribe for `lasts` at a time, and `wait` after one that failed.
+pub(crate) fn watch(
+    root: &Path,
+    lasts: Duration,
+    wait: Duration,
+    changed: Box<dyn Fn() + Send>,
+) -> Watch {
+    let shared = Arc::new(Shared::default());
+    let (root, watched) = (root.to_path_buf(), shared.clone());
+    let thread = std::thread::Builder::new().name("lore-locks".into());
+    // Without a thread to spare, locks are read when asked for.
+    let _ = thread.spawn(move || watched.follow(&root, lasts, wait, &*changed));
+    Watch(shared)
+}
+
 /// A subscription to the server's notifications; dropped, it ends.
-struct Watch(Arc<Shared>);
+pub(crate) struct Watch(Arc<Shared>);
 
 impl Drop for Watch {
     fn drop(&mut self) {
@@ -169,14 +181,14 @@ struct Now {
 
 impl Shared {
     /// Subscribe again and again, until stopped.
-    fn follow(&self, root: &Path, changed: &dyn Fn()) {
-        let mut wait = WAIT;
+    fn follow(&self, root: &Path, lasts: Duration, first: Duration, changed: &dyn Fn()) {
+        let mut wait = first;
         loop {
             let began = Instant::now();
-            let heard = self.subscribe(root, changed);
-            if heard && began.elapsed() > WAIT {
+            let heard = self.subscribe(root, lasts, changed);
+            if heard && began.elapsed() > first {
                 // It lasted; straight on with the next.
-                wait = WAIT;
+                wait = first;
                 continue;
             }
             let now = lock(&self.now);
@@ -190,13 +202,13 @@ impl Shared {
     }
 
     /// One subscription, to its end. Whether the server took it.
-    fn subscribe(&self, root: &Path, changed: &dyn Fn()) -> bool {
+    fn subscribe(&self, root: &Path, lasts: Duration, changed: &dyn Fn()) -> bool {
         let output = {
             let mut now = lock(&self.now);
             if now.stopped {
                 return false;
             }
-            let seconds = SUBSCRIBED.to_string();
+            let seconds = lasts.as_secs().to_string();
             let mut command = cli::command(root, &["notification", "subscribe", &seconds]);
             command.stdout(Stdio::piped()).stderr(Stdio::null());
             let Ok(mut child) = command.spawn() else {
