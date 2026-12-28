@@ -78,8 +78,11 @@ mod tests {
 
     #[test]
     fn the_library_crate_is_added_first() {
-        let dir =
-            std::env::temp_dir().join(format!("oxide-repl-{:?}", std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-repl-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(

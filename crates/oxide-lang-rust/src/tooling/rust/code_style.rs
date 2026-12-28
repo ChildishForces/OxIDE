@@ -339,8 +339,11 @@ mod tests {
         let tabbed = preview(&s, None);
         assert!(tabbed.contains("\tPoint { x, y }"), "{tabbed}");
         // A project without a rustfmt.toml, then with one.
-        let dir =
-            std::env::temp_dir().join(format!("oxide-style-{:?}", std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-style-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert!(preview(&s, Some(&dir)).contains("\tPoint { x, y }"));

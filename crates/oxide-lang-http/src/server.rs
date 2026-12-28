@@ -924,7 +924,8 @@ mod tests {
     fn header_docs_formatting_and_auth_completion() {
         let dir = std::env::temp_dir().join(format!(
             "oxide-http-server-docs-{}",
-            format!("{:?}", std::thread::current().id()).replace(|c: char| !c.is_ascii_digit(), "")
+            format!("{}-{:?}", std::process::id(), std::thread::current().id())
+                .replace(|c: char| !c.is_ascii_digit(), "")
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -975,7 +976,8 @@ mod tests {
     fn completes_variables_methods_headers_and_values() {
         let dir = std::env::temp_dir().join(format!(
             "oxide-http-server-{}",
-            format!("{:?}", std::thread::current().id()).replace(|c: char| !c.is_ascii_digit(), "")
+            format!("{}-{:?}", std::process::id(), std::thread::current().id())
+                .replace(|c: char| !c.is_ascii_digit(), "")
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

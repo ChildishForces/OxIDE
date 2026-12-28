@@ -94,6 +94,39 @@ pub(crate) fn revision(name: &str) -> Revision {
 /// Commits the log loads.
 const LOG_LIMIT: usize = 2_000;
 
+/// A repository's blame thread: a large file's takes a second, which
+/// status and markers shouldn't wait for. It ends with its sender.
+fn blamer(vcs: Arc<dyn Repository>, done: Sender<Done>, waker: Option<Waker>) -> Sender<PathBuf> {
+    let (tx, rx) = channel::<PathBuf>();
+    std::thread::Builder::new()
+        .name("git-blame".into())
+        .spawn(move || {
+            while let Ok(first) = rx.recv() {
+                // Each file once, however often it was asked for meanwhile.
+                let mut paths = vec![first];
+                for path in rx.try_iter() {
+                    if !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+                for path in paths {
+                    let result = match vcs.annotations() {
+                        Some(blame) => blame.latest(&path),
+                        None => Err(NO_ANNOTATIONS.into()),
+                    };
+                    if done.send(Done::Blame { path, result }).is_err() {
+                        return;
+                    }
+                    if let Some(w) = &waker {
+                        w.wake();
+                    }
+                }
+            }
+        })
+        .expect("spawn git-blame");
+    tx
+}
+
 /// A hunk against `HEAD`, with the text it replaced (for showing and
 /// rolling back).
 #[derive(Clone, Debug, PartialEq)]
@@ -782,7 +815,8 @@ impl Git {
         }
     }
 
-    /// A repository's reader thread: status, markers, texts, blame, log.
+    /// A repository's reader thread: status, markers, texts, log; blame
+    /// goes on to a thread of its own.
     /// `other`: another root's (its status and ignored files said as its
     /// own; the staging area and log are the primary's). `git`: the same
     /// repository when it's Git; without it, what only Git answers isn't.
@@ -797,6 +831,7 @@ impl Git {
         let done = self.done_tx.clone();
         let w = waker;
         let staging = self.staging.clone();
+        let blames = blamer(vcs.clone(), done.clone(), w.clone());
         std::thread::Builder::new()
             .name("git-reader".into())
             .spawn(move || {
@@ -817,7 +852,6 @@ impl Git {
                     let mut files: Option<String> = None;
                     let mut worktrees = false;
                     let mut pairs: Vec<(PathBuf, Option<String>, String)> = Vec::new();
-                    let mut blames: Vec<PathBuf> = Vec::new();
                     for job in std::iter::once(first).chain(rx.try_iter()) {
                         match job {
                             Job::Status(changed) => {
@@ -830,7 +864,9 @@ impl Git {
                             Job::LogQuery(q) => query = Some(q),
                             Job::CommitFiles(id) => files = Some(id),
                             Job::Worktrees => worktrees = true,
-                            Job::Blame(p) => blames.push(p),
+                            Job::Blame(p) => {
+                                let _ = blames.send(p);
+                            }
                             Job::Pair { path, old, new } => pairs.push((path, old, new)),
                             Job::Text { path, rev } => texts.push((path, rev)),
                             Job::Diff { editor, .. } => {
@@ -920,15 +956,6 @@ impl Git {
                     if let (true, Some(repo)) = (worktrees, &git) {
                         let l = oxide_git::worktree::list(repo.root());
                         if done.send(Done::Worktrees(l)).is_err() {
-                            return;
-                        }
-                    }
-                    for path in blames {
-                        let result = match vcs.annotations() {
-                            Some(blame) => blame.latest(&path),
-                            None => Err(NO_ANNOTATIONS.into()),
-                        };
-                        if done.send(Done::Blame { path, result }).is_err() {
                             return;
                         }
                     }
