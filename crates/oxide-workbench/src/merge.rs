@@ -26,12 +26,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use oxide_editor::EditorView;
-use oxide_git::merge::{Chunk, ChunkKind, Sides};
 use oxide_render::Color;
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{Button, IconBar, Label, Panel};
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
+use oxide_vcs::merge::{Chunk, ChunkKind, Sides};
 
 use crate::diff::{ArrowSide, Arrows, Band, Divider, y_of};
 
@@ -501,7 +501,7 @@ impl MergeTab {
             })),
         );
         let right = tree.add_child(body, pane(&sides.theirs, true));
-        let chunks = oxide_git::merge::chunks(&sides.base, &sides.ours, &sides.theirs);
+        let chunks = oxide_vcs::merge::chunks(&sides.base, &sides.ours, &sides.theirs);
         let in_result = chunks.iter().map(|c| c.base.clone()).collect();
         Self {
             container,
@@ -552,11 +552,11 @@ impl MergeTab {
         };
         let (text, other) = match side {
             Side::Ours => (
-                oxide_git::merge::slice(&self.sides.ours, &c.ours),
+                oxide_vcs::merge::slice(&self.sides.ours, &c.ours),
                 self.done[k].theirs_taken,
             ),
             Side::Theirs => (
-                oxide_git::merge::slice(&self.sides.theirs, &c.theirs),
+                oxide_vcs::merge::slice(&self.sides.theirs, &c.theirs),
                 self.done[k].ours_taken,
             ),
         };
@@ -813,8 +813,8 @@ impl MergeTab {
     /// can be.
     fn simple_text(&self, k: usize) -> Option<String> {
         let c = &self.chunks[k];
-        let slice = oxide_git::merge::slice;
-        oxide_git::merge::resolve_simple(
+        let slice = oxide_vcs::merge::slice;
+        oxide_vcs::merge::resolve_simple(
             &slice(&self.sides.base, &c.base),
             &slice(&self.sides.ours, &c.ours),
             &slice(&self.sides.theirs, &c.theirs),
@@ -893,11 +893,11 @@ impl MergeTab {
         }
         self.version = Some(version);
         let text = e.buffer.text();
-        let changes = oxide_git::line_changes(&self.sides.base, &text);
+        let changes = oxide_vcs::line_changes(&self.sides.base, &text);
         self.in_result = self
             .chunks
             .iter()
-            .map(|c| oxide_git::merge::side_range(&changes, &c.base))
+            .map(|c| oxide_vcs::merge::side_range(&changes, &c.base))
             .collect();
         self.dirty = true;
     }
@@ -999,7 +999,7 @@ impl MergeTab {
                 } else {
                     MODIFIED_WORD
                 };
-                let slice = oxide_git::merge::slice;
+                let slice = oxide_vcs::merge::slice;
                 let base = slice(&self.sides.base, &c.base);
                 let here = match side {
                     Some(Side::Ours) => slice(&self.sides.ours, &c.ours),
@@ -1017,7 +1017,7 @@ impl MergeTab {
                     );
                     let mut ranges = Vec::new();
                     match side {
-                        Some(_) => ranges.extend(oxide_git::word_changes(&base, &here).1),
+                        Some(_) => ranges.extend(oxide_vcs::word_changes(&base, &here).1),
                         None => {
                             // The result against each side that changed it.
                             for (s, text, range) in [
@@ -1027,7 +1027,7 @@ impl MergeTab {
                                 if changed(c, s) {
                                     let other = slice(text, range);
                                     if !other.is_empty() {
-                                        ranges.extend(oxide_git::word_changes(&here, &other).0);
+                                        ranges.extend(oxide_vcs::word_changes(&here, &other).0);
                                     }
                                 }
                             }

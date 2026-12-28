@@ -232,7 +232,7 @@ fn patch(path: &str, old: &str, new: &str) -> (String, bool) {
     let a: Vec<&str> = old.lines().collect();
     let b: Vec<&str> = new.lines().collect();
     let mut out = format!("--- {path}\n+++ {path}\n");
-    for h in oxide_git::diff::line_changes(old, new) {
+    for h in oxide_vcs::line_changes(old, new) {
         let before = h.old.start.saturating_sub(2);
         let after = (h.old.end + 2).min(a.len());
         let new_start = h.new.start.saturating_sub(h.old.start - before);

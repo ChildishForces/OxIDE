@@ -443,7 +443,7 @@ impl FolderHistory {
                         .to_string_lossy()
                         .replace('\\', "/");
                     let (before, after) = (text(&e.before), text(&e.after));
-                    patch.push_str(&oxide_git::patch::unified_text(
+                    patch.push_str(&oxide_vcs::unified_text(
                         &rel,
                         before.as_deref(),
                         after.as_deref(),

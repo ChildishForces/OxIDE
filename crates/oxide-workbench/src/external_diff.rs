@@ -162,7 +162,7 @@ pub fn open_diff(
 pub fn run_merge(
     tool: &(String, String),
     output: &Path,
-    sides: &oxide_git::merge::Sides,
+    sides: &oxide_vcs::merge::Sides,
 ) -> Result<bool, String> {
     let name = output
         .file_name()
@@ -229,7 +229,7 @@ mod tests {
             let out =
                 std::env::temp_dir().join(format!("oxide-merge-out-{}.txt", std::process::id()));
             std::fs::write(&out, "<<<<<<<").unwrap();
-            let sides = oxide_git::merge::Sides {
+            let sides = oxide_vcs::merge::Sides {
                 base: "a".into(),
                 ours: "b".into(),
                 theirs: "c".into(),

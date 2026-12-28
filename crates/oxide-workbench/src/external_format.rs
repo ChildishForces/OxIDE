@@ -175,7 +175,7 @@ pub(crate) fn edits(old: &str, new: &str) -> Vec<(oxide_lsp::Range, String)> {
             character: last.encode_utf16().count() as u32,
         }
     };
-    oxide_git::line_changes(old, new)
+    oxide_vcs::line_changes(old, new)
         .into_iter()
         .map(|c| {
             let text: String = new_lines

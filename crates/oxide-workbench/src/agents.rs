@@ -7392,7 +7392,7 @@ fn changes_counts(changes: &[Change]) -> (usize, usize, usize) {
     let (mut added, mut removed) = (0, 0);
     for (old, new) in changes.iter().flat_map(|c| &c.steps) {
         let old = old.as_deref().unwrap_or("");
-        for ch in oxide_git::line_changes(old, new) {
+        for ch in oxide_vcs::line_changes(old, new) {
             removed += ch.old.len();
             added += ch.new.len();
         }
@@ -8714,7 +8714,7 @@ impl DiffView {
         let (o, n): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
         let mut added = 0;
         let mut removed = 0;
-        for ch in oxide_git::line_changes(old, new) {
+        for ch in oxide_vcs::line_changes(old, new) {
             for l in &o[ch.old.start.min(o.len())..ch.old.end.min(o.len())] {
                 lines.push(('-', (*l).to_string()));
                 removed += 1;
@@ -10592,7 +10592,7 @@ done"#,
             Some(Entry::Summary { text }) if text == "It changed a.rs."
         ));
         // The Commit window's Generate: a new session, given the diff.
-        let diff = oxide_git::patch::unified_text("a.rs", Some("one\n"), Some("two\n"));
+        let diff = oxide_vcs::unified_text("a.rs", Some("one\n"), Some("two\n"));
         agents.generate_commit_message(&diff, vec![dir.join("a.rs")]);
         assert!(agents.writing_commit_message());
         effects.clear();
