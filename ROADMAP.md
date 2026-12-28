@@ -136,7 +136,6 @@ OxIDE has to support version control systems other than Git (maintainer, D-17984
 
 **jj** (maintainer, D-1798494839): [ADR 0028](docs/adr/0028-jj.md) has the design and the rules. In order:
 
-- [ ] The Commit window's layouts told apart, so that a third fits (`commit.rs` has a flag for two).
 - [ ] `WorkingChange` and `Operations` in `oxide-vcs`, and the Commit window's layout for them, tested with a made-up system.
 - [ ] `oxide-vcs-jj`: finding it, status, diffs, log, annotate, describe, new change, bookmarks, fetch and push.
 - [ ] Split and squash, by file and by line; editing and rebasing changes in the log.
