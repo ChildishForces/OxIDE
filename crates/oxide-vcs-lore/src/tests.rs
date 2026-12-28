@@ -583,11 +583,31 @@ fn updates_and_conflicts() {
     );
     assert!(merging.conflict(&a.at("keep.txt")).is_err());
 
-    // Given up: as before.
+    // Given up: as before, and what's beside the merge as it was, though
+    // the scan has marked it (Lore alone would delete and undo it).
+    a.write("new/deep.txt", "new\n");
+    a.write("keep.txt", "changed\n");
+    a.told(&[]);
+    a.repo.status(&Changed::Everything).unwrap();
     merging.abort(Operation::Merge).unwrap();
     assert_eq!((merging.stopped(), a.current()), (None, before));
     assert_eq!(a.read("x.txt"), "a\n");
     assert!(!a.at("del-a.txt").exists());
+    assert_eq!(a.read("new/deep.txt"), "new\n");
+    assert_eq!(a.read("keep.txt"), "changed\n");
+    let left = std::fs::read_dir(a.at(".lore")).unwrap().flatten();
+    let mut left = left.map(|e| e.file_name().to_string_lossy().into_owned());
+    assert!(!left.any(|n| n.starts_with("oxide-aside")));
+    // Deleted beside it: still so.
+    stop();
+    std::fs::remove_file(a.at("keep.txt")).unwrap();
+    a.repo.status(&Changed::Everything).unwrap();
+    merging.abort(Operation::Merge).unwrap();
+    assert!(!a.at("keep.txt").exists());
+    std::fs::remove_dir_all(a.at("new")).unwrap();
+    let keep = a.repo.content(&a.at("keep.txt"), &Revision::Current, 1000);
+    a.write("keep.txt", keep.unwrap().into_text().unwrap());
+    a.repo.status(&Changed::Everything).unwrap();
 
     // Settled, yours being yours after a sync too.
     stop();
