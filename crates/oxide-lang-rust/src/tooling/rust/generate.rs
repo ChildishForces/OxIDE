@@ -302,7 +302,11 @@ mod tests {
         if version().is_none() {
             return;
         }
-        let base = std::env::temp_dir().join(format!("oxide-cg-{:?}", std::thread::current().id()));
+        let base = std::env::temp_dir().join(format!(
+            "oxide-cg-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let _ = std::fs::remove_dir_all(&base);
         let tpl = base.join("tpl");
         std::fs::create_dir_all(tpl.join("src")).unwrap();

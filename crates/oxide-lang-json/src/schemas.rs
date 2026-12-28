@@ -441,7 +441,8 @@ mod tests {
                 .any(|c| c.patterns.iter().any(|p| p == "package.json"))
         );
         let dir = std::env::temp_dir().join(format!(
-            "oxide-json-schemas-{:?}",
+            "oxide-json-schemas-{}-{:?}",
+            std::process::id(),
             std::thread::current().id()
         ));
         std::fs::create_dir_all(dir.join("conf")).unwrap();
