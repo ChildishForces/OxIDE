@@ -122,6 +122,7 @@ pub(crate) fn menu() -> Menu {
             GIT_PUSH,
         ],
         &[GIT_MANAGE_REMOTES, GIT_UNSHALLOW, GIT_INIT],
+        &[vcs_choice::CHOOSE],
         &[
             github_share::SHARE,
             github_gist::GIST,
@@ -150,7 +151,8 @@ pub(crate) fn menu() -> Menu {
 /// The system the menu bar and the windows were last made for.
 #[derive(Default)]
 pub(crate) struct Shown {
-    menu: Option<(&'static str, bool)>,
+    /// Its name, whether it has locks, whether there's another to choose.
+    menu: Option<(&'static str, bool, bool)>,
     windows: Option<&'static str>,
 }
 
@@ -158,6 +160,9 @@ impl Workbench {
     /// Whether the project's version control system can do `action`; what
     /// isn't version control's, always, and everything without one.
     pub(crate) fn vcs_offers(&self, action: &Action) -> bool {
+        if *action == vcs_choice::CHOOSE {
+            return self.can_choose_system();
+        }
         // Any repository in the project may have them; Git has none.
         if [vcs_locks::LOCK, vcs_locks::UNLOCK].contains(action) {
             return self.git.has_locks();
@@ -180,13 +185,14 @@ impl Workbench {
         registry: &mut ActionRegistry,
         bar: &mut Option<MenuBar>,
     ) -> bool {
-        let now = (self.git.system(), self.git.has_locks());
+        let choose = self.can_choose_system();
+        let now = (self.git.system(), self.git.has_locks(), choose);
         let shown = self.vcs_shown.menu.replace(now);
-        let shown = shown.unwrap_or((oxide_git::provider::NAME, false));
+        let shown = shown.unwrap_or((oxide_git::provider::NAME, false, true));
         if shown == now {
             return false;
         }
-        let ((before, _), (system, locks)) = (shown, now);
+        let ((before, ..), (system, locks, _)) = (shown, now);
         for entry in &mut registry.entries {
             if entry.action == GIT_ANNOTATE {
                 entry.title = self.annotate_title().into();
@@ -285,10 +291,13 @@ mod tests {
             let menus = &bar.as_ref().unwrap().menus;
             menus.iter().find(|m| m.title == title).cloned()
         };
-        // No repository: Git's menu, whole.
-        assert!(!wb.sync_vcs_menu(&mut registry, &mut bar));
+        // No repository: Git's menu, whole, with no other to choose.
+        assert!(wb.sync_vcs_menu(&mut registry, &mut bar));
+        assert!(!wb.sync_vcs_menu(&mut registry, &mut bar), "once");
         let whole = shown(&bar, "Git").unwrap();
-        assert_eq!(whole, menu());
+        let mut all = titles(&menu());
+        all.retain(|a| *a != vcs_choice::CHOOSE);
+        assert_eq!(titles(&whole), all);
         assert!(wb.vcs_offers(&GIT_STASH));
 
         wb.git.set_for_tests(Some(told(&dir)));

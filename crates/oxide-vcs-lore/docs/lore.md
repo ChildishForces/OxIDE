@@ -42,4 +42,4 @@ To show locks, OxIDE asks the server when a project opens and is told of changes
 
 Some things Git does have no equivalent in Lore, and aren't shown: staging and committing chosen lines, stashes and shelving on update, rebasing, force push, tags, renaming a branch, sign-off, worktrees, the console, and GitHub's and GitLab's features.
 
-A project can have both: each file belongs to the nearest repository.
+A project can have both: each file belongs to the nearest repository. Where one folder is in Git and in Lore, OxIDE uses Lore until you choose: see [A folder in two version control systems](doc:git#a-folder-in-two-version-control-systems).

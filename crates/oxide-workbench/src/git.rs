@@ -80,7 +80,7 @@ pub fn add_version_control(system: &'static dyn System) {
 }
 
 /// Every system, Git first.
-fn systems() -> Vec<&'static dyn System> {
+pub(crate) fn systems() -> Vec<&'static dyn System> {
     let added = SYSTEMS.read().unwrap_or_else(|e| e.into_inner());
     let git: &'static dyn System = &oxide_git::provider::Git;
     std::iter::once(git).chain(added.iter().copied()).collect()
@@ -99,13 +99,57 @@ pub fn folders() -> Vec<&'static str> {
 /// Said when Git's own work is asked for in another system's repository.
 const ONLY_GIT: &str = "Only Git repositories can do this";
 
-/// The repository `path` is in, whichever system's: the nearest. Only for
-/// a project that's trusted: reading one may run what its settings say
+/// The repository `path` is in, whichever system's: the one chosen
+/// (`vcs_choice`), else the nearest, and where Git and another are in one
+/// folder, the other: Git may be how it keeps its files. Only for a
+/// project that's trusted: reading one may run what its settings say
 /// (D-750).
 pub(crate) fn find(path: &Path) -> Option<Arc<dyn Repository>> {
+    if let Some(repo) = crate::vcs_choice::chosen(path).and_then(|(s, root)| s.find(&root)) {
+        return Some(repo);
+    }
     let all = systems();
     let found = all.iter().filter_map(|s| s.find(path));
     found.max_by_key(|r| r.root().components().count())
+}
+
+/// The system's own folder `path` is in (`.git`), in the repository at
+/// `root`, whichever system's.
+fn system_folder(root: &Path, path: &Path) -> Option<&'static str> {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let is = |f: &&'static str| rel.components().any(|c| c.as_os_str() == *f);
+    folders().into_iter().find(is)
+}
+
+/// What has changed in `repo`. In a folder with more than one system, each
+/// takes the others' own folders for new files: they're left out, so that
+/// none is committed or deleted. Git is told to ignore them too (in
+/// `info/exclude`, this clone's own), as what takes every new file, such
+/// as a stash or Stage All, doesn't go by this list.
+pub(crate) fn changes(
+    repo: &dyn Repository,
+    changed: &Changed,
+) -> Result<oxide_vcs::Status, String> {
+    let mut status = repo.status(changed)?;
+    let mut found: Vec<&'static str> = Vec::new();
+    status.files.retain(|f| {
+        let of = (f.kind == StatusKind::Untracked).then(|| system_folder(repo.root(), &f.path));
+        let Some(folder) = of.flatten() else {
+            return true;
+        };
+        if !found.contains(&folder) {
+            found.push(folder);
+        }
+        false
+    });
+    if is_git(repo) {
+        let file = oxide_git::ignore::exclude_file(repo.root());
+        for folder in found {
+            // Not written: they're still left out here.
+            let _ = oxide_git::ignore::add_line(&file, &format!("{folder}/"));
+        }
+    }
+    Ok(status)
 }
 
 /// Whether `dir` is a repository's own folder, whichever system's; it
@@ -775,6 +819,11 @@ pub struct Git {
     /// (S16: the merged log's commits act in their own repository).
     root_logs: HashMap<PathBuf, (Vec<oxide_vcs::Commit>, Vec<oxide_vcs::Ref>)>,
     commit_roots: HashMap<String, PathBuf>,
+    /// A repository in use has another system beside it to choose.
+    pub(crate) choosable: bool,
+    /// Another system was used until just now: what's still running in it
+    /// ends here.
+    leaving: Option<Receiver<Done>>,
     /// The files locked on the systems' servers.
     pub(crate) locks: crate::vcs_locks::Known,
 }
@@ -810,6 +859,8 @@ impl Git {
             mapping: None,
             root_logs: HashMap::new(),
             commit_roots: HashMap::new(),
+            choosable: false,
+            leaving: None,
             locks: Default::default(),
         }
     }
@@ -826,6 +877,43 @@ impl Git {
             return;
         }
         self.refresh();
+    }
+
+    /// The systems chosen have changed: if a repository in use isn't in
+    /// its one any more, everything's forgotten, and found and read again
+    /// as on opening. Whether it was.
+    pub(crate) fn follow_choice(&mut self) -> bool {
+        let moved = |repo: &Arc<dyn Repository>, at: &Path| {
+            find(at).is_some_and(|now| now.system() != repo.system() || now.root() != repo.root())
+        };
+        let primary = self.vcs.as_ref().is_some_and(|r| moved(r, &self.project));
+        if self.held || !(primary || self.others.iter().any(|r| moved(r, r.root()))) {
+            return false;
+        }
+        // The old readers' answers go nowhere.
+        let (done_tx, done) = channel();
+        self.done_tx = done_tx;
+        self.leaving = Some(std::mem::replace(&mut self.done, done));
+        let started = self.jobs.take().is_some();
+        self.vcs = find(&self.project);
+        self.others.clear();
+        self.other_jobs.clear();
+        self.status.clear();
+        self.status_generation += 1;
+        self.branches = Branches::default();
+        self.ignored.clear();
+        self.asked.clear();
+        self.root_files.clear();
+        self.root_ignored.clear();
+        self.root_stage.clear();
+        self.root_branches.clear();
+        self.root_logs.clear();
+        self.commit_roots.clear();
+        self.locks.clear();
+        if started {
+            self.start_readers();
+        }
+        true
     }
 
     /// Markers asked for again for every editor (D-655: what's staged
@@ -932,7 +1020,7 @@ impl Git {
                         }
                     }
                     if let Some(changed) = status {
-                        let st = vcs.status(&changed).map(|st| {
+                        let st = changes(&*vcs, &changed).map(|st| {
                             let moved = current.as_ref().is_some_and(|c| *c != st.current);
                             current = Some(st.current);
                             (st.files, moved)
@@ -1678,7 +1766,14 @@ impl Git {
         if let Some(w) = waker {
             self.start(w);
         }
-        let raw: Vec<Done> = self.done.try_iter().collect();
+        let mut raw: Vec<Done> = self.done.try_iter().collect();
+        if let Some(leaving) = &self.leaving {
+            let ends = |d: &Done| matches!(d, Done::Op(..) | Done::Pushed(..));
+            raw.extend(leaving.try_iter().filter(ends));
+            if self.running.is_empty() {
+                self.leaving = None;
+            }
+        }
         // Each root's status and ignored files kept, and said merged
         // (S16): the workbench sees one status, one list of ignored files.
         let mut done: Vec<Done> = Vec::with_capacity(raw.len());

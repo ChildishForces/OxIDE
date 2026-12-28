@@ -60,6 +60,18 @@ A project can hold more than one Git repository: a library cloned into a folder,
 
 A repository that the project's repository ignores (a library folder listed in `.gitignore`) still shows its own changes.
 
+### A folder in two version control systems
+
+A folder can be in Git and in another version control system that OxIDE supports. OxIDE uses one of them at a time for that folder: the Commit window, the log, the branches and the file colors all show what that one says.
+
+Until you choose, OxIDE uses the other system rather than Git, and a notification says so. Its links are **Use …** for the system that isn't in use, and **Keep …** for the one that is. Either one saves your choice with the project, and you aren't asked again.
+
+To change it later, use {{action:vcs.chooseSystem}} in the version control menu, which is there only when there's a choice. The choices are listed in **Settings ▸ Version Control ▸ Directory Mappings**, one line for each folder: `. = Git` is the project's own folder, using Git.
+
+Choosing changes no files of yours: both repositories stay as they are, and you can go back. Each system's own folder (`.git`, for Git) is left out of the other's changes. When Git is in use, OxIDE also adds the other's folder to `.git/info/exclude`, so that a stash or **Stage All** doesn't take it.
+
+When one repository is inside another system's repository, each file belongs to the nearest one, and OxIDE doesn't ask. If the project is the inner one, {{action:vcs.chooseSystem}} offers the outer one too.
+
 ## The Commit tool window
 
 The Commit tool window ({{action:toolwindow.commit}}) sits on the left with the Project view. It lists your changed files in two groups:

@@ -160,6 +160,15 @@ impl Store {
         self.version += 1;
     }
 
+    /// Take away those of `key`: what they asked has its answer.
+    pub fn withdraw(&mut self, key: &str) {
+        let before = self.items.len();
+        self.items.retain(|n| n.key != key);
+        if self.items.len() != before {
+            self.version += 1;
+        }
+    }
+
     pub fn clear(&mut self) {
         self.items.clear();
         self.version += 1;
@@ -538,6 +547,11 @@ impl Notifications {
             .notify_with(Level::of(n), &title, &body, now, key, actions);
     }
 
+    /// Take away the notifications of `key`: what they asked has its answer.
+    pub fn withdraw(&self, key: &str) {
+        self.store.borrow_mut().withdraw(key);
+    }
+
     /// Whether `notice` isn't the one last kept (so it's yet to be kept).
     pub fn is_new(&self, notice: &str) -> bool {
         self.last_notice.as_deref() != Some(notice.trim())
@@ -563,6 +577,11 @@ impl Notifications {
         self.store
             .borrow_mut()
             .notify(Level::of(n), &title, &body, now);
+    }
+
+    #[cfg(test)]
+    pub fn unread(&self) -> usize {
+        self.store.borrow().unread()
     }
 
     /// Each frame: the list redrawn if the notifications changed, and all
