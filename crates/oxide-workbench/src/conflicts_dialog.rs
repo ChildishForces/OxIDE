@@ -13,10 +13,17 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use oxide_ui::kit::taffy::{Dimension, Style};
-use oxide_ui::kit::widgets::{Dialog, Label, Link, ListView, Panel, StyledRow};
+use oxide_ui::icons;
+use oxide_ui::kit::taffy::{Dimension, Size, Style};
+use oxide_ui::kit::widgets::{
+    Button, ButtonSize, Card, CardRow, Dialog, DialogHeader, Lead, ListView, Panel, Tag,
+};
 use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::theme;
 use oxide_vcs::StatusKind;
+
+use crate::mcp_pages::{column, row};
+use crate::vcs_cards::{self, IconFor};
 
 /// A file in conflict, as the dialog lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,37 +83,59 @@ pub struct ConflictsDialog {
     list: Rc<Cell<Option<WidgetId>>>,
 }
 
-fn row(f: &Conflicted, ticked: bool) -> StyledRow {
+/// The sides' colors, wherever the dialog shows them.
+const SIDES: [theme::Token; 2] = [theme::GRAPH_1, theme::GRAPH_4];
+
+fn card(f: &Conflicted, ticked: bool, icon_for: &IconFor) -> CardRow {
     let [ours, theirs] = match f.names {
         Some(_) => ["Left", "Right"],
         None => ["Yours", "Theirs"],
     };
-    let detail = format!(
-        "    {ours}: {}  \u{b7}  {theirs}: {}",
-        did(f.ours),
-        did(f.theirs)
-    );
-    let text = format!("{}{detail}", f.shown);
-    StyledRow {
-        spans: vec![(
-            f.shown.len()..text.len(),
-            oxide_ui::theme::UI_TEXT_SECONDARY.get().into(),
-        )],
-        text,
+    let tag = |side: &str, kind, color| Tag::new(format!("{side}: {}", did(kind)), color);
+    let tags = vec![tag(ours, f.ours, SIDES[0]), tag(theirs, f.theirs, SIDES[1])];
+    CardRow {
         check: Some(ticked),
-        ..Default::default()
+        ..vcs_cards::file(&f.shown, icon_for, tags)
+    }
+}
+
+const WIDE: f32 = 620.0;
+
+/// What a change's two sides are, beside each other.
+fn sides(tree: &mut WidgetTree, parent: WidgetId, names: &[String; 2]) {
+    let both = tree.add_child(parent, Panel::new(row(10.0)));
+    for (i, side) in ["Left", "Right"].into_iter().enumerate() {
+        let half = Panel::new(Style {
+            flex_grow: 1.0,
+            size: Size {
+                width: Dimension::length(0.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        });
+        let half = tree.add_child(both, half);
+        let letter = side.chars().next().unwrap_or(' ');
+        let card = CardRow {
+            lead: Lead::Tile(letter, SIDES[i].into()),
+            title: names[i].clone(),
+            detail: side.to_string(),
+            ..Default::default()
+        };
+        tree.add_child(half, Card::new(card));
     }
 }
 
 impl ConflictsDialog {
-    pub fn show(tree: &mut WidgetTree, heading: &str, files: Vec<Conflicted>) -> Self {
+    pub(crate) fn show(
+        tree: &mut WidgetTree,
+        heading: &str,
+        files: Vec<Conflicted>,
+        icon_for: IconFor,
+    ) -> Self {
         // One change's files are all between the same two.
         let names = files.iter().find_map(|f| f.names.clone());
-        let mut said = vec![heading.to_string()];
-        if let Some([left, right]) = &names {
-            said.extend([format!("Left: {left}"), format!("Right: {right}")]);
-        }
-        let accept = match names {
+        let named = names.is_some();
+        let accept = match &names {
             Some(_) => ["Accept Left", "Accept Right"],
             None => ["Accept Yours", "Accept Theirs"],
         };
@@ -117,75 +146,70 @@ impl ConflictsDialog {
         }));
         let list: Rc<Cell<Option<WidgetId>>> = Rc::default();
         let (sh, l) = (shared.clone(), list.clone());
-        let (overlay, choice) = Dialog::show_with(
-            tree,
-            "Conflicts",
-            &[],
-            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
-                for line in &said {
-                    tree.add_child(
-                        body,
-                        Label::new(line.clone())
-                            .color(oxide_ui::theme::UI_TEXT_SECONDARY)
-                            .wrap(620.0),
-                    );
-                }
-                let frame = tree.add_child(
-                    body,
-                    Panel::new(Style {
-                        size: oxide_ui::kit::taffy::Size {
-                            width: Dimension::length(620.0),
-                            height: Dimension::length(220.0),
-                        },
-                        ..Default::default()
-                    })
-                    .focus_frame(),
-                );
-                let (s1, s2, s3, s4) = (sh.clone(), sh.clone(), sh.clone(), sh.clone());
-                let n = sh.borrow().files.len();
-                let id = tree.add_child(
-                    frame,
-                    ListView::styled(n, move |i| {
-                        let s = s1.borrow();
-                        s.files
-                            .get(i)
-                            .map(|f| row(f, s.ticked.contains(&i)))
-                            .unwrap_or_default()
-                    })
-                    .labeled("Conflicted files")
-                    .on_select(move |_, i| s2.borrow_mut().selected = Some(i))
-                    .on_check(move |cx, i| {
-                        let mut s = s3.borrow_mut();
-                        if !s.ticked.remove(&i) {
-                            s.ticked.insert(i);
-                        }
-                        cx.set_needs_display();
-                    })
-                    // Double-click or Enter: the merge tool, as Merge….
-                    .on_activate(move |_, i| s4.borrow_mut().merge = Some(i)),
-                );
-                if let Some(v) = tree.get_mut::<ListView>(id) {
-                    v.selected = (n > 0).then_some(0);
-                }
-                tree.set_focus(Some(id));
-                l.set(Some(id));
-                let s5 = sh.clone();
-                tree.add_child(
-                    body,
-                    Link::new("Resolve simple conflicts")
-                        .on_click(move |_| s5.borrow_mut().simple = true),
-                );
-                let s6 = sh.clone();
-                tree.add_child(
-                    body,
-                    Link::new("Resolve with an agent")
-                        .on_click(move |_| s6.borrow_mut().agent = true),
-                );
-            })),
-            &[accept[0], accept[1], "Merge…", "Close"],
-            2,
-            3,
-        );
+        let tab: Rc<Cell<Vec<WidgetId>>> = Rc::default();
+        let stops = tab.clone();
+        let content = move |tree: &mut WidgetTree, body: WidgetId| {
+            let all = tree.add_child(body, Panel::new(column(12.0)));
+            if let Some(names) = &names {
+                sides(tree, all, names);
+            }
+            let size = (Dimension::length(WIDE), Dimension::length(238.0));
+            let frame = tree.add_child(all, vcs_cards::frame(size.0, size.1));
+            let (s1, s2, s3, s4) = (sh.clone(), sh.clone(), sh.clone(), sh.clone());
+            let n = sh.borrow().files.len();
+            let file = move |i: usize| {
+                let s = s1.borrow();
+                let of = s.files.get(i);
+                of.map(|f| card(f, s.ticked.contains(&i), &icon_for))
+                    .unwrap_or_default()
+            };
+            let mut view = ListView::cards(n, file)
+                .labeled("Conflicted files")
+                .on_select(move |_, i| s2.borrow_mut().selected = Some(i))
+                .on_check(move |cx, i| {
+                    let mut s = s3.borrow_mut();
+                    if !s.ticked.remove(&i) {
+                        s.ticked.insert(i);
+                    }
+                    cx.set_needs_display();
+                })
+                // Double-click or Enter: the merge tool, as Merge….
+                .on_activate(move |_, i| s4.borrow_mut().merge = Some(i));
+            view.selected = (n > 0).then_some(0);
+            let id = tree.add_child(frame, view);
+            tree.set_focus(Some(id));
+            l.set(Some(id));
+            let tools = tree.add_child(all, Panel::new(row(8.0)));
+            let s5 = sh.clone();
+            let simple = Button::new("Resolve simple conflicts")
+                .size(ButtonSize::Compact)
+                .icon(icons::magic_resolve().clone())
+                .on_click(move |_| s5.borrow_mut().simple = true);
+            let agent = Button::new("Resolve with an agent")
+                .size(ButtonSize::Compact)
+                .icon(icons::tool_window_agents().clone())
+                .on_click(move |_| sh.borrow_mut().agent = true);
+            stops.set(vec![
+                id,
+                tree.add_child(tools, simple),
+                tree.add_child(tools, agent),
+            ]);
+        };
+        // A change's heading says it's about conflicts itself.
+        let (title, about) = match named {
+            true => (heading, "Accept a side for each file, or merge the two."),
+            false => ("Conflicts", heading),
+        };
+        let header = DialogHeader {
+            icon: icons::problem_warning(),
+            color: theme::WARNING.into(),
+            title,
+            about,
+        };
+        let buttons = [accept[0], accept[1], "Merge\u{2026}", "Close"];
+        let (overlay, choice) =
+            Dialog::show_headed(tree, header, Box::new(content), &buttons, 2, 3);
+        Dialog::set_stops(tree, overlay, tab.take());
         Self {
             overlay,
             choice,
@@ -341,6 +365,10 @@ mod tests {
         }
     }
 
+    fn icon() -> IconFor {
+        Rc::new(|_: &str| icons::text().clone())
+    }
+
     /// Resolve with an agent: every file, or the ticked ones; the dialog
     /// closes.
     #[test]
@@ -348,13 +376,13 @@ mod tests {
         let mut tree = WidgetTree::new();
         let root = tree.add(Panel::new(Style::default()));
         tree.set_root(root);
-        let mut d = ConflictsDialog::show(&mut tree, "Merging", vec![file("a"), file("b")]);
+        let mut d = ConflictsDialog::show(&mut tree, "Merging", vec![file("a"), file("b")], icon());
         d.agent_for_tests();
         assert_eq!(
             d.sync(&mut tree),
             [ConflictsAsk::Agent(vec![file("a"), file("b")])]
         );
-        let mut d = ConflictsDialog::show(&mut tree, "Merging", vec![file("a"), file("b")]);
+        let mut d = ConflictsDialog::show(&mut tree, "Merging", vec![file("a"), file("b")], icon());
         d.tick_for_tests(1);
         d.agent_for_tests();
         assert_eq!(d.sync(&mut tree), [ConflictsAsk::Agent(vec![file("b")])]);

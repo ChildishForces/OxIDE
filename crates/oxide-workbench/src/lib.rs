@@ -162,6 +162,8 @@ mod params;
 mod partial;
 mod paste_checks;
 mod phone_button;
+mod place_dialog;
+mod place_preview;
 pub mod plugins_page;
 pub mod postfix;
 mod pr_files;
@@ -231,6 +233,7 @@ mod tool_runs;
 pub mod trust;
 pub mod ui_language;
 mod usages;
+mod vcs_cards;
 mod vcs_choice;
 mod vcs_features;
 mod vcs_locks;
@@ -1001,7 +1004,7 @@ enum HistoryDialog {
     Reset(history_dialogs::ResetDialog, String),
     Rebase(rebase_dialog::RebaseDialog),
     /// Where changes go (`log_changes`).
-    Place(log_changes::PlaceDialog),
+    Place(place_dialog::PlaceDialog),
     /// A question first: what to do on the first button.
     Ask(WidgetId, Rc<std::cell::Cell<Option<usize>>>, HistoryThen),
 }
@@ -12410,7 +12413,7 @@ impl Workbench {
 
     fn run_list_popup(&mut self, tree: &mut WidgetTree) {
         self.run_ref_list(tree);
-        self.run_systems_popup(tree);
+        self.run_systems_dialog(tree);
         self.run_diagram_choice(tree);
         let Some((popup, targets)) = &mut self.list_popup else {
             return;
@@ -29114,8 +29117,8 @@ impl Workbench {
         let d = push_dialog::PushDialog::show(
             tree,
             &repo,
-            l.info,
-            l.files,
+            l,
+            self.icon_for(),
             self.push_memory.tags,
             match protected {
                 _ if !self.git.forces() => push_dialog::Force::Never,
@@ -33945,7 +33948,10 @@ impl Workbench {
             Some(d) => d.set_files(tree, files),
             None if open => {
                 self.conflicts_dialog = Some(conflicts_dialog::ConflictsDialog::show(
-                    tree, &heading, files,
+                    tree,
+                    &heading,
+                    files,
+                    self.icon_for(),
                 ));
             }
             None => {}
@@ -34810,6 +34816,12 @@ impl Workbench {
         }
     }
 
+    /// The icon of a file with a name, for the dialogs that list files.
+    fn icon_for(&self) -> vcs_cards::IconFor {
+        let icons = self.file_icons.clone();
+        Rc::new(move |name: &str| language::icon_for_name(&icons.borrow(), name))
+    }
+
     fn history_ask(
         &mut self,
         tree: &mut WidgetTree,
@@ -34831,15 +34843,53 @@ impl Workbench {
         message: &str,
         edit: HistoryEdit,
     ) {
-        let ok = match edit {
-            HistoryEdit::Reword(_) => "OK",
-            HistoryEdit::Squash(_) => "Squash",
-            HistoryEdit::Extract(..) => "Extract",
-            HistoryEdit::Change(log_changes::Edit::Describe(_)) => "Describe",
-            HistoryEdit::Change(log_changes::Edit::Squash(..)) => "Squash",
-            HistoryEdit::Change(log_changes::Edit::Extract(..)) => "Extract",
+        use log_changes::Edit;
+        use oxide_ui::icons;
+        use vcs_cards::count;
+        const FIRST: &str = "The first line is the title the log shows.";
+        let one = std::slice::from_ref;
+        // Its button, what's said, the commits it's about, and the one
+        // that takes in the others.
+        let (ok, about, ids, into) = match &edit {
+            HistoryEdit::Reword(id) => ("OK", FIRST.into(), one(id), None),
+            HistoryEdit::Change(Edit::Describe(id)) => ("Describe", FIRST.into(), one(id), None),
+            HistoryEdit::Squash(ids) => {
+                let about = format!(
+                    "{} become one, with this message.",
+                    count(ids.len(), "commit")
+                );
+                ("Squash", about, ids.as_slice(), None)
+            }
+            HistoryEdit::Change(Edit::Squash(ids, into)) => {
+                let n = count(ids.len() + 1, "change");
+                let about = format!("{n} become one, with this description.");
+                ("Squash", about, ids.as_slice(), Some(into))
+            }
+            HistoryEdit::Extract(id, files) => {
+                let n = count(files.len(), "file");
+                let about = format!("What this commit does to {n} goes to one of its own.");
+                ("Extract", about, one(id), None)
+            }
+            HistoryEdit::Change(Edit::Extract(id, files)) => {
+                let n = count(files.len(), "file");
+                let about = format!("What this change does to {n} goes to one of its own.");
+                ("Extract", about, one(id), None)
+            }
         };
-        let d = history_dialogs::MessageDialog::show(tree, title, message, ok);
+        let (commits, refs) = self.git_log.loaded(tree);
+        let cards = vcs_cards::merged(&commits, &refs, ids, into.map(String::as_str));
+        let (icon, color) = match ok {
+            "Squash" => (icons::hierarchy_subtypes(), theme::GRAPH_3),
+            "Extract" => (icons::vcs_diff(), theme::GRAPH_2),
+            _ => (icons::edit(), theme::ACCENT),
+        };
+        let header = oxide_ui::kit::widgets::DialogHeader {
+            icon,
+            color: color.into(),
+            title,
+            about: &about,
+        };
+        let d = history_dialogs::MessageDialog::show_about(tree, header, cards, message, ok);
         self.history_dialog = Some(HistoryDialog::Message(d, edit));
     }
 

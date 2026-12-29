@@ -7,10 +7,17 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use oxide_ui::kit::taffy::{Dimension, Style};
-use oxide_ui::kit::widgets::{Dialog, IconBar, Label, ListView, Panel, StyledRow, TextField};
+use oxide_ui::icons;
+use oxide_ui::kit::taffy::{Dimension, LengthPercentageAuto, Rect, Size, Style};
+use oxide_ui::kit::widgets::{
+    CardRow, Dialog, DialogHeader, IconBar, Lead, ListView, Panel, Tag, TextField,
+};
 use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::theme;
 use oxide_vcs::RemoteAddress as Remote;
+
+use crate::mcp_pages::column;
+use crate::vcs_cards;
 
 /// What the dialog asks of the workbench.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,15 +69,30 @@ pub struct RemotesDialog {
     checking: Option<(Option<Remote>, String, String)>,
 }
 
-fn row(r: &Remote) -> StyledRow {
-    let text = format!("{}   {}", r.name, r.url);
-    let at = r.name.len();
-    StyledRow {
-        spans: vec![(
-            at..text.len(),
-            oxide_ui::theme::UI_TEXT_SECONDARY.get().into(),
-        )],
-        text,
+/// The server an address is at: "github.com", of `https://github.com/a/b`
+/// and `git@github.com:a/b`. None for a folder's.
+fn host(url: &str) -> Option<&str> {
+    let (scheme, rest) = match url.split_once("://") {
+        Some((scheme, rest)) => (scheme, rest),
+        // A Windows folder has a colon after its one letter.
+        None => ("", url.split_once(':').filter(|(at, _)| at.len() > 1)?.0),
+    };
+    let at = rest.split('/').next()?;
+    let at = at.rsplit('@').next()?;
+    let at = at.split(':').next()?;
+    (scheme != "file" && !at.is_empty() && !rest.starts_with('/')).then_some(at)
+}
+
+fn card(r: &Remote, at: usize) -> CardRow {
+    let letter = r.name.chars().next().unwrap_or('?');
+    let letter = letter.to_uppercase().next().unwrap_or(letter);
+    let color = theme::GRAPH[at % theme::GRAPH.len()];
+    let tag = host(&r.url).map(|host| Tag::new(host, theme::UI_TEXT_SECONDARY));
+    CardRow {
+        lead: Lead::Tile(letter, color.into()),
+        title: r.name.clone(),
+        tags: tag.into_iter().collect(),
+        detail: r.url.clone(),
         ..Default::default()
     }
 }
@@ -85,58 +107,66 @@ impl RemotesDialog {
         }));
         let list: Rc<Cell<Option<WidgetId>>> = Rc::default();
         let (sh, l) = (shared.clone(), list.clone());
-        let (overlay, choice) = Dialog::show_with(
-            tree,
-            &format!("{system} Remotes"),
-            &[],
-            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
-                let frame = tree.add_child(
-                    body,
-                    Panel::new(Style {
-                        flex_direction: oxide_ui::kit::taffy::FlexDirection::Column,
-                        size: oxide_ui::kit::taffy::Size {
-                            width: Dimension::length(560.0),
-                            height: Dimension::length(220.0),
-                        },
-                        ..Default::default()
-                    })
-                    .focus_frame(),
-                );
-                let s0 = sh.clone();
-                tree.add_child(
-                    frame,
-                    IconBar::new(vec![
-                        (oxide_ui::icons::general_add().clone(), "Add".into()),
-                        (oxide_ui::icons::general_remove().clone(), "Remove".into()),
-                        (oxide_ui::icons::edit().clone(), "Edit".into()),
-                    ])
-                    .on_click(move |_, i| s0.borrow_mut().pressed = Some(i)),
-                );
-                let (s1, s2, s3) = (sh.clone(), sh.clone(), sh.clone());
-                let n = sh.borrow().remotes.len();
-                let id = tree.add_child(
-                    frame,
-                    ListView::styled(n, move |i| {
-                        s1.borrow().remotes.get(i).map(row).unwrap_or_default()
-                    })
-                    .labeled("Remotes")
-                    .on_select(move |_, i| s2.borrow_mut().selected = Some(i))
-                    .on_activate(move |_, i| {
-                        let mut s = s3.borrow_mut();
-                        s.selected = Some(i);
-                        s.pressed = Some(2);
-                    }),
-                );
-                if let Some(v) = tree.get_mut::<ListView>(id) {
-                    v.selected = (n > 0).then_some(0);
-                }
-                tree.set_focus(Some(id));
-                l.set(Some(id));
-            })),
-            &["OK"],
-            0,
-            0,
-        );
+        let content = move |tree: &mut WidgetTree, body: WidgetId| {
+            let size = (Dimension::length(560.0), Dimension::length(230.0));
+            let frame = tree.add_child(body, vcs_cards::frame(size.0, size.1));
+            let s0 = sh.clone();
+            let bar = IconBar::new(vec![
+                (icons::general_add().clone(), "Add".into()),
+                (icons::general_remove().clone(), "Remove".into()),
+                (icons::edit().clone(), "Edit".into()),
+            ]);
+            tree.add_child(
+                frame,
+                bar.on_click(move |_, i| s0.borrow_mut().pressed = Some(i)),
+            );
+            let line = Panel::new(Style {
+                flex_shrink: 0.0,
+                size: Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::length(1.0),
+                },
+                margin: Rect {
+                    left: LengthPercentageAuto::length(0.0),
+                    right: LengthPercentageAuto::length(0.0),
+                    top: LengthPercentageAuto::length(3.0),
+                    bottom: LengthPercentageAuto::length(4.0),
+                },
+                ..Default::default()
+            });
+            tree.add_child(frame, line.background(theme::BORDER));
+            let (s1, s2, s3) = (sh.clone(), sh.clone(), sh.clone());
+            let n = sh.borrow().remotes.len();
+            let of = move |i: usize| {
+                let s = s1.borrow();
+                s.remotes.get(i).map(|r| card(r, i)).unwrap_or_default()
+            };
+            let mut view = ListView::cards(n, of)
+                .labeled("Remotes")
+                .empty_text("No remotes yet")
+                .on_select(move |_, i| s2.borrow_mut().selected = Some(i))
+                .on_activate(move |_, i| {
+                    let mut s = s3.borrow_mut();
+                    s.selected = Some(i);
+                    s.pressed = Some(2);
+                });
+            view.selected = (n > 0).then_some(0);
+            let id = tree.add_child(frame, view);
+            tree.set_focus(Some(id));
+            l.set(Some(id));
+        };
+        let title = format!("{system} Remotes");
+        let header = DialogHeader {
+            icon: icons::vcs_fetch(),
+            color: theme::GRAPH_4.into(),
+            title: &title,
+            about: "Where this repository is pushed to and pulled from.",
+        };
+        let (overlay, choice) =
+            Dialog::show_headed(tree, header, Box::new(content), &["Done"], 0, 0);
+        if let Some(id) = list.get() {
+            Dialog::set_stops(tree, overlay, vec![id]);
+        }
         Self {
             overlay,
             choice,
@@ -186,40 +216,43 @@ impl RemotesDialog {
         );
         let (n2, u2) = (n.clone(), u.clone());
         let (name0, url0, err) = (name.to_string(), url.to_string(), error.map(str::to_string));
-        let content: oxide_ui::kit::widgets::DialogContent = Box::new(move |tree, body| {
-            tree.add_child(body, Label::new("Name:"));
-            let mut f = TextField::new("")
-                .width(420.0)
-                .on_change(move |_, t| *n2.borrow_mut() = t.to_string());
-            f.set_text(&name0);
-            let name_field = tree.add_child(body, f);
-            tree.add_child(body, Label::new("URL:"));
-            let mut f = TextField::new("")
-                .width(420.0)
-                .on_change(move |_, t| *u2.borrow_mut() = t.to_string());
-            f.set_text(&url0);
-            let url_field = tree.add_child(body, f);
+        let fields: Rc<Cell<Vec<WidgetId>>> = Rc::default();
+        let stops = fields.clone();
+        let content = move |tree: &mut WidgetTree, body: WidgetId| {
+            let all = tree.add_child(body, Panel::new(column(14.0)));
+            let mut field = |label: &str, hint: &str, text: &str, into: Rc<RefCell<String>>| {
+                let both = tree.add_child(all, Panel::new(column(6.0)));
+                vcs_cards::caption(tree, both, label);
+                let field = TextField::new(hint).width(440.0);
+                let mut field = field.on_change(move |_, t| *into.borrow_mut() = t.to_string());
+                field.set_text(text);
+                tree.add_child(both, field)
+            };
+            let name_field = field("Name", "origin", &name0, n2);
+            let url_field = field("URL", "https://example.com/team/project", &url0, u2);
             if let Some(e) = &err {
-                tree.add_child(
-                    body,
-                    Label::new(e.clone())
-                        .color(oxide_ui::theme::ERROR_TEXT)
-                        .wrap(420.0),
-                );
+                vcs_cards::error(tree, all, e);
             }
-            tree.set_focus(Some(if name0.is_empty() {
-                name_field
-            } else {
-                url_field
+            stops.set(vec![name_field, url_field]);
+            tree.set_focus(Some(match name0.is_empty() {
+                true => name_field,
+                false => url_field,
             }));
-        });
-        let title = if old.is_some() {
-            "Edit Remote"
-        } else {
-            "Define Remote"
         };
+        let (icon, title, ok) = match old {
+            Some(_) => (icons::edit(), "Edit Remote", "Save"),
+            None => (icons::general_add(), "Define Remote", "Add"),
+        };
+        let header = DialogHeader {
+            icon,
+            color: theme::GRAPH_4.into(),
+            title,
+            about: "The URL is tried before it's saved.",
+        };
+        let buttons = [ok, "Cancel"];
         let (overlay, choice) =
-            Dialog::show_with(tree, title, &[], Some(content), &["OK", "Cancel"], 0, 1);
+            Dialog::show_headed(tree, header, Box::new(content), &buttons, 0, 1);
+        Dialog::set_stops(tree, overlay, fields.take());
         self.define = Some(Define {
             overlay,
             choice,
@@ -375,5 +408,26 @@ impl RemotesDialog {
     #[cfg(test)]
     pub fn remotes_for_tests(&self) -> Vec<Remote> {
         self.shared.borrow().remotes.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_of_an_address() {
+        for (url, at) in [
+            ("https://github.com/a/b.git", Some("github.com")),
+            ("https://me:key@example.com:8443/a", Some("example.com")),
+            ("git@github.com:a/b.git", Some("github.com")),
+            ("ssh://git@host/a", Some("host")),
+            ("/srv/a", None),
+            ("../a", None),
+            ("C:\\a", None),
+            ("file:///srv/a", None),
+        ] {
+            assert_eq!(host(url), at, "{url}");
+        }
     }
 }

@@ -7,11 +7,28 @@ use std::rc::Rc;
 
 use oxide_editor::EditorView;
 use oxide_git::rewrite::ResetMode;
-use oxide_ui::kit::taffy::{Dimension, Style};
+use oxide_ui::kit::taffy::Dimension;
 use oxide_ui::kit::view::{Component, State, View, ViewCx, ViewExt, label, picker};
-use oxide_ui::kit::widgets::{Dialog, Panel};
+use oxide_ui::kit::widgets::{CardRow, Dialog, DialogContent, DialogHeader, Panel};
 use oxide_ui::kit::{WidgetId, WidgetTree};
-use oxide_ui::vstack;
+use oxide_ui::{theme, vstack};
+
+/// The message's editor, focused.
+fn message(
+    tree: &mut WidgetTree,
+    parent: WidgetId,
+    width: f32,
+    text: &str,
+    editor: &Cell<Option<WidgetId>>,
+) {
+    let size = (Dimension::length(width), Dimension::length(180.0));
+    let frame = crate::vcs_cards::frame(size.0, size.1).background(theme::BG);
+    let frame = tree.add_child(parent, frame);
+    let view = EditorView::new(text, None, Box::new(|_| Vec::new())).plain("Commit Message");
+    let id = tree.add_child(frame, view);
+    tree.set_focus(Some(id));
+    editor.set(Some(id));
+}
 
 /// A commit message to edit, in a dialog.
 pub struct MessageDialog {
@@ -26,33 +43,40 @@ impl MessageDialog {
     /// `title`, the message to start from, and the button that accepts.
     pub fn show(tree: &mut WidgetTree, title: &str, initial: &str, ok: &str) -> Self {
         let editor: Rc<Cell<Option<WidgetId>>> = Rc::default();
-        let (e, text) = (editor.clone(), initial.to_string());
-        let (overlay, choice) = Dialog::show_with(
-            tree,
-            title,
-            &[],
-            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
-                let frame = tree.add_child(
-                    body,
-                    Panel::new(Style {
-                        size: oxide_ui::kit::taffy::Size {
-                            width: Dimension::length(520.0),
-                            height: Dimension::length(180.0),
-                        },
-                        ..Default::default()
-                    })
-                    .focus_frame(),
-                );
-                let view =
-                    EditorView::new(&text, None, Box::new(|_| Vec::new())).plain("Commit Message");
-                let id = tree.add_child(frame, view);
-                tree.set_focus(Some(id));
-                e.set(Some(id));
-            })),
-            &[ok, "Cancel"],
-            0,
-            1,
-        );
+        let e = editor.clone();
+        let content =
+            move |tree: &mut WidgetTree, body: WidgetId| message(tree, body, 520.0, initial, &e);
+        let content = Some(Box::new(content) as DialogContent);
+        let buttons = [ok, "Cancel"];
+        let (overlay, choice) = Dialog::show_with(tree, title, &[], content, &buttons, 0, 1);
+        Self {
+            overlay,
+            choice,
+            editor,
+            may_be_empty: false,
+        }
+    }
+
+    /// [`show`](Self::show) for the message of commits, shown over it.
+    pub(crate) fn show_about(
+        tree: &mut WidgetTree,
+        header: DialogHeader,
+        commits: Vec<CardRow>,
+        initial: &str,
+        ok: &str,
+    ) -> Self {
+        let editor: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let e = editor.clone();
+        let content = move |tree: &mut WidgetTree, body: WidgetId| {
+            let all = tree.add_child(body, Panel::new(crate::mcp_pages::column(12.0)));
+            if !commits.is_empty() {
+                crate::vcs_cards::group(tree, all, commits);
+            }
+            message(tree, all, 560.0, initial, &e);
+        };
+        let buttons = [ok, "Cancel"];
+        let (overlay, choice) =
+            Dialog::show_headed(tree, header, Box::new(content), &buttons, 0, 1);
         Self {
             overlay,
             choice,

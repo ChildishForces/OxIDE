@@ -11,14 +11,17 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use oxide_ui::icons;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Size, Style};
 use oxide_ui::kit::widgets::{
-    Button, ContextMenu, Dialog, Label, ListView, MenuEntry, MenuRow, Panel, PopUpButton,
-    TextField, Toggle,
+    Button, ContextMenu, Dialog, DialogHeader, Label, ListView, MenuEntry, MenuRow, Panel, Pill,
+    PopUpButton, Tag, TextField, Toggle,
 };
 use oxide_ui::kit::{OverlayOptions, Placement, WidgetId, WidgetTree};
 use oxide_ui::theme;
-use oxide_vcs::{PushInfo, PushRequest, Repository, TagMode};
+use oxide_vcs::{PushInfo, PushRequest, Repository, StatusKind, TagMode};
+
+use crate::vcs_cards::{self, IconFor, count};
 
 /// Each outgoing commit's files: (status letter, path in the repository).
 pub type CommitFiles = HashMap<String, Vec<(char, String)>>;
@@ -190,6 +193,19 @@ pub fn banner(info: &PushInfo, force: Force) -> Option<String> {
     })
 }
 
+/// What Push would do, in a line.
+fn about(info: &PushInfo) -> String {
+    let Some(remote) = info.remote.as_ref().filter(|_| info.branch.is_some()) else {
+        return String::new();
+    };
+    match (info.commits.len(), info.target_exists) {
+        (0, true) => format!("{remote} has all of this branch's commits."),
+        (0, false) => format!("A new branch at {remote}, with no new commits."),
+        (n, true) => format!("{} for {remote}.", count(n, "commit")),
+        (n, false) => format!("{} for {remote}, on a new branch.", count(n, "commit")),
+    }
+}
+
 /// Whether the remote's commits can be replaced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Force {
@@ -201,15 +217,15 @@ pub enum Force {
 }
 
 impl PushDialog {
-    /// Show it for `info`, with each commit's files, the tags mode last
+    /// Show it for what was read, the tags mode last
     /// chosen, whether Force Push is offered, the repository's name for the
     /// title, and what the last commit's checks say (D-652: "Commit
     /// contains problems: …").
     pub fn show(
         tree: &mut WidgetTree,
         repo: &str,
-        info: PushInfo,
-        files: CommitFiles,
+        Loaded { info, files, .. }: Loaded,
+        icon_for: IconFor,
         tags: Option<TagMode>,
         force: Force,
         checks: Option<String>,
@@ -240,15 +256,23 @@ impl PushDialog {
                 &i2,
                 &f2,
                 files2,
+                icon_for,
                 commits2,
                 force,
                 checks.as_deref(),
             );
         });
         let title = format!("Push Commits to {repo}");
+        let about = about(&info);
+        let header = DialogHeader {
+            icon: icons::vcs_push(),
+            color: theme::POSITIVE.into(),
+            title: &title,
+            about: &about,
+        };
         let menu_choice: MenuChoice = Rc::default();
         let (overlay, choice) =
-            Dialog::show_with(tree, &title, &[], Some(content), &["Push", "Cancel"], 0, 1);
+            Dialog::show_headed(tree, header, content, &["Push", "Cancel"], 0, 1);
         // Push ▾ Force Push (IntelliJ's ComplexPushAction).
         if let Some(b) = Dialog::button(tree, overlay, 0) {
             let can_push = info.remote.is_some() && info.branch.is_some();
@@ -377,6 +401,7 @@ fn build(
     info: &PushInfo,
     form: &Rc<RefCell<Form>>,
     files: Rc<CommitFiles>,
+    icon_for: IconFor,
     commits: Rc<Vec<oxide_vcs::Commit>>,
     force: Force,
     checks: Option<&str>,
@@ -387,7 +412,7 @@ fn build(
             flex_direction: FlexDirection::Column,
             gap: Size {
                 width: LengthPercentage::length(0.0),
-                height: LengthPercentage::length(8.0),
+                height: LengthPercentage::length(12.0),
             },
             size: Size {
                 width: Dimension::length(760.0),
@@ -406,12 +431,9 @@ fn build(
             );
         }
         Some(b) => {
-            tree.add_child(
-                target_row,
-                Label::new(format!("{b} \u{2192}"))
-                    .bold()
-                    .wrap(f32::INFINITY),
-            );
+            tree.add_child(target_row, Pill(Tag::new(b.as_str(), theme::GRAPH_1)));
+            let arrow = Label::new("\u{2192}").color(theme::UI_TEXT_SECONDARY);
+            tree.add_child(target_row, arrow);
             if info.remotes.is_empty() {
                 let f = form.clone();
                 tree.add_child(
@@ -431,7 +453,7 @@ fn build(
                 } else {
                     tree.add_child(target_row, Label::new(info.remotes[0].clone()));
                 }
-                tree.add_child(target_row, Label::new(":"));
+                tree.add_child(target_row, Label::new("/").color(theme::UI_TEXT_MUTED));
                 let f = form.clone();
                 let mut field = TextField::new("branch")
                     .width(220.0)
@@ -439,18 +461,18 @@ fn build(
                 field.set_text(info.target.clone());
                 tree.add_child(target_row, field);
                 if !info.target_exists {
-                    tree.add_child(target_row, Label::new("New").color(theme::TEXT_MUTED));
+                    tree.add_child(target_row, Pill(Tag::new("New", theme::POSITIVE)));
                 }
             }
         }
     }
     // The banner: the push would be rejected.
     if let Some(b) = banner(info, force) {
-        tree.add_child(col, Label::new(b).color(theme::WARNING).wrap(f32::INFINITY));
+        vcs_cards::warning(tree, col, &b);
     }
     // The last commit's checks (IntelliJ's push dialog notification).
     if let Some(c) = checks {
-        tree.add_child(col, Label::new(c).color(theme::WARNING).wrap(f32::INFINITY));
+        vcs_cards::warning(tree, col, c);
     }
     // The commits, and the selected one's files.
     let lists = tree.add_child(
@@ -466,14 +488,18 @@ fn build(
     let files_id: Rc<Cell<Option<WidgetId>>> = Rc::default();
     let (c2, f2, fid) = (commits.clone(), form.clone(), files_id.clone());
     let commit_rows = commits.len();
-    let commits_text = commits.clone();
-    let mut commits_list = ListView::new(commit_rows, move |i| {
-        commits_text
-            .get(i)
-            .map(|c| c.summary.clone())
-            .unwrap_or_default()
+    let now = vcs_cards::now();
+    let cards = commits.iter().map(|c| vcs_cards::commit(c, &[], now));
+    let cards = vcs_cards::joined(cards.collect());
+    let none = match info.target_exists {
+        true => "No commits to push",
+        false => "The branch is new at the remote",
+    };
+    let mut commits_list = ListView::cards(commit_rows, move |i| {
+        cards.get(i).cloned().unwrap_or_default()
     })
     .labeled("Commits")
+    .empty_text(none)
     .on_select(move |cx, i| {
         f2.borrow_mut().selected = Some(i);
         if let Some(id) = fid.get()
@@ -489,29 +515,9 @@ fn build(
         }
     });
     commits_list.selected = form.borrow().selected;
-    let commits_box = tree.add_child(
-        lists,
-        Panel::new(Style {
-            flex_grow: 1.0,
-            size: Size {
-                width: Dimension::length(0.0),
-                height: Dimension::percent(1.0),
-            },
-            ..Default::default()
-        }),
-    );
+    let commits_box = tree.add_child(lists, half());
     tree.add_child(commits_box, commits_list);
-    let files_box = tree.add_child(
-        lists,
-        Panel::new(Style {
-            flex_grow: 1.0,
-            size: Size {
-                width: Dimension::length(0.0),
-                height: Dimension::percent(1.0),
-            },
-            ..Default::default()
-        }),
-    );
+    let files_box = tree.add_child(lists, half());
     // The files: shared by the selection.
     FILES.with(|f| *f.borrow_mut() = files.clone());
     let (form3, commits3) = (form.clone(), commits.clone());
@@ -524,13 +530,18 @@ fn build(
     let cur2 = current.clone();
     let (form4, commits4) = (form.clone(), commits.clone());
     let first = current().len();
-    let files_list = ListView::new(first, move |i| {
-        cur2()
-            .get(i)
-            .map(|(s, p)| format!("{s}  {p}"))
-            .unwrap_or_default()
+    let files_list = ListView::cards(first, move |i| {
+        let of = cur2();
+        let card = of.get(i).map(|(letter, path)| {
+            let kinds = [StatusKind::Added, StatusKind::Deleted, StatusKind::Renamed];
+            let kind = kinds.into_iter().find(|k| k.letter() == *letter);
+            let (did, color) = vcs_cards::happened(kind.unwrap_or(StatusKind::Modified));
+            vcs_cards::file(path, &icon_for, vec![Tag::new(did, color)])
+        });
+        card.unwrap_or_default()
     })
     .labeled("Changed files")
+    .empty_text("No files to show")
     .on_activate(move |_, i| {
         let sel = form4.borrow().selected;
         let Some(c) = sel.and_then(|s| commits4.get(s)) else {
@@ -546,17 +557,6 @@ fn build(
     });
     let fl = tree.add_child(files_box, files_list);
     files_id.set(Some(fl));
-    if commits.is_empty() {
-        tree.add_child(
-            commits_box,
-            Label::new(if info.target_exists {
-                "No commits to push"
-            } else {
-                "The branch is new at the remote"
-            })
-            .color(theme::TEXT_MUTED),
-        );
-    }
     if force == Force::Never {
         return;
     }
@@ -593,6 +593,13 @@ fn build(
     }
 }
 
+/// The frame of one of two lists beside each other.
+fn half() -> Panel {
+    let mut frame = vcs_cards::frame(Dimension::length(0.0), Dimension::percent(1.0));
+    frame.style.flex_grow = 1.0;
+    frame
+}
+
 std::thread_local! {
     /// The open dialog's commits' files (its lists read them as they draw).
     static FILES: RefCell<Rc<CommitFiles>> = RefCell::new(Rc::default());
@@ -618,6 +625,18 @@ mod tests {
             message: summary.into(),
             change: None,
         }
+    }
+
+    fn loaded(info: PushInfo, files: CommitFiles) -> Loaded {
+        Loaded {
+            info,
+            files,
+            github: Vec::new(),
+        }
+    }
+
+    fn icon() -> IconFor {
+        Rc::new(|_: &str| icons::text().clone())
     }
 
     #[test]
@@ -655,8 +674,8 @@ mod tests {
         let mut d = PushDialog::show(
             &mut tree,
             "repo",
-            info.clone(),
-            files,
+            loaded(info.clone(), files),
+            icon(),
             Some(TagMode::Follow),
             Force::Allowed,
             Some("Commit contains problems: 1 TODO".into()),
@@ -729,8 +748,8 @@ mod tests {
         let mut d = PushDialog::show(
             &mut tree,
             "repo",
-            diverged,
-            CommitFiles::new(),
+            loaded(diverged, CommitFiles::new()),
+            icon(),
             Some(TagMode::All),
             Force::Never,
             None,
