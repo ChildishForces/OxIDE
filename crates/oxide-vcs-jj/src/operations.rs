@@ -19,8 +19,15 @@ const OPERATION: &str = r#"json({"id"=>id,"text"=>description,"time"=>time.end()
 const MANY: &str = "2000";
 const RESTORED: &str = "restore to operation ";
 /// What isn't undone. Going back past one leaves the server's bookmarks as
-/// they are: the server still has what was pushed.
-const STAY: [&str; 1] = ["push "];
+/// they are: the server still has what was pushed, and a remote's name and
+/// address aren't on record, so they'd be some other remote's.
+const STAY: [&str; 4] = [
+    PUSH,
+    "add git remote ",
+    "remove git remote ",
+    "rename git remote ",
+];
+const PUSH: &str = "push ";
 /// All that `jj op diff` says changed when only the server's bookmarks did.
 const SERVERS: [&str; 3] = [
     "Changed commits:",
@@ -249,7 +256,11 @@ impl Operations for Jj {
         let at = at.ok_or("The operation isn't in the operation log")?;
         let undone: Vec<&Entry> = all[..=at].iter().filter(|e| !e.edits).collect();
         if all[at].logged.stays {
-            return Err("What was pushed stays on the server, so there's nothing to undo".into());
+            return Err(match all[at].text.starts_with(PUSH) {
+                true => "What was pushed stays on the server, so there's nothing to undo",
+                false => "A remote's address isn't on record. Change it in Manage Remotes instead",
+            }
+            .into());
         }
         if undone.iter().filter(|e| e.taken()).count() > 1 && !later {
             return Err("There have been other operations since".into());

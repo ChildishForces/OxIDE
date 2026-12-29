@@ -28,7 +28,7 @@ fn kept(pr: &PullRequest, which: &str) -> String {
 
 impl Jj {
     /// `git args…` in the Git repository jj keeps the commits in.
-    fn git(&self, args: &[&str]) -> Result<String, String> {
+    pub(crate) fn git(&self, args: &[&str]) -> Result<String, String> {
         let said = self.run(How::Seen, &["git", "root"])?;
         let store = String::from_utf8_lossy(&said.out).trim().to_string();
         let program = self.setting("git.executable-path");
@@ -71,9 +71,9 @@ impl Jj {
         Ok(())
     }
 
-    fn remotes(&self) -> Result<Vec<String>, String> {
-        let all = self.addresses()?.into_iter();
-        Ok(all.map(|(name, _)| name).collect())
+    pub(crate) fn remote_names(&self) -> Result<Vec<String>, String> {
+        let all = oxide_vcs::Remotes::list(self)?.into_iter();
+        Ok(all.map(|r| r.name).collect())
     }
 
     fn add_remote(&self, name: &str, url: &str) -> Result<(), String> {
@@ -134,7 +134,7 @@ impl Hosting for Jj {
         let current = self.current_bookmark(&all).ok()?;
         let followed = |b: &&Bookmark| b.tracked && Some(&b.name) == current.as_ref();
         let followed = all.iter().filter(followed).find_map(|b| b.remote.clone());
-        followed.or_else(|| self.default_remote(&self.remotes().ok()?))
+        followed.or_else(|| self.default_remote(&self.remote_names().ok()?))
     }
 
     fn newest_pushed(&self) -> Option<String> {
@@ -222,7 +222,7 @@ impl Hosting for Jj {
 
     fn sync_fork(&self, url: &str, branch: &str) -> Result<String, String> {
         const ORIGINAL: &str = "upstream";
-        if !self.remotes()?.iter().any(|r| r == ORIGINAL) {
+        if !self.remote_names()?.iter().any(|r| r == ORIGINAL) {
             self.add_remote(ORIGINAL, url)?;
         }
         self.fetch_branch(ORIGINAL, branch)?;

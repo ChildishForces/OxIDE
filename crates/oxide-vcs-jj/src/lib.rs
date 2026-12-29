@@ -20,6 +20,7 @@ mod hosting;
 mod merging;
 mod operations;
 mod remote;
+mod remotes;
 mod rewriting;
 
 use std::collections::{BTreeMap, HashMap};
@@ -674,6 +675,10 @@ impl Repository for Jj {
     }
 
     fn rewriting(&self) -> Option<&dyn Rewriting> {
+        Some(self)
+    }
+
+    fn remotes(&self) -> Option<&dyn oxide_vcs::Remotes> {
         Some(self)
     }
 

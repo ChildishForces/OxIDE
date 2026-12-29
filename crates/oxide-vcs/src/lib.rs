@@ -17,6 +17,7 @@ pub mod locks;
 pub mod merge;
 mod operations;
 mod remote;
+mod remotes;
 mod rewriting;
 mod working;
 
@@ -41,6 +42,7 @@ pub use operations::{Logged, Operations};
 pub use remote::{
     PushError, PushInfo, PushRequest, Remote, TagMode, UpdateMethod, UpdateOptions, Updated,
 };
+pub use remotes::{RemoteAddress, Remotes, check_remote, unreachable_remote};
 pub use rewriting::{LogChange, Moved, Place, Rewriting, Tags};
 pub use working::{Change, Parent, Part, WorkingChange};
 
@@ -367,6 +369,11 @@ pub trait Repository: Send + Sync {
     /// The server its commits are shared through, if there can be one. A
     /// repository with none set up still answers.
     fn remote(&self) -> Option<&dyn Remote> {
+        None
+    }
+
+    /// Setting up those servers, if there can be several, by name.
+    fn remotes(&self) -> Option<&dyn Remotes> {
         None
     }
 

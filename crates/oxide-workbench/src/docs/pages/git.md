@@ -364,7 +364,7 @@ Local changes are stashed before and put back after, as when switching branches.
 
 ## Remotes
 
-{{action:git.manageRemotes}} opens **Git Remotes**: the repository's remotes, each with its URL. Above the list:
+{{action:git.manageRemotes}} opens **Git Remotes** (or another system's, if it has remotes): the repository's remotes, each with its URL. Above the list:
 
 - **+** opens **Define Remote**: a name (`origin` for the first) and a URL;
 - **−** removes the selected remote, with its remote branches, once you confirm;
