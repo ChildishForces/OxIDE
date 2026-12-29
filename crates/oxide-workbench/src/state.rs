@@ -212,6 +212,9 @@ pub struct Workspace {
     pub minimap: Option<bool>,
     /// The project's setting overrides (ADR 0008).
     pub settings: std::collections::BTreeMap<String, Value>,
+    /// What they were when last shared, while a change to them couldn't be
+    /// written to the project's shared file (D-1798565681).
+    pub settings_shared: Option<std::collections::BTreeMap<String, Value>>,
     /// Run configurations not shared with the project, the temporary ones
     /// and the selection (ADR 0010).
     pub run: Value,
@@ -332,6 +335,7 @@ impl Workspace {
                 "window_sizes": self.window_sizes,
             },
             "settings": self.settings,
+            "settings_shared": self.settings_shared,
             "run": self.run,
             "debug": self.debug,
             "windows": self.windows,
@@ -370,6 +374,10 @@ impl Workspace {
                 })
             })
             .collect();
+        let map = |v: &Value| {
+            let all = v.as_object()?.iter();
+            Some(all.map(|(k, v)| (k.clone(), v.clone())).collect())
+        };
         let tw = &v["tool_windows"];
         // Four areas before D-394: the two new ones read as none.
         let areas = |key: &str| -> [Value; 6] {
@@ -382,10 +390,8 @@ impl Workspace {
             shown: areas("shown").map(|s| s.as_str().map(str::to_string)),
             sizes: areas("sizes").map(|s| s.as_f64().map(|f| f as f32)),
             minimap: v["editor"]["minimap"].as_bool(),
-            settings: v["settings"]
-                .as_object()
-                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-                .unwrap_or_default(),
+            settings: map(&v["settings"]).unwrap_or_default(),
+            settings_shared: map(&v["settings_shared"]),
             run: v["run"].clone(),
             windows: v["windows"].clone(),
             folds: v["folds"]
@@ -626,6 +632,7 @@ mod tests {
             ],
             minimap: None,
             settings: [("editor.indent.size".to_string(), Value::from(2))].into(),
+            settings_shared: Some([("editor.indent.size".to_string(), Value::from(4))].into()),
             run: json!({ "selected": "Test adds", "configurations": [] }),
             debug: json!({ "breakpoints": [], "watches": ["count"] }),
             windows: json!({ "find_in_files": [300.0, 200.0, 680.0, 560.0] }),
