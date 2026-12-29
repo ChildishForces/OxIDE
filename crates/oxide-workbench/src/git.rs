@@ -56,6 +56,31 @@ pub(crate) const NO_TAGS: &str = "This version control system has no tags";
 /// Said when something needs a server, and the system has none.
 pub(crate) const NO_REMOTE: &str = "This version control system has no remotes";
 
+/// What GitHub's and GitLab's features ask of `repo`.
+pub(crate) fn hosting(repo: &dyn Repository) -> Result<&dyn oxide_vcs::Hosting, String> {
+    let none = || format!("{} projects can't be on GitHub or GitLab", repo.system());
+    repo.hosting().ok_or_else(none)
+}
+
+/// The remotes a hosting service may have the project at, by name, with
+/// their addresses: the one in use first, then `origin`.
+pub(crate) fn hosted_at(repo: &dyn Repository) -> Vec<(String, String)> {
+    let (Some(hosting), Some(remote)) = (repo.hosting(), repo.remote()) else {
+        return Vec::new();
+    };
+    let all = remote.addresses().unwrap_or_default();
+    in_order(all, hosting.remote_in_use().as_deref())
+}
+
+fn in_order(mut all: Vec<(String, String)>, used: Option<&str>) -> Vec<(String, String)> {
+    all.sort_by_key(|(name, _)| match name.as_str() {
+        name if Some(name) == used => 0,
+        "origin" => 1,
+        _ => 2,
+    });
+    all
+}
+
 /// `repo`'s server side, or why there's none.
 pub(crate) fn remote(repo: &dyn Repository) -> Result<&dyn Remote, String> {
     repo.remote().ok_or_else(|| NO_REMOTE.to_string())
@@ -1352,6 +1377,12 @@ impl Git {
         self.operations_asks == n
     }
 
+    /// Whether the project can be on GitHub or GitLab. Without a
+    /// repository, as Git.
+    pub(crate) fn hosts(&self) -> bool {
+        self.vcs.as_ref().is_none_or(|r| r.hosting().is_some())
+    }
+
     /// Whether a push can replace the server's commits. Without a
     /// repository, as Git.
     pub(crate) fn forces(&self) -> bool {
@@ -2396,6 +2427,8 @@ pub(crate) mod tests {
         /// What was done, newest first; `None` for a system that doesn't
         /// record it.
         pub(crate) recorded: std::sync::Mutex<Option<Vec<oxide_vcs::Logged>>>,
+        /// It can be on GitHub, at `origin` and `mine`, which is in use.
+        pub(crate) hosted: std::sync::atomic::AtomicBool,
     }
 
     /// A [`Told`] repository at `root`, at its revision `r1`.
@@ -2412,6 +2445,7 @@ pub(crate) mod tests {
             steps: Default::default(),
             kept: Default::default(),
             recorded: Default::default(),
+            hosted: Default::default(),
         })
     }
 
@@ -2610,6 +2644,11 @@ pub(crate) mod tests {
             Some(self)
         }
 
+        fn hosting(&self) -> Option<&dyn oxide_vcs::Hosting> {
+            let has = self.hosted.load(std::sync::atomic::Ordering::Relaxed);
+            has.then_some(self as _)
+        }
+
         fn operations(&self) -> Option<&dyn oxide_vcs::Operations> {
             let has = self.recorded.lock().unwrap().is_some();
             has.then_some(self as _)
@@ -2641,6 +2680,73 @@ pub(crate) mod tests {
                 };
                 all.insert(0, made);
             }
+        }
+    }
+
+    /// Only told, and one commit proposed.
+    impl oxide_vcs::Hosting for Told {
+        fn remote_in_use(&self) -> Option<String> {
+            Some("mine".into())
+        }
+
+        fn newest_pushed(&self) -> Option<String> {
+            Some("r1".into())
+        }
+
+        fn branches_at(&self, _remote: &str) -> Vec<String> {
+            vec!["main".into()]
+        }
+
+        fn proposed(
+            &self,
+            _remote: &str,
+            _base: &str,
+            _branch: &str,
+        ) -> Result<Vec<oxide_vcs::Commit>, String> {
+            self.log(1)
+        }
+
+        fn ensure_pushed(&self, remote: &str, branch: &str) -> Result<(), String> {
+            self.step(format!("push {branch} to {remote}")).map(drop)
+        }
+
+        fn compared(
+            &self,
+            _remote: &str,
+            _pr: &oxide_vcs::PullRequest,
+            file: &str,
+        ) -> Result<(String, String), String> {
+            Ok((String::new(), file.into()))
+        }
+
+        fn check_out(
+            &self,
+            remote: &str,
+            pr: &oxide_vcs::PullRequest,
+            beside: bool,
+        ) -> Result<(String, Option<PathBuf>), String> {
+            self.step(format!("check out {} of {remote} {beside}", pr.number))?;
+            Ok((pr.branch.clone(), None))
+        }
+
+        fn deleted_there(&self, remote: &str, branch: &str, current: bool) {
+            let _ = self.step(format!("{branch} gone at {remote}: {current}"));
+        }
+
+        fn sync_fork(&self, url: &str, branch: &str) -> Result<String, String> {
+            self.step(format!("sync {branch} of {url}"))
+        }
+
+        fn uncommitted(&self) -> Option<Vec<String>> {
+            None
+        }
+
+        fn first_commit(&self, files: &[String], message: &str) -> Result<(), String> {
+            self.step(format!("commit {files:?} {message}")).map(drop)
+        }
+
+        fn share(&self, name: &str, url: &str) -> Result<(), String> {
+            self.step(format!("share {name} {url}")).map(drop)
         }
     }
 
@@ -2969,10 +3075,22 @@ pub(crate) mod tests {
     /// What a system that says nothing more gets: a commit as text, the
     /// files changed lately and commits' times, from its history.
     #[test]
+    fn the_remote_in_use_is_looked_at_first() {
+        let all = ["fork", "origin", "mine"].map(|n| (n.to_string(), format!("url of {n}")));
+        let order = |used| {
+            let all = in_order(all.to_vec(), used).into_iter();
+            all.map(|(name, _)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(order(None), ["origin", "fork", "mine"]);
+        assert_eq!(order(Some("mine")), ["mine", "origin", "fork"]);
+    }
+
+    #[test]
     fn answers_a_system_neednt_give() {
         let told = Told {
             kept: Default::default(),
             recorded: Default::default(),
+            hosted: Default::default(),
             root: "/p".into(),
             told: Default::default(),
             current: std::sync::Mutex::new("r2"),

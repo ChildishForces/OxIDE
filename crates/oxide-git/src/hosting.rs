@@ -4,7 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::cli::git;
+use oxide_vcs::{Commit, Hosting, PullRequest};
+
+use crate::cli::{self, git};
+use crate::{Repo, branch_ops};
 
 /// The newest commit of `HEAD`'s that's on a remote, so a page for it
 /// exists; `HEAD` itself without one. `None`: no commits yet.
@@ -123,35 +126,6 @@ pub fn remote_branches(root: &Path, remote: &str) -> Vec<String> {
         .collect()
 }
 
-/// A title and description for a pull request of `head` into `remote`'s
-/// `base`, from the commits it has that the base hasn't: the first one's
-/// subject, then the others', or a single one's own body.
-pub fn describe_pull_request(
-    root: &Path,
-    remote: &str,
-    base: &str,
-    head: &str,
-) -> (String, String) {
-    let range = format!("{remote}/{base}..HEAD");
-    let subjects = git(root, &["log", "--reverse", "--format=%s", &range]).unwrap_or_default();
-    let mut lines = subjects.lines();
-    let title = lines.next().unwrap_or(head).to_string();
-    let rest: Vec<String> = lines.map(|l| format!("- {l}")).collect();
-    let body = if rest.is_empty() {
-        git(root, &["log", "-1", "--format=%b", &range]).unwrap_or_default()
-    } else {
-        rest.join("\n")
-    };
-    (title, body.trim().to_string())
-}
-
-/// How many commits local branch `head` has that `remote`'s `base` hasn't.
-pub fn commits_ahead(root: &Path, remote: &str, base: &str, head: &str) -> Result<usize, String> {
-    let range = format!("{remote}/{base}..refs/heads/{head}");
-    let count = git(root, &["rev-list", "--count", &range])?;
-    Ok(count.trim().parse().unwrap_or(0))
-}
-
 /// Push the current branch, `branch`, to `remote` with its upstream set,
 /// unless it's there already and up to date.
 pub fn ensure_pushed(root: &Path, remote: &str, branch: &str) -> Result<(), String> {
@@ -209,6 +183,75 @@ pub fn share(root: &Path, name: &str, url: &str) -> Result<(), String> {
     git(root, &["push", "--set-upstream", name, branch.trim()]).map(drop)
 }
 
+impl Hosting for Repo {
+    fn remote_in_use(&self) -> Option<String> {
+        upstream_remote(self.root())
+    }
+
+    fn newest_pushed(&self) -> Option<String> {
+        newest_pushed(self.root())
+    }
+
+    fn branches_at(&self, remote: &str) -> Vec<String> {
+        remote_branches(self.root(), remote)
+    }
+
+    fn proposed(&self, remote: &str, base: &str, branch: &str) -> Result<Vec<Commit>, String> {
+        let range = format!("{remote}/{base}..refs/heads/{branch}");
+        cli::log_range(self.root(), &range, i32::MAX as usize)
+    }
+
+    fn ensure_pushed(&self, remote: &str, branch: &str) -> Result<(), String> {
+        ensure_pushed(self.root(), remote, branch)
+    }
+
+    fn compared(
+        &self,
+        remote: &str,
+        pr: &PullRequest,
+        file: &str,
+    ) -> Result<(String, String), String> {
+        let root = self.root();
+        let shas = (pr.base_commit.as_str(), pr.head_commit.as_str());
+        let (base, head) = pull_request_ends(root, remote, pr.number, &pr.base, shas)?;
+        let path = root.join(file);
+        let text = |rev: &str| cli::text_at_rev(root, rev, &path).unwrap_or_default();
+        Ok((text(&base), text(&head)))
+    }
+
+    fn check_out(
+        &self,
+        remote: &str,
+        pr: &PullRequest,
+        beside: bool,
+    ) -> Result<(String, Option<PathBuf>), String> {
+        checkout_pull_request(self.root(), remote, pr.number, &pr.branch, pr.fork, beside)
+    }
+
+    fn deleted_there(&self, remote: &str, branch: &str, current: bool) {
+        if !current {
+            let _ = branch_ops::delete(self.root(), branch);
+        }
+        let _ = prune(self.root(), remote);
+    }
+
+    fn sync_fork(&self, url: &str, branch: &str) -> Result<String, String> {
+        sync_fork(self.root(), url, branch)
+    }
+
+    fn uncommitted(&self) -> Option<Vec<String>> {
+        (!has_commits(self.root())).then(|| files_to_share(self.root()))
+    }
+
+    fn first_commit(&self, files: &[String], message: &str) -> Result<(), String> {
+        first_commit(self.root(), files, message)
+    }
+
+    fn share(&self, name: &str, url: &str) -> Result<(), String> {
+        share(self.root(), name, url)
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -253,11 +296,10 @@ mod tests {
             g(&mine, &["commit", "-qam", n]);
         }
         assert_eq!(newest_pushed(&mine), Some(first.clone()));
-        assert_eq!(commits_ahead(&mine, "origin", "main", "topic"), Ok(2));
-        assert_eq!(
-            describe_pull_request(&mine, "origin", "main", "topic"),
-            ("Second".to_string(), "- Third".to_string())
-        );
+        let commits = Repo::discover(&mine).unwrap();
+        let commits = commits.proposed("origin", "main", "topic").unwrap();
+        let summaries: Vec<&str> = commits.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(summaries, ["Third", "Second"]);
         ensure_pushed(&mine, "origin", "topic").unwrap();
         ensure_pushed(&mine, "origin", "topic").unwrap();
         assert_eq!(remote_branches(&mine, "origin"), ["main", "topic"]);

@@ -18,7 +18,7 @@ const LISTED: usize = 1000;
 
 impl Jj {
     /// The server used when none is named: jj's own setting, then `origin`.
-    fn default_remote(&self, all: &[String]) -> Option<String> {
+    pub(crate) fn default_remote(&self, all: &[String]) -> Option<String> {
         let set = self.setting("git.push").filter(|r| all.contains(r));
         let origin = || all.iter().find(|r| *r == "origin").cloned();
         set.or_else(origin).or_else(|| all.first().cloned())
@@ -47,7 +47,7 @@ impl Jj {
     }
 
     /// The changes made here, on top of `onto`.
-    fn rebase_onto(&self, onto: &str) -> Result<(), Failure> {
+    pub(crate) fn rebase_onto(&self, onto: &str) -> Result<(), Failure> {
         self.run(How::Write, &["rebase", "--branch=@", "--onto", onto])?;
         Ok(())
     }

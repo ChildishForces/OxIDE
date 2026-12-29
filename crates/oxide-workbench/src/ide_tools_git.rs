@@ -232,7 +232,9 @@ fn plan_pr(
     }
     let push = push_of(&info, &ask.head)?;
     // The pull request's commits: the branch's that the base hasn't.
-    let ahead = oxide_git::hosting::commits_ahead(vcs.root(), &remote, &base, &ask.head)
+    let ahead = git::hosting(vcs)?
+        .proposed(&remote, &base, &ask.head)
+        .map(|c| c.len())
         .map_err(|e| format!("Can't compare {} with {remote}/{base}: {e}", ask.head))?;
     if ahead == 0 {
         return Err(format!(

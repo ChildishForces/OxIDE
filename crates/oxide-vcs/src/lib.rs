@@ -12,6 +12,7 @@ mod dates;
 mod diff;
 mod graph;
 mod history;
+mod hosting;
 pub mod locks;
 pub mod merge;
 mod operations;
@@ -35,6 +36,7 @@ pub use graph::{GraphRow, graph};
 pub use history::{
     CombinedFile, Commit, LogQuery, MergeFiles, Ref, RefKind, When, combined_files, merge_files,
 };
+pub use hosting::{Hosting, PullRequest, describe_pull_request};
 pub use operations::{Logged, Operations};
 pub use remote::{
     PushError, PushInfo, PushRequest, Remote, TagMode, UpdateMethod, UpdateOptions, Updated,
@@ -402,6 +404,11 @@ pub trait Repository: Send + Sync {
     /// Rewriting any change of the history, if the system works that way.
     /// Its commits say what they are as changes ([`Commit::change`]).
     fn rewriting(&self) -> Option<&dyn Rewriting> {
+        None
+    }
+
+    /// What GitHub's and GitLab's features ask, if its commits are Git's.
+    fn hosting(&self) -> Option<&dyn Hosting> {
         None
     }
 

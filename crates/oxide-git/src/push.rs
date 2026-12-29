@@ -180,15 +180,12 @@ fn summary(out: &str, r: &PushRequest) -> String {
     }
 }
 
-/// GitHub's protected branches for `remote`'s repository (IntelliJ's
+/// GitHub's protected branches for the repository at `url` (IntelliJ's
 /// "Load branch protection rules from GitHub", `GitProtectedBranchProvider`),
 /// through `gh api`; none without `gh`, a sign-in, a GitHub remote or the
 /// network.
-pub fn github_protected(root: &Path, remote: &str) -> Vec<String> {
-    let Ok(url) = git(root, &["remote", "get-url", remote]) else {
-        return Vec::new();
-    };
-    let Some(repo) = github_repo(&url) else {
+pub fn github_protected(url: &str) -> Vec<String> {
+    let Some(repo) = github_repo(url) else {
         return Vec::new();
     };
     let endpoint = format!("repos/{repo}/branches?protected=true&per_page=100");

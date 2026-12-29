@@ -33,8 +33,7 @@ pub struct Loaded {
 }
 
 /// Read what a push to `remote`'s `target` would send (`None`s: the
-/// branch's own), its commits' files, and GitHub's rules if `github` (a Git
-/// repository's).
+/// branch's own), its commits' files, and GitHub's rules if `github`.
 pub fn load(
     repo: &dyn Repository,
     local: Option<&str>,
@@ -58,7 +57,11 @@ pub fn load(
         );
     }
     let github = match (&info.remote, github) {
-        (Some(r), true) => oxide_git::push::github_protected(repo.root(), r),
+        (Some(r), true) => {
+            let all = crate::git::hosted_at(repo).into_iter();
+            let url = all.filter(|(name, _)| name == r).map(|(_, url)| url).next();
+            url.map_or_else(Vec::new, |u| oxide_git::push::github_protected(&u))
+        }
         _ => Vec::new(),
     };
     Ok(Loaded {

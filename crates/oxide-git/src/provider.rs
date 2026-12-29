@@ -236,6 +236,10 @@ impl Repository for Repo {
         Some(self)
     }
 
+    fn hosting(&self) -> Option<&dyn oxide_vcs::Hosting> {
+        Some(self)
+    }
+
     fn line_history(&self) -> Option<&dyn LineHistory> {
         Some(self)
     }

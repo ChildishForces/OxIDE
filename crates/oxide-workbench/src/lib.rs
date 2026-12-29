@@ -1978,19 +1978,24 @@ enum ReviewDialog {
 /// fetched, and the file at its merge base with the base branch and at
 /// the head (empty where it isn't).
 fn review_texts(
-    root: &Path,
+    vcs: &dyn oxide_vcs::Repository,
     repo: &github::Repo,
     pr: &github::Pr,
     file: &str,
 ) -> Result<(String, String), String> {
-    let shas = (pr.base_sha.as_str(), pr.head_sha.as_str());
-    let remote = remote_of(repo);
-    let (base, head) =
-        oxide_git::hosting::pull_request_ends(root, remote, pr.number, &pr.base_ref, shas)?;
-    let path = root.join(file);
-    let text = |rev: &str| oxide_git::cli::text_at_rev(root, rev, &path).unwrap_or_default();
-    let (old, new) = (text(&base), text(&head));
-    Ok((old, new))
+    git::hosting(vcs)?.compared(remote_of(repo), &asked_pr(repo, pr), file)
+}
+
+/// A pull request, as the repository is asked about it.
+fn asked_pr(repo: &github::Repo, pr: &github::Pr) -> oxide_vcs::PullRequest {
+    oxide_vcs::PullRequest {
+        number: pr.number,
+        branch: pr.head_ref.clone(),
+        base: pr.base_ref.clone(),
+        fork: pr.head_repo != repo.full(),
+        head_commit: pr.head_sha.clone(),
+        base_commit: pr.base_sha.clone(),
+    }
 }
 
 /// A pull request's labels, assignees or reviewers (the field) ticked in
@@ -2047,33 +2052,32 @@ fn remote_of(repo: &github::Repo) -> &str {
 /// local branch tracking it (a fork's as `pr/N-branch`); or, `worktree`,
 /// in a new worktree beside the repository. The branch, and the worktree.
 fn checkout_pr(
-    root: &Path,
+    vcs: &dyn oxide_vcs::Repository,
     repo: &github::Repo,
     pr: &github::Pr,
     worktree: bool,
 ) -> Result<(String, Option<PathBuf>), String> {
-    let fork = pr.head_repo != repo.full();
-    let remote = remote_of(repo);
-    oxide_git::hosting::checkout_pull_request(root, remote, pr.number, &pr.head_ref, fork, worktree)
+    git::hosting(vcs)?.check_out(remote_of(repo), &asked_pr(repo, pr), worktree)
 }
 
 /// Create Pull Request's start: the branch, the bases (the repository's
 /// default first, then the remote's other branches), and a title and
 /// description from the branch's commits not on the default.
 fn create_setup(
-    root: &Path,
+    vcs: &dyn oxide_vcs::Repository,
     api: &str,
     token: &str,
     repo: &github::Repo,
     head: &str,
 ) -> Result<(String, Vec<String>, String, String), String> {
-    use oxide_git::hosting;
+    let hosting = git::hosting(vcs)?;
     let remote = remote_of(repo);
     let default = github::default_branch(api, token, repo)?;
     let mut bases = vec![default.clone()];
-    let others = hosting::remote_branches(root, remote);
+    let others = hosting.branches_at(remote);
     bases.extend(others.into_iter().filter(|b| b != head && *b != default));
-    let (title, body) = hosting::describe_pull_request(root, remote, &default, head);
+    let commits = hosting.proposed(remote, &default, head);
+    let (title, body) = oxide_vcs::describe_pull_request(&commits.unwrap_or_default(), head);
     Ok((head.to_string(), bases, title, body))
 }
 
@@ -8999,7 +9003,7 @@ impl Workbench {
             row(tr, wb, self.annotate_title(), "", GIT_ANNOTATE).into(),
         ];
         let mut git = git;
-        if !self.git.only_shared() {
+        if self.git.hosts() {
             git.push(MenuEntry::Separator);
             git.push(row(tr, wb, "Create Gist…", "", github_gist::GIST).into());
             git.push(row(tr, wb, "Create Snippet…", "", gitlab_ui::SNIPPET).into());
@@ -29033,8 +29037,7 @@ impl Workbench {
             self.notice = Some("A push is under way".into());
             return;
         }
-        let github =
-            self.settings.bool("git.github_protection_rules") && self.git.git_root().is_some();
+        let github = self.settings.bool("git.github_protection_rules") && self.git.hosts();
         if !matches!(self.push_flow, Some(PushFlow::Open(_))) {
             self.push_flow = Some(PushFlow::Loading);
         }
@@ -32685,17 +32688,10 @@ impl Workbench {
             .iter()
             .map(|a| a.server.clone())
             .collect();
-        self.git.spawn(move |root| {
-            let remotes = oxide_git::remotes::list(root).unwrap_or_default();
-            let upstream = oxide_git::hosting::upstream_remote(root);
-            let mut order: Vec<&oxide_git::remotes::Remote> = Vec::new();
-            for want in [upstream.as_deref(), Some("origin")].into_iter().flatten() {
-                order.extend(remotes.iter().filter(|r| r.name == want));
-            }
-            order.extend(remotes.iter());
-            let repo = order.into_iter().find_map(|r| {
-                let mut repo = github::repo_of(&r.url)?;
-                repo.remote = r.name.clone();
+        self.git.spawn_primary(move |vcs| {
+            let repo = git::hosted_at(vcs).into_iter().find_map(|(name, url)| {
+                let mut repo = github::repo_of(&url)?;
+                repo.remote = name;
                 (repo.server == "github.com"
                     || repo.server.contains("github")
                     || servers.contains(&repo.server))
@@ -32730,8 +32726,9 @@ impl Workbench {
             self.notice = Some("The repository has no GitHub remote".into());
             return;
         };
-        self.git.spawn(move |root| {
-            let commit = commit.or_else(|| oxide_git::hosting::newest_pushed(root));
+        self.git.spawn_primary(move |vcs| {
+            let root = vcs.root();
+            let commit = commit.or_else(|| vcs.hosting()?.newest_pushed());
             let done = move |r: Result<String, String>| {
                 if copy {
                     git::Done::CopyUrl(r)
@@ -32773,7 +32770,15 @@ impl Workbench {
     /// without them, why not.
     fn with_github(
         &mut self,
-        f: impl FnOnce(&Path, &str, &str, &github::Repo, &github::Account) -> git::Done + Send + 'static,
+        f: impl FnOnce(
+            &dyn oxide_vcs::Repository,
+            &str,
+            &str,
+            &github::Repo,
+            &github::Account,
+        ) -> git::Done
+        + Send
+        + 'static,
     ) {
         let (repo, account) = match self.pr_context() {
             Ok(c) => c,
@@ -32782,13 +32787,14 @@ impl Workbench {
                 return;
             }
         };
-        self.git.spawn(move |root| match github::token(&account) {
-            Some(token) => f(root, &account.api(), &token, &repo, &account),
-            None => git::Done::Prs(Err(format!(
-                "No token for {}: log in again.",
-                account.title()
-            ))),
-        });
+        self.git
+            .spawn_primary(move |vcs| match github::token(&account) {
+                Some(token) => f(vcs, &account.api(), &token, &repo, &account),
+                None => git::Done::Prs(Err(format!(
+                    "No token for {}: log in again.",
+                    account.title()
+                ))),
+            });
     }
 
     /// The pull requests listed again, in the window's state.
@@ -32896,8 +32902,8 @@ impl Workbench {
             PrAsk::Viewed(pr, path, on) => self.with_github(move |_, api, token, _, _| {
                 git::Done::PrQuiet(github::mark_viewed(api, token, &pr, &path, on))
             }),
-            PrAsk::FileText(pr, path) => self.with_github(move |root, _, _, repo, _| {
-                let r = review_texts(root, repo, &pr, &path);
+            PrAsk::FileText(pr, path) => self.with_github(move |vcs, _, _, repo, _| {
+                let r = review_texts(vcs, repo, &pr, &path);
                 git::Done::PrFileText(pr.number, path, r)
             }),
             PrAsk::LineComment(pr, c) => self.with_github(move |_, api, token, repo, _| {
@@ -32923,8 +32929,8 @@ impl Workbench {
                     self.notice = Some(format!("{path} isn't in the working copy"));
                 }
             }
-            PrAsk::FileDiff(pr, file) => self.with_github(move |root, _, _, repo, _| {
-                let r = review_texts(root, repo, &pr, &file);
+            PrAsk::FileDiff(pr, file) => self.with_github(move |vcs, _, _, repo, _| {
+                let r = review_texts(vcs, repo, &pr, &file);
                 git::Done::ReviewDiff(pr.number, file, r)
             }),
             PrAsk::OpenUrl(url) => {
@@ -32940,17 +32946,17 @@ impl Workbench {
             }
             PrAsk::Checkout(pr) => {
                 self.save_everything(tree);
-                self.with_github(move |root, _, _, repo, _| {
+                self.with_github(move |vcs, _, _, repo, _| {
                     git::Done::PrOp(
-                        checkout_pr(root, repo, &pr, false).map(|(b, _)| {
+                        checkout_pr(vcs, repo, &pr, false).map(|(b, _)| {
                             format!("Checked out pull request #{} as {b}", pr.number)
                         }),
                     )
                 });
             }
             PrAsk::CheckoutWorktree(pr) => {
-                self.with_github(move |root, _, _, repo, _| {
-                    git::Done::PrOp(checkout_pr(root, repo, &pr, true).map(|(b, dir)| {
+                self.with_github(move |vcs, _, _, repo, _| {
+                    git::Done::PrOp(checkout_pr(vcs, repo, &pr, true).map(|(b, dir)| {
                         format!(
                             "Pull request #{} ({b}) is in the worktree {}",
                             pr.number,
@@ -33081,13 +33087,13 @@ impl Workbench {
                     return;
                 }
                 let current = self.git.branches.current.clone();
-                self.with_github(move |root, api, token, repo, _| {
+                self.with_github(move |vcs, api, token, repo, _| {
                     let r = github::delete_branch(api, token, repo, &pr.head_ref).map(|_| {
                         // The local branch too, unless it's checked out.
-                        if current.as_deref() != Some(pr.head_ref.as_str()) {
-                            let _ = oxide_git::branch_ops::delete(root, &pr.head_ref);
+                        let current = current.as_deref() == Some(pr.head_ref.as_str());
+                        if let Some(h) = vcs.hosting() {
+                            h.deleted_there(remote_of(repo), &pr.head_ref, current);
                         }
-                        let _ = oxide_git::hosting::prune(root, &repo.remote);
                         format!("Deleted branch {}", pr.head_ref)
                     });
                     git::Done::PrOp(r)
@@ -33095,11 +33101,16 @@ impl Workbench {
             }
             PrAsk::Create => {
                 let Some(head) = self.git.branches.current.clone() else {
-                    self.notice = Some("Check out a branch to create a pull request".into());
+                    self.notice = Some(match self.change_root() {
+                        Some(_) => "Put a branch on your changes to create a pull request: \
+                                    New Branch\u{2026} in the branch widget"
+                            .into(),
+                        None => "Check out a branch to create a pull request".into(),
+                    });
                     return;
                 };
-                self.with_github(move |root, api, token, repo, _| {
-                    git::Done::PrCreate(create_setup(root, api, token, repo, &head))
+                self.with_github(move |vcs, api, token, repo, _| {
+                    git::Done::PrCreate(create_setup(vcs, api, token, repo, &head))
                 });
             }
         }
@@ -33294,9 +33305,10 @@ impl Workbench {
                 let head = head.clone();
                 self.pr_dialog = None;
                 if let Some(new) = answer {
-                    self.with_github(move |root, api, token, repo, _| {
+                    self.with_github(move |vcs, api, token, repo, _| {
                         git::Done::PrOp(
-                            oxide_git::hosting::ensure_pushed(root, remote_of(repo), &head)
+                            git::hosting(vcs)
+                                .and_then(|h| h.ensure_pushed(remote_of(repo), &head))
                                 .and_then(|_| github::create_pr(api, token, repo, &head, &new))
                                 .map(|url| format!("Created pull request {url}")),
                         )
@@ -33424,8 +33436,8 @@ impl Workbench {
                 let pr = self.reviews[k].pr.clone();
                 match ask {
                     ReviewAsk::Refresh => self.refresh_review(pr),
-                    ReviewAsk::Open(file) => self.with_github(move |root, _, _, repo, _| {
-                        let r = review_texts(root, repo, &pr, &file);
+                    ReviewAsk::Open(file) => self.with_github(move |vcs, _, _, repo, _| {
+                        let r = review_texts(vcs, repo, &pr, &file);
                         git::Done::ReviewDiff(pr.number, file, r)
                     }),
                     ReviewAsk::Viewed(file, on) => self.with_github(move |_, api, token, _, _| {
@@ -36938,8 +36950,8 @@ impl Workbench {
             self.show_ref_list(tree);
         } else if *action == GITHUB_SYNC_FORK {
             self.save_everything(tree);
-            self.with_github(|root, api, token, repo, _| {
-                git::Done::PrOp(github::sync_fork(root, api, token, repo))
+            self.with_github(|vcs, api, token, repo, _| {
+                git::Done::PrOp(github::sync_fork(vcs, api, token, repo))
             });
         } else if *action == GIT_BRANCHES {
             // Under the title bar's branch (D-560).

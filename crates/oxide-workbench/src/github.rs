@@ -516,7 +516,7 @@ fn read_lines(api: &str, token: &str, repo: &Repo, prs: &mut [Pr]) -> Result<(),
 /// remote (added, or the one there reused), fetched, and the current
 /// branch rebased onto the original's default branch.
 pub fn sync_fork(
-    root: &std::path::Path,
+    vcs: &dyn oxide_vcs::Repository,
     api: &str,
     token: &str,
     repo: &Repo,
@@ -530,7 +530,7 @@ pub fn sync_fork(
         .as_str()
         .ok_or("GitHub gave no address for the original")?;
     let branch = parent["default_branch"].as_str().unwrap_or("main");
-    oxide_git::hosting::sync_fork(root, url, branch)
+    crate::git::hosting(vcs)?.sync_fork(url, branch)
 }
 
 /// The repository's default branch (`main`).

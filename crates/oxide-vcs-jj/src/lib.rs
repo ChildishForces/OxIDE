@@ -16,6 +16,7 @@ mod blame;
 mod bookmarks;
 mod change;
 mod cli;
+mod hosting;
 mod merging;
 mod operations;
 mod remote;
@@ -670,6 +671,10 @@ impl Repository for Jj {
     }
 
     fn rewriting(&self) -> Option<&dyn Rewriting> {
+        Some(self)
+    }
+
+    fn hosting(&self) -> Option<&dyn oxide_vcs::Hosting> {
         Some(self)
     }
 

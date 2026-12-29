@@ -412,15 +412,9 @@ fn offers(repo: &dyn Repository, name: &str) -> bool {
             git::is_git(repo) || repo.rewriting().is_some()
         }
         "vcs_tag" => repo.tags().is_some(),
-        "vcs_merge"
-        | "vcs_reset"
-        | "vcs_stash"
-        | "vcs_stashes"
-        | "vcs_worktree"
-        | "vcs_worktrees"
-        | "vcs_remote"
-        | "create_pull_request"
-        | "list_pull_requests" => git::is_git(repo),
+        "vcs_merge" | "vcs_reset" | "vcs_stash" | "vcs_stashes" | "vcs_worktree"
+        | "vcs_worktrees" | "vcs_remote" => git::is_git(repo),
+        "create_pull_request" | "list_pull_requests" => repo.hosting().is_some(),
         // For a folder that has none.
         "vcs_init" => false,
         _ => true,

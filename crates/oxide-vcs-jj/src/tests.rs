@@ -61,6 +61,11 @@ const ALL: Changed = Changed::Everything;
 
 impl Bench {
     fn new(name: &str) -> Bench {
+        Bench::cloned(name, "--colocate")
+    }
+
+    /// `--colocate`d with a Git repository, or not.
+    fn cloned(name: &str, how: &str) -> Bench {
         let dir = home().join(name);
         std::fs::create_dir_all(&dir).unwrap();
         git(&dir, &["init", "-q", "--bare", "-b", "main", "up.git"]);
@@ -73,7 +78,7 @@ impl Bench {
         git(&theirs, &["commit", "-qm", "Start\n\nMore"]);
         git(&theirs, &["push", "-q", "origin", "HEAD:main"]);
         let up = dir.join("up.git");
-        let args = ["git", "clone", "--colocate", up.to_str().unwrap(), "ours"];
+        let args = ["git", "clone", how, up.to_str().unwrap(), "ours"];
         cli::run(&dir, How::Write, &args).unwrap();
         let jj = Arc::new(Jj::new(&dir.join("ours")));
         Bench { dir, jj }
@@ -1263,4 +1268,183 @@ fn an_undone_push_is_still_on_the_server() {
     let refs = jj.refs().unwrap();
     let server = refs.iter().find(|r| r.kind == RefKind::Remote).unwrap();
     assert_eq!(server.commit, b.id("Mine"), "{refs:?}");
+}
+
+/// Somebody else's pull requests: 5, of a fork, and 7, of `topic`; `main`
+/// has moved on since.
+fn proposing(b: &Bench) {
+    let theirs = b.dir.join("theirs");
+    for (number, branch) in [(5, "fork"), (7, "topic")] {
+        git(&theirs, &["checkout", "-q", "-b", branch, "origin/main"]);
+        std::fs::write(theirs.join("a.txt"), format!("1\n{branch}\n")).unwrap();
+        std::fs::write(theirs.join(format!("{branch}.txt")), "new\n").unwrap();
+        git(&theirs, &["add", "."]);
+        git(&theirs, &["commit", "-qm", branch]);
+        let head = format!("HEAD:refs/pull/{number}/head");
+        git(&theirs, &["push", "-q", "origin", &head]);
+    }
+    git(&theirs, &["push", "-q", "origin", "topic"]);
+    git(&theirs, &["checkout", "-q", "--detach", "origin/main"]);
+    b.theirs("later.txt", "later\n");
+}
+
+fn pull_request(number: u64, branch: &str) -> oxide_vcs::PullRequest {
+    oxide_vcs::PullRequest {
+        number,
+        branch: branch.into(),
+        base: "main".into(),
+        fork: number == 5,
+        ..Default::default()
+    }
+}
+
+#[test]
+#[ignore = "needs jj"]
+fn pull_requests_are_compared_and_checked_out() {
+    use oxide_vcs::Hosting;
+    for how in ["--colocate", "--no-colocate"] {
+        let b = Bench::cloned(&format!("pulls{how}"), how);
+        proposing(&b);
+        let jj = &b.jj;
+        let (fork, topic) = (pull_request(5, "fork"), pull_request(7, "topic"));
+
+        // Looking at one isn't an operation, and brings nothing in.
+        let (before, refs) = (b.operations(), jj.refs().unwrap());
+        for pr in [&fork, &topic, &fork] {
+            let (old, new) = jj.compared("origin", pr, "a.txt").unwrap();
+            assert_eq!(old, "1\n2\n3\n4\n5\n", "where it left main");
+            assert_eq!(new, format!("1\n{}\n", pr.branch));
+            let added = format!("{}.txt", pr.branch);
+            let (old, new) = jj.compared("origin", pr, &added).unwrap();
+            assert_eq!((old.as_str(), new.as_str()), ("", "new\n"));
+        }
+        assert_eq!((b.operations(), jj.refs().unwrap()), (before, refs));
+
+        // A fork's has a bookmark of its own; what was being worked on
+        // stays where it was.
+        b.write("mine.txt", "mine\n");
+        jj.describe("Mine").unwrap();
+        let out = jj.check_out("origin", &fork, false).unwrap();
+        assert_eq!(out, ("pr/5-fork".to_string(), None));
+        assert!(b.files().is_empty() && b.path("fork.txt").exists());
+        assert!(!b.path("mine.txt").exists());
+        let all = jj.branches().unwrap().list().unwrap();
+        assert_eq!(all.current.as_deref(), Some("pr/5-fork"));
+        assert_eq!(jj.newest_pushed(), Some(b.id("Start")));
+
+        // It's rewritten there while there's something on it here.
+        b.write("fix.txt", "fix\n");
+        jj.start_new("A fix").unwrap();
+        jj.put("pr/5-fork", &b.id("A fix")).unwrap();
+        jj.check_out("origin", &fork, false).unwrap();
+        assert!(b.path("fix.txt").exists(), "nothing new there: ours stays");
+        let theirs = b.dir.join("theirs");
+        git(&theirs, &["checkout", "-q", "fork"]);
+        git(&theirs, &["commit", "-q", "--amend", "-m", "fork again"]);
+        let put = ["push", "-qf", "origin", "HEAD:refs/pull/5/head"];
+        git(&theirs, &put);
+        let e = jj.check_out("origin", &fork, false).unwrap_err();
+        assert!(e.contains("rename or delete pr/5-fork"), "{e}");
+        assert!(b.summaries().contains(&"A fix".to_string()));
+
+        // One of the repository's own is followed.
+        let out = jj.check_out("origin", &topic, false).unwrap();
+        assert_eq!(out, ("topic".to_string(), None));
+        assert!(b.path("topic.txt").exists());
+        assert_eq!(jj.remote_in_use().as_deref(), Some("origin"));
+        assert_eq!(jj.newest_pushed(), Some(b.id("topic")));
+
+        // Beside: a workspace, which is a repository like any other.
+        let (name, folder) = jj.check_out("origin", &topic, true).unwrap();
+        let folder = folder.unwrap();
+        assert_eq!(name, "topic");
+        assert_eq!(folder, b.dir.join("ours-pr-7"));
+        assert!(folder.join("topic.txt").exists());
+        let there = JjVcs.find(&folder).unwrap();
+        assert_eq!(there.root(), folder);
+        assert_eq!(there.log(1).unwrap().len(), 1);
+        assert!(there.hosting().unwrap().newest_pushed().is_some());
+
+        // Merged and deleted there: gone here too.
+        git(&b.dir.join("up.git"), &["branch", "-D", "topic"]);
+        jj.deleted_there("origin", "topic", false);
+        assert_eq!(jj.branches_at("origin"), ["main"]);
+        let left = jj.branches().unwrap().list().unwrap().local;
+        assert!(!left.contains(&"topic".to_string()), "{left:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs jj"]
+fn changes_are_proposed_and_forks_synced() {
+    use oxide_vcs::Hosting;
+    let b = Bench::new("proposing");
+    let jj = &b.jj;
+    b.stack();
+    jj.branches()
+        .unwrap()
+        .create(&NewBranch {
+            name: "feat".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let commits = jj.proposed("origin", "main", "feat").unwrap();
+    let said = oxide_vcs::describe_pull_request(&commits, "feat");
+    assert_eq!(said, ("One".into(), "- Two\n- Three".into()));
+    assert!(jj.proposed("origin", "none", "feat").is_err());
+    jj.ensure_pushed("origin", "feat").unwrap();
+    let before = b.operations();
+    jj.ensure_pushed("origin", "feat").unwrap();
+    assert_eq!(b.operations(), before, "it's there");
+    assert_eq!(jj.newest_pushed(), Some(b.id("Three")));
+    let mut there = jj.branches_at("origin");
+    there.sort();
+    assert_eq!(there, ["feat", "main"]);
+
+    // A fork of `orig.git`, which has moved on.
+    git(&b.dir, &["clone", "-q", "--bare", "up.git", "orig.git"]);
+    let theirs = b.dir.join("theirs");
+    let orig = b.dir.join("orig.git").display().to_string();
+    git(&theirs, &["remote", "add", "orig", &orig]);
+    for name in ["n1", "n2"] {
+        git(&theirs, &["commit", "-q", "--allow-empty", "-m", name]);
+        git(&theirs, &["push", "-q", "orig", "HEAD:main"]);
+        let said = jj.sync_fork(&orig, "main").unwrap();
+        assert_eq!(said, "Synced with upstream/main");
+        assert!(b.summaries().contains(&name.to_string()));
+        let all = jj.refs().unwrap();
+        let main = all.iter().find(|r| r.name == "main").unwrap();
+        assert_eq!(main.commit, b.id(name), "main goes along");
+        let own = jj.proposed("upstream", "main", "feat").unwrap();
+        assert_eq!(own.len(), 3, "put on top");
+    }
+}
+
+#[test]
+#[ignore = "needs jj"]
+fn a_repository_is_shared() {
+    use oxide_vcs::Hosting;
+    for how in ["--colocate", "--no-colocate"] {
+        let dir = home().join(format!("sharing{how}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "--bare", "-b", "main", "up.git"]);
+        cli::run(&dir, How::Write, &["git", "init", how, "ours"]).unwrap();
+        let b = Bench {
+            jj: Arc::new(Jj::new(&dir.join("ours"))),
+            dir,
+        };
+        assert_eq!(b.jj.uncommitted(), Some(vec![]));
+        assert_eq!(b.jj.newest_pushed(), None);
+        b.write("a.txt", "a\n");
+        b.write("not yet.txt", "b\n");
+        let files = b.jj.uncommitted().unwrap();
+        assert_eq!(files, ["a.txt", "not yet.txt"]);
+        b.jj.first_commit(&files[..1], "First").unwrap();
+        assert_eq!(b.jj.uncommitted(), None);
+        let up = b.dir.join("up.git");
+        b.jj.share("origin", up.to_str().unwrap()).unwrap();
+        assert_eq!(git(&up, &["log", "--format=%s", "main"]), "First");
+        assert_eq!(b.files(), kinds(&[("not yet.txt", StatusKind::Added)]));
+        assert_eq!(b.jj.newest_pushed(), Some(b.id("First")));
+    }
 }
