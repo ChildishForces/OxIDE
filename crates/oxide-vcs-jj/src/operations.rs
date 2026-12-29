@@ -18,6 +18,15 @@ const OPERATION: &str = r#"json({"id"=>id,"text"=>description,"time"=>time.end()
 /// The most looked through.
 const MANY: &str = "2000";
 const RESTORED: &str = "restore to operation ";
+/// What isn't undone. Going back past one leaves the server's bookmarks as
+/// they are: the server still has what was pushed.
+const STAY: [&str; 1] = ["push "];
+/// All that `jj op diff` says changed when only the server's bookmarks did.
+const SERVERS: [&str; 3] = [
+    "Changed commits:",
+    "Changed remote bookmarks:",
+    "Changed remote tags:",
+];
 
 /// An operation, those that take in edits too.
 struct Entry {
@@ -29,9 +38,16 @@ struct Entry {
 }
 
 impl Entry {
-    /// Its push stays on the server.
-    fn pushed(&self) -> bool {
-        self.text.starts_with("push ")
+    /// Undoing takes it back, or goes past it to do so.
+    fn taken(&self) -> bool {
+        !self.edits && !self.logged.stays
+    }
+
+    /// It may only be about the server's bookmarks.
+    fn of_server(&self) -> bool {
+        ["fetch from git remote", "track remote", "untrack remote"]
+            .iter()
+            .any(|w| self.text.starts_with(w))
     }
 }
 
@@ -83,16 +99,23 @@ fn entry(v: &Value) -> Entry {
             offset,
             undo: what.contains(RESTORED),
             first: v["root"] == true || what.starts_with("add workspace "),
+            stays: STAY.iter().any(|w| what.starts_with(w)),
         },
         text: what,
     }
 }
 
-/// The newest that hasn't been taken back.
-fn last(all: &[Entry]) -> Option<&Entry> {
+/// The newest that hasn't been taken back. `empty`: whether nothing's left
+/// of one to take back once the server's bookmarks stay as they are.
+fn last(all: &[Entry], empty: impl Fn(&Entry) -> bool) -> Option<&Entry> {
     let mut at = 0;
     loop {
-        let entry = all[at..].iter().find(|e| !e.edits)?;
+        at += all[at..].iter().position(Entry::taken)?;
+        let entry = &all[at];
+        if all[..at].iter().any(|e| e.logged.stays) && entry.of_server() && empty(entry) {
+            at += 1;
+            continue;
+        }
         let Some((_, to)) = entry.text.split_once(RESTORED) else {
             return Some(entry).filter(|e| !e.logged.first);
         };
@@ -106,9 +129,9 @@ fn last(all: &[Entry]) -> Option<&Entry> {
 /// to: `after` are the operations before it, newest first.
 fn restored(text: &str, after: &[Entry]) -> Option<String> {
     let (_, to) = text.split_once(RESTORED)?;
-    let real: Vec<&Entry> = after.iter().filter(|e| !e.edits).collect();
+    let real: Vec<&Entry> = after.iter().filter(|e| e.taken()).collect();
     let until = after.iter().position(|e| e.id == to.trim())?;
-    let undone: Vec<&Entry> = after[..until].iter().filter(|e| !e.edits).collect();
+    let undone: Vec<&Entry> = after[..until].iter().filter(|e| e.taken()).collect();
     let first = undone.last()?;
     let what = restored(&first.text, &after[until..]).unwrap_or_else(|| first.logged.what.clone());
     Some(match real.first()?.id == first.id {
@@ -186,6 +209,14 @@ impl Jj {
         Ok(files.into_iter().map(|f| f.path).collect())
     }
 
+    /// Whether an operation changed nothing but the server's bookmarks here.
+    fn only_servers(&self, id: &str) -> Result<bool, String> {
+        let said = self.run(How::Seen, &["op", "diff", "--operation", id])?;
+        let text = String::from_utf8_lossy(&said.out).into_owned();
+        let mut changed = text.lines().filter(|l| l.starts_with("Changed "));
+        Ok(changed.all(|l| SERVERS.contains(&l)))
+    }
+
     fn shown(&self, path: &Path) -> String {
         cli::relative(&self.root, path).unwrap_or_else(|| path.display().to_string())
     }
@@ -206,7 +237,8 @@ impl Operations for Jj {
     }
 
     fn last(&self) -> Result<Option<Logged>, String> {
-        Ok(last(&self.entries(MANY)?).map(|e| e.logged.clone()))
+        let empty = |e: &Entry| self.only_servers(&e.id).unwrap_or(false);
+        Ok(last(&self.entries(MANY)?, empty).map(|e| e.logged.clone()))
     }
 
     fn undo(&self, id: &str, later: bool) -> Result<(), String> {
@@ -216,7 +248,10 @@ impl Operations for Jj {
         let at = all.iter().position(|e| e.id == id && !e.edits);
         let at = at.ok_or("The operation isn't in the operation log")?;
         let undone: Vec<&Entry> = all[..=at].iter().filter(|e| !e.edits).collect();
-        if undone.len() > 1 && !later {
+        if all[at].logged.stays {
+            return Err("What was pushed stays on the server, so there's nothing to undo".into());
+        }
+        if undone.iter().filter(|e| e.taken()).count() > 1 && !later {
             return Err("There have been other operations since".into());
         }
         if all[at].logged.first {
@@ -245,12 +280,16 @@ impl Operations for Jj {
         }
         let aside = Aside::new(edited)?;
         let mut args = vec!["op", "restore", before];
-        // The server still has what was pushed.
-        if undone.iter().any(|e| e.pushed()) {
+        if undone.iter().any(|e| e.logged.stays) {
             args.push("--what=repo");
         }
         self.run(How::Write, &args)?;
-        aside.put_back()
+        aside.put_back()?;
+        // jj records nothing if nothing changed.
+        match self.entries("1")?.first().map(|e| &e.id) == all.first().map(|e| &e.id) {
+            true => Err("There's nothing left of it to undo".into()),
+            false => Ok(()),
+        }
     }
 }
 
@@ -297,7 +336,7 @@ mod tests {
         assert!(log[1].logged.undo && !log[3].logged.undo);
 
         // Undoing again and again: past the undos, and what they undid.
-        let next = |log: &[Entry]| last(log).map(|e| e.id.clone());
+        let next = |log: &[Entry]| last(log, |_| true).map(|e| e.id.clone());
         assert_eq!(next(&log[3..]).as_deref(), Some("3"));
         assert_eq!(next(&log[1..]).as_deref(), Some("1"));
         assert_eq!(
@@ -306,5 +345,19 @@ mod tests {
             "done again by undoing the undo"
         );
         assert_eq!(next(&[]), None);
+
+        // Past a push, and a fetch before it that only told of the server.
+        let log = vec![
+            make("4", "push bookmark main to git remote origin", false),
+            make("3", "fetch from git remote(s) origin", false),
+            make("2", "describe commit x", false),
+            make("1", "fetch from git remote(s) origin", false),
+            make("0", "", false),
+        ];
+        assert!(log[0].logged.stays && !log[0].logged.undoable());
+        let next = |log: &[Entry], empty| last(log, |_| empty).map(|e| e.id.clone());
+        assert_eq!(next(&log, true).as_deref(), Some("2"));
+        assert_eq!(next(&log, false).as_deref(), Some("3"));
+        assert_eq!(next(&log[1..], true).as_deref(), Some("3"), "no push");
     }
 }

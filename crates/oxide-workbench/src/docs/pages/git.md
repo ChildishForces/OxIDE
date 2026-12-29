@@ -282,7 +282,7 @@ Undoing puts the repository and your files back as they were before the operatio
 - **Undo Last Operation** does the same as the menu.
 - **Go Back to Before the Selected Operation…** also undoes everything after it. It says how much that is first.
 
-Right-click an operation for the same, or to copy its command or ID. Undoing is an operation too, so you can undo it in the list. What you've pushed stays on the server.
+Right-click an operation for the same, or to copy its command or ID. Undoing is an operation too, so you can undo it in the list. A push can't be undone, as the server has it. Undoing goes past it to what came before.
 
 ### Rolling back changes
 

@@ -15,6 +15,16 @@ pub struct Logged {
     pub undo: bool,
     /// It can't be taken back: there was nothing before it.
     pub first: bool,
+    /// It can't be taken back, as what it did isn't only here (a push).
+    /// Taking back what came before leaves it as it is.
+    pub stays: bool,
+}
+
+impl Logged {
+    /// Whether it can be taken back.
+    pub fn undoable(&self) -> bool {
+        !self.first && !self.stays
+    }
 }
 
 /// The operations of a system that records them
@@ -26,8 +36,8 @@ pub trait Operations {
     /// told: they're the user's typing, not something they did here.
     fn list(&self, limit: usize) -> Result<Vec<Logged>, String>;
 
-    /// The newest that hasn't been taken back, going past what took others
-    /// back: what undoing again and again takes, one after another. `None`
+    /// The newest that hasn't been taken back, going past those that stay
+    /// and what took others back: what undoing again and again takes, one after another. `None`
     /// if there's nothing left.
     fn last(&self) -> Result<Option<Logged>, String>;
 
@@ -35,7 +45,8 @@ pub trait Operations {
     /// before it, but for the files edited since the newest operation,
     /// which keep the edits. An error, and nothing done, if one of those
     /// was changed by what's taken back too, or if there have been others
-    /// since and `later` doesn't say to take them back as well. It's an
+    /// since (that don't stay) and `later` doesn't say to take them back as
+    /// well. It's an
     /// operation itself, so it can be taken back.
     fn undo(&self, id: &str, later: bool) -> Result<(), String>;
 }

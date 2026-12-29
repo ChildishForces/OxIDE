@@ -162,7 +162,7 @@ fn searches_as_revsets() {
     };
     assert_eq!(
         set(&query),
-        r#"(all()) & (description(substring-i:"say \"hi\""))"#
+        r#"(all() | ::remote_bookmarks()) & (description(substring-i:"say \"hi\""))"#
     );
     query.text = "beef".into();
     query.branches = vec!["main".into(), "origin/x".into()];
@@ -1264,10 +1264,49 @@ fn an_undone_push_is_still_on_the_server() {
     jj.push(&push("main")).unwrap();
     let pushed = Operations::list(&**jj, 1).unwrap().remove(0);
     assert!(pushed.what.starts_with("Push "), "{pushed:?}");
-    jj.undo(&pushed.id, false).unwrap();
-    let refs = jj.refs().unwrap();
-    let server = refs.iter().find(|r| r.kind == RefKind::Remote).unwrap();
-    assert_eq!(server.commit, b.id("Mine"), "{refs:?}");
+    assert!(!pushed.undoable());
+    let refused = jj.undo(&pushed.id, false).unwrap_err();
+    assert!(refused.contains("stays on the server"), "{refused}");
+    // What came before it is what's undone.
+    let last = jj.last().unwrap().unwrap();
+    assert!(last.what.contains("bookmark main"), "{last:?}");
+    jj.undo(&last.id, false).unwrap();
+    let at = |kind| {
+        let refs = jj.refs().unwrap();
+        let found = refs.iter().find(|r| r.kind == kind);
+        found.unwrap_or_else(|| panic!("{refs:?}")).commit.clone()
+    };
+    assert_eq!(at(RefKind::Remote), b.id("Mine"));
+    assert_eq!(at(RefKind::Local), b.id("Start"));
+
+    // Nor is there anything to undo of a fetch before a push that only
+    // told of the server's; what it brought stays in the log.
+    let theirs = b.dir.join("theirs");
+    git(&theirs, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(theirs.join("side.txt"), "side\n").unwrap();
+    git(&theirs, &["add", "."]);
+    git(&theirs, &["commit", "-qm", "Side"]);
+    git(&theirs, &["push", "-q", "origin", "side"]);
+    jj.describe("Later").unwrap();
+    jj.fetch().unwrap();
+    let fetched = Operations::list(&**jj, 1).unwrap().remove(0);
+    assert!(fetched.what.starts_with("Fetch "), "{fetched:?}");
+    assert_eq!(jj.last().unwrap().unwrap().id, fetched.id);
+    let new = NewBranch {
+        name: "other".into(),
+        from: Some(b.id("Mine")),
+        checkout: false,
+        overwrite: false,
+    };
+    BranchOps::create(&**jj, &new).unwrap();
+    jj.push(&push("other")).unwrap();
+    for what in ["bookmark other", "Describe "] {
+        let last = jj.last().unwrap().unwrap();
+        assert!(last.what.contains(what), "{last:?}");
+        jj.undo(&last.id, true).unwrap();
+        assert!(b.summaries().contains(&"Side".to_string()), "{what}");
+    }
+    assert!(!b.summaries().contains(&"Later".to_string()));
 }
 
 /// Somebody else's pull requests: 5, of a fork, and 7, of `topic`; `main`

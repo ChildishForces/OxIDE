@@ -1773,12 +1773,16 @@ impl Ask {
                 if one.first {
                     return Err("There was no repository before that.".into());
                 }
+                if one.stays {
+                    return Err("That can't be undone.".into());
+                }
                 // What was undone, and its undo: nothing's lost by going
                 // past them to the one before.
-                if at > 0 && !wanted.is_empty() && !self.on("later", false) {
+                let after = all[..at].iter().filter(|o| !o.stays).count();
+                if after > 0 && !wanted.is_empty() && !self.on("later", false) {
                     return Err(format!(
                         "There have been {} since: give `later` to undo those too.",
-                        count(at, "operation")
+                        count(after, "operation")
                     ));
                 }
                 row("Undo", one.what.clone());
@@ -1786,8 +1790,11 @@ impl Ask {
                     row("Which was", one.command.clone());
                 }
                 if at > 0 {
-                    let after: Vec<&str> = all[..at].iter().map(|o| o.what.as_str()).collect();
-                    row("And those after it", after.join("\n"));
+                    let after = all[..at].iter().filter(|o| !o.stays);
+                    let after: Vec<&str> = after.map(|o| o.what.as_str()).collect();
+                    if !after.is_empty() {
+                        row("And those after it", after.join("\n"));
+                    }
                 }
                 ("undo an operation", Act::Undo(one.id.clone(), at + 1))
             }
@@ -3061,6 +3068,14 @@ mod tests {
             "no repository",
         );
         b.fails("vcs_undo", json!({ "operation": "x" }), "No operation x");
+        // Those that stay aren't undone, nor in the way.
+        told.recorded.lock().unwrap().as_mut().unwrap()[0].stays = true;
+        b.fails(
+            "vcs_undo",
+            json!({ "operation": "o3" }),
+            "That can't be undone",
+        );
+        told.recorded.lock().unwrap().as_mut().unwrap()[0].stays = false;
         assert_eq!(done(&told), None);
         b.ok("vcs_undo", json!({}));
         assert_eq!(done(&told).unwrap(), "undo o3 false");
