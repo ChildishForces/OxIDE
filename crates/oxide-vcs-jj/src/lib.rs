@@ -17,6 +17,7 @@ mod bookmarks;
 mod change;
 mod cli;
 mod remote;
+mod rewriting;
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -25,8 +26,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use oxide_vcs::{
     Annotations, BranchOps, Changed, Commit, CommitOptions, Committed, Content, FileStatus,
-    LogQuery, PartialCommits, Ref, Remote, Repository, Revision, Status, StatusKind, System, When,
-    WorkingChange,
+    LogChange, LogQuery, PartialCommits, Ref, Remote, Repository, Revision, Rewriting, Status,
+    StatusKind, System, Tags, When, WorkingChange,
 };
 use serde_json::Value;
 
@@ -42,8 +43,9 @@ const FOLDER: &str = ".jj";
 
 /// The change before the current one: the first, for a merge.
 const BEFORE: &str = "first_parent(@) ~ root()";
-/// A commit's fields, in a template's JSON.
-const COMMIT: &str = r#""id"=>commit_id,"parents"=>parents.map(|c| c.commit_id()),"name"=>author.name(),"email"=>author.email(),"time"=>author.timestamp().format("%s %z"),"text"=>description,"now"=>current_working_copy"#;
+/// A commit's fields, in a template's JSON. Whether a merge is empty isn't
+/// asked: jj would do each merge again (seconds, in a long history).
+const COMMIT: &str = r#""id"=>commit_id,"parents"=>parents.map(|c| c.commit_id()),"name"=>author.name(),"email"=>author.email(),"time"=>author.timestamp().format("%s %z"),"text"=>description,"now"=>current_working_copy,"change"=>change_id,"fixed"=>immutable,"conflict"=>conflict,"empty"=>if(parents.len()>1,false,empty),"divergent"=>divergent"#;
 /// A changed file, in one.
 const FILE: &str = r#"json({"path"=>path,"from"=>source.path(),"status"=>status,"conflict"=>target.conflict()})++"\n""#;
 
@@ -187,6 +189,14 @@ fn commit_of(value: &Value) -> Commit {
             first => first.to_string(),
         },
         message,
+        change: Some(LogChange {
+            id: text("change"),
+            current: value["now"] == true,
+            fixed: value["fixed"] == true,
+            conflict: value["conflict"] == true,
+            empty: value["empty"] == true,
+            divergent: value["divergent"] == true,
+        }),
     }
 }
 
@@ -646,6 +656,14 @@ impl Repository for Jj {
     }
 
     fn working_change(&self) -> Option<&dyn WorkingChange> {
+        Some(self)
+    }
+
+    fn rewriting(&self) -> Option<&dyn Rewriting> {
+        Some(self)
+    }
+
+    fn tags(&self) -> Option<&dyn Tags> {
         Some(self)
     }
 }

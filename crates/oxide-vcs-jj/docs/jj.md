@@ -27,6 +27,12 @@ The gutter's markers and diffs compare your files with the change before the cur
 
 Reading your files adds nothing to jj's operation log. Only what you ask for does, such as New Change or a push. The one exception is after a `git commit` or `git checkout` in a repository that's also Git's: jj has to take that in before it can read your files, and that's an operation.
 
+## Rewriting changes
+
+A change's menu in the log edits, describes, squashes, rebases, duplicates, reverts and abandons it: see [Changes in the log](doc:git#changes-in-the-log). What jj calls immutable can't be rewritten: unless your settings say otherwise, the changes in the server's main bookmark, tagged ones, and those in a server's bookmark you don't follow. For those, use `jj` with `--ignore-immutable` in the Terminal.
+
+OxIDE finds a change by its change ID, so nothing goes wrong if it was rewritten in a terminal since the log was read. A change that was rewritten in two ways at once (jj calls it divergent) has two commits with the same change ID; the details say so. Abandon the one you don't want.
+
 The log shows changes as jj last saw them. The files of the current change are read from disk when you open it there.
 
 ## Bookmarks
@@ -36,7 +42,8 @@ The branch widget and the log show jj's bookmarks as branches, and a server's as
 - **The current one:** jj has no current bookmark. OxIDE shows the one on the current change, or else on the change before it. If there's none, the widget shows the id of the change before.
 - **Checking one out** starts a new change on it. Your changes stay in the change they were in, so nothing is ever overwritten.
 - **Making one** puts it on the current change, or on the one before if the current one is empty.
-- **Moving one:** a bookmark doesn't follow as you start new changes. Make it again under the same name, with the box to overwrite it ticked.
+- **Moving one:** a bookmark doesn't follow as you start new changes. Choose **Move a Branch Here…** in a change's menu in the log.
+- **Tags:** make one with **New Tag…** there. A tagged change can't be rewritten any more.
 - **Deleting one** deletes it here only. The server's stays.
 
 ## The server
@@ -47,6 +54,6 @@ The branch widget and the log show jj's bookmarks as branches, and a server's as
 
 ## What differs from Git
 
-- **Not there yet:** settling conflicts in the merge tool, editing and rebasing changes from the log, undoing operations, and GitHub's and GitLab's features. For those, use `jj` in the Terminal, or choose Git for the folder.
+- **Not there yet:** settling conflicts in the merge tool, undoing operations, and GitHub's and GitLab's features. For those, use `jj` in the Terminal, or choose Git for the folder.
 - **No equivalent in jj:** the staging area, amending, stashes, sign-off and committing as another author.
 - **Not shown:** new files that your settings tell jj not to track by itself (`snapshot.auto-track`), and Git's worktrees.

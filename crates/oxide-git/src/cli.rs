@@ -624,6 +624,7 @@ pub(crate) fn parse_log(out: &str) -> Vec<crate::Commit> {
                 time: f[4].parse().unwrap_or(0),
                 offset: sign * (h * 3600 + m * 60),
                 summary: message.lines().next().unwrap_or("").to_string(),
+                change: None,
                 message,
             })
         })

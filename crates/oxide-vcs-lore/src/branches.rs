@@ -222,6 +222,10 @@ impl BranchOps for Lore {
         })
     }
 
+    fn renames(&self) -> bool {
+        false
+    }
+
     fn rename(&self, _from: &str, _to: &str, _unset_upstream: bool) -> Result<(), String> {
         Err(cant("rename a branch"))
     }

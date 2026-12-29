@@ -8,7 +8,7 @@ use oxide_vcs::{
 };
 
 use crate::cli::{How, json, quoted};
-use crate::{BEFORE, Jj, id, named, union};
+use crate::{BEFORE, Jj, id, union};
 
 /// What jj calls Git's own branches in a repository that's Git's too.
 const GIT: &str = "git";
@@ -154,7 +154,7 @@ impl Jj {
 
     /// Start a change on `revset`. The current one keeps its files; if it
     /// was empty and had no description, jj drops it.
-    fn start_on(&self, revset: &str) -> Result<Checkout, String> {
+    fn start_from(&self, revset: &str) -> Result<Checkout, String> {
         self.run(How::Write, &["new", revset])?;
         Ok(Checkout::Done)
     }
@@ -234,8 +234,8 @@ impl BranchOps for Jj {
     /// nothing is ever in the way.
     fn checkout(&self, target: Target, _changes: LocalChanges) -> Result<Checkout, String> {
         match target {
-            Target::Local(name) => self.start_on(&quoted(name)),
-            Target::Detached(name) => self.start_on(&named(name)),
+            Target::Local(name) => self.start_from(&quoted(name)),
+            Target::Detached(name) => self.start_from(&self.live(name)?),
             Target::Remote(full) => {
                 let (remote, name) = split(full)?;
                 let all = self.bookmarks()?;
@@ -256,7 +256,7 @@ impl BranchOps for Jj {
                 if !tracked {
                     self.track(name, remote, true)?;
                 }
-                self.start_on(&quoted(name))
+                self.start_from(&quoted(name))
             }
         }
     }
@@ -264,7 +264,7 @@ impl BranchOps for Jj {
     fn checkout_dropping_local(&self, remote_branch: &str) -> Result<Checkout, String> {
         let (remote, name) = split(remote_branch)?;
         self.put(name, &at_remote(name, remote))?;
-        self.start_on(&quoted(local_name(remote_branch)))
+        self.start_from(&quoted(local_name(remote_branch)))
     }
 
     /// With no place given: on the current change if anything's in it, so
@@ -272,7 +272,7 @@ impl BranchOps for Jj {
     fn create(&self, branch: &NewBranch) -> Result<String, String> {
         let name = branch.name.as_str();
         let at = match &branch.from {
-            Some(from) => named(from),
+            Some(from) => self.live(from)?,
             None => {
                 self.run(How::Write, &["status"])?;
                 format!("coalesce(@ ~ empty(), @ & description(regex:\".\"), {BEFORE}, @)")
@@ -284,7 +284,7 @@ impl BranchOps for Jj {
             self.run(How::Write, &["bookmark", "create", "-r", &at, "--", name])?;
         }
         if branch.checkout && branch.from.is_some() {
-            self.start_on(&quoted(name))?;
+            self.start_from(&quoted(name))?;
         }
         Ok(format!("Created bookmark {name}"))
     }

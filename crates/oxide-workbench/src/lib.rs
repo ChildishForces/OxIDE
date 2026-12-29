@@ -141,6 +141,7 @@ pub mod live_templates_page;
 mod local_history;
 mod local_inspections;
 mod log;
+mod log_changes;
 mod log_filters;
 mod log_options;
 pub mod logs;
@@ -997,6 +998,8 @@ enum HistoryDialog {
     Message(history_dialogs::MessageDialog, HistoryEdit),
     Reset(history_dialogs::ResetDialog, String),
     Rebase(rebase_dialog::RebaseDialog),
+    /// Where changes go (`log_changes`).
+    Place(log_changes::PlaceDialog),
     /// A question first: what to do on the first button.
     Ask(WidgetId, Rc<std::cell::Cell<Option<usize>>>, HistoryThen),
 }
@@ -1008,6 +1011,7 @@ enum HistoryEdit {
     /// Extract Selected Changes to Separate Commit (S24): the commit and
     /// the files (relative).
     Extract(String, Vec<String>),
+    Change(log_changes::Edit),
 }
 
 /// What a history question leads to.
@@ -1018,6 +1022,7 @@ enum HistoryThen {
     DropChanges(String, Vec<String>),
     /// On to the message dialog (pushed commits, asked first).
     Message(String, String, HistoryEdit),
+    Change(log_changes::Then),
 }
 
 /// A changelists menu row (D-669).
@@ -1073,6 +1078,12 @@ enum GitFileAct {
     /// changes to some files.
     Selected {
         act: SelectedAct,
+        commit: String,
+        files: Vec<PathBuf>,
+    },
+    /// The same, of a change (`log_changes`).
+    OfChange {
+        op: log_changes::FileOp,
         commit: String,
         files: Vec<PathBuf>,
     },
@@ -1145,6 +1156,8 @@ pub(crate) enum CtxAct {
     ShowHistory(PathBuf),
     /// A Git file action (D-660).
     GitFile(GitFileAct),
+    /// A commit's, chosen in a menu of its own.
+    Commit(log::CommitOp),
     /// A changelist's (D-669).
     Changelist(ListAct),
     /// A blame annotation's menu (D-662): the editor, the line, the row.
@@ -9681,6 +9694,7 @@ impl Workbench {
             }
             CtxAct::ShowHistory(p) => self.show_history(tree, p, None),
             CtxAct::GitFile(a) => self.git_file_act(tree, a),
+            CtxAct::Commit(op) => self.commit_op(tree, op),
             CtxAct::Lock(files, on) => self.set_locked(tree, files, on),
             CtxAct::EditorCommand(id, choice) => self.run_editor_command(tree, id, choice),
             CtxAct::Changelist(a) => self.list_act(tree, a),
@@ -29961,7 +29975,7 @@ impl Workbench {
         }
         let memory = &self.branch_memory;
         let mut popup = branches::popup::BranchesPopup::open(tree, anchor, memory);
-        popup.git = !self.git.only_shared();
+        popup.can = self.git.branches_offer();
         self.branches_popup = Some(popup);
     }
 
@@ -30605,10 +30619,7 @@ impl Workbench {
                         });
                 }
                 Op::DeleteTag(tag) => {
-                    self.git
-                        .run_at(&at, &format!("Delete tag {tag}"), move |root| {
-                            ops::delete_tag(root, &tag)
-                        });
+                    self.delete_tag(&at, tag);
                 }
                 // S19.
                 Op::CopyName(name) => {
@@ -30890,8 +30901,12 @@ impl Workbench {
                         }
                     }
                     NameKind::Tag { at } => {
-                        self.git.run(&format!("Created tag {name}"), move |root| {
-                            ops::new_tag(root, &name, &at)
+                        let root = self.git.commit_root(&at);
+                        let root = root.unwrap_or_else(|| self.root_dir.clone());
+                        let title = format!("Created tag {name}");
+                        self.git.run_repo(&root, &title, move |repo| {
+                            let tags = repo.tags().ok_or(git::NO_TAGS)?;
+                            tags.create(&name, &at).map(|()| String::new())
                         });
                     }
                     NameKind::Revision => {
@@ -31480,6 +31495,9 @@ impl Workbench {
             GitFileAct::Selected { act, commit, files } => {
                 self.selected_changes(tree, act, commit, files)
             }
+            GitFileAct::OfChange { op, commit, files } => {
+                self.change_files(tree, op, commit, files);
+            }
             GitFileAct::CompareRef { rev, path } => {
                 if path.is_dir() {
                     let scope = self.repo_rel(&path);
@@ -31573,6 +31591,7 @@ impl Workbench {
     ) {
         use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
         let on = self.git_log.on_branch(tree, &commit);
+        let id = &commit.clone();
         let selected = |a: SelectedAct| {
             CtxAct::GitFile(GitFileAct::Selected {
                 act: a,
@@ -31619,8 +31638,25 @@ impl Workbench {
         ];
         let mut acts = acts;
         let mut entries = entries;
-        // Rewriting history is only Git's.
-        let extra = (!self.git.only_shared()).then_some(extra);
+        // A change's (`log_changes`), or what only Git does.
+        let (loaded, _) = self.git_log.loaded(tree);
+        let change = loaded
+            .into_iter()
+            .find(|c| c.id == *id && c.change.is_some());
+        if let Some(change) = &change {
+            entries.push(MenuEntry::Separator);
+            for (op, title) in log_changes::FILE_OPS {
+                acts.push(CtxAct::GitFile(GitFileAct::OfChange {
+                    op,
+                    commit: change.id.clone(),
+                    files: files.clone(),
+                }));
+                let row = MenuRow::new(title, acts.len() - 1);
+                entries.push(row.enabled(op.can(change)).into());
+            }
+        }
+        let git = !self.git.only_shared() && change.is_none();
+        let extra = git.then_some(extra);
         if extra.is_some() {
             entries.push(MenuEntry::Separator);
         }
@@ -31769,13 +31805,19 @@ impl Workbench {
                 self.name_dialog = Some(NameDialog::show(tree, NameKind::Tag { at: id }, &b));
             }
             // S19.
-            CommitOp::DeleteTag(tag) => {
-                self.git.run(&format!("Delete tag {tag}"), move |root| {
-                    oxide_git::branch_ops::delete_tag(root, &tag)
-                });
-            }
+            CommitOp::DeleteTag(tag) => self.delete_tag(&hr, tag),
+            CommitOp::Change(op) => self.change_op(tree, op),
+            CommitOp::BranchTo { name, id } => self.branch_to(name, id),
             op => self.history_op(tree, op),
         }
+    }
+
+    fn delete_tag(&mut self, at: &Path, tag: String) {
+        let title = format!("Delete tag {tag}");
+        self.git.run_repo(at, &title, move |repo| {
+            let tags = repo.tags().ok_or(git::NO_TAGS)?;
+            tags.delete(&tag).map(|()| String::new())
+        });
     }
 
     /// The log menu's history operations (D-663), as IntelliJ's: what
@@ -34683,6 +34725,9 @@ impl Workbench {
             HistoryEdit::Reword(_) => "OK",
             HistoryEdit::Squash(_) => "Squash",
             HistoryEdit::Extract(..) => "Extract",
+            HistoryEdit::Change(log_changes::Edit::Describe(_)) => "Describe",
+            HistoryEdit::Change(log_changes::Edit::Squash(..)) => "Squash",
+            HistoryEdit::Change(log_changes::Edit::Extract(..)) => "Extract",
         };
         let d = history_dialogs::MessageDialog::show(tree, title, message, ok);
         self.history_dialog = Some(HistoryDialog::Message(d, edit));
@@ -34722,6 +34767,7 @@ impl Workbench {
                                 rewrite::squash(root, &ids, &message)
                             });
                     }
+                    HistoryEdit::Change(edit) => self.change_described(tree, edit, message),
                     HistoryEdit::Extract(id, files) => {
                         self.git.run_at(
                             &hr,
@@ -34729,6 +34775,15 @@ impl Workbench {
                             move |root| rewrite::extract_changes(root, &id, &files, &message),
                         );
                     }
+                }
+            }
+            HistoryDialog::Place(p) => {
+                let Some((wanted, answer)) = p.sync(tree) else {
+                    return;
+                };
+                self.history_dialog = None;
+                if let Some((moved, to)) = answer {
+                    self.placed(tree, wanted, moved, to);
                 }
             }
             HistoryDialog::Rebase(r) => {
@@ -34798,6 +34853,7 @@ impl Workbench {
                     HistoryThen::Message(title, message, edit) => {
                         self.history_message(tree, &title, &message, edit);
                     }
+                    HistoryThen::Change(then) => self.change_confirmed(tree, then),
                 }
             }
         }

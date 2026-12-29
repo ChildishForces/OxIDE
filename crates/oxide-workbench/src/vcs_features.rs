@@ -237,7 +237,7 @@ impl Workbench {
         if before == system {
             return;
         }
-        self.git_log.set_git(!self.git.only_shared());
+        self.git_log.set_offers(self.git.branches_offer());
         self.sync_available(tree, &pull_requests::PullRequests::action());
         let Some((area, at)) = self.find_tool_window(&GIT_WINDOW) else {
             return;

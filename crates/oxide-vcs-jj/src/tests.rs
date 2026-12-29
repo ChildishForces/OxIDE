@@ -11,8 +11,8 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use oxide_vcs::{
-    BlameOptions, Branches, Checkout, LocalChanges, NewBranch, Part, PushError, PushRequest,
-    RefKind, TagMode, Target, UpdateMethod, UpdateOptions,
+    BlameOptions, Branches, Checkout, LocalChanges, Moved, NewBranch, Part, Place, PushError,
+    PushRequest, RefKind, TagMode, Target, UpdateMethod, UpdateOptions,
 };
 
 use super::*;
@@ -805,4 +805,160 @@ fn conflicts_stay_in_the_change() {
     );
     b.write("a.txt", "1\nBOTH\n3\n4\n5\n");
     assert_eq!(b.files(), kinds(&[("a.txt", StatusKind::Modified)]));
+}
+
+impl Bench {
+    /// `One`, `Two`, `Three`, each with a file of its own, on `Start`; the
+    /// current change after them, empty.
+    fn stack(&self) {
+        for name in ["One", "Two", "Three"] {
+            self.write(&format!("{name}.txt"), &format!("{name}\n"));
+            self.jj.start_new(name).unwrap();
+        }
+    }
+
+    /// The commit's id with this description, as the log has it.
+    fn id(&self, summary: &str) -> String {
+        let log = self.jj.log(100).unwrap();
+        let found = log.into_iter().find(|c| c.summary == summary);
+        found.unwrap_or_else(|| panic!("no {summary}")).id
+    }
+
+    fn change_of(&self, summary: &str) -> LogChange {
+        let log = self.jj.log(100).unwrap();
+        let found = log.into_iter().find(|c| c.summary == summary);
+        found.unwrap().change.unwrap()
+    }
+
+    fn files_of(&self, summary: &str) -> Vec<String> {
+        let files = self.jj.commit_files(&self.id(summary)).unwrap();
+        self.names(files).into_iter().map(|(n, _)| n).collect()
+    }
+}
+
+const NEW: &str = "(no description)";
+
+#[test]
+#[ignore = "needs jj"]
+fn changes_in_the_log_are_rewritten() {
+    let b = Bench::new("rewritten");
+    let jj = &*b.jj;
+    b.stack();
+    assert_eq!(b.summaries(), [NEW, "Three", "Two", "One", "Start"]);
+    assert!(b.change_of(NEW).current && b.change_of(NEW).empty);
+    assert!(b.change_of("Start").fixed && !b.change_of("One").fixed);
+
+    // One in the middle, by an id it had before.
+    let two = b.id("Two");
+    assert_eq!(jj.reword(&two, "Two, better").unwrap(), "");
+    jj.reword(&two, "Two\n\nAnd more").unwrap();
+    assert_eq!(b.summaries(), [NEW, "Three", "Two", "One", "Start"]);
+    assert_ne!(b.id("Two"), two);
+    let refused = jj.reword(&b.id("Start"), "No").unwrap_err();
+    assert!(refused.contains("immutable"), "{refused}");
+    assert!(!refused.contains("http"), "{refused}");
+
+    // The current change's commit is another as soon as a file is edited.
+    let now = b.id(NEW);
+    b.write("late.txt", "late\n");
+    jj.reword(&now, "Late").unwrap();
+    assert_eq!(b.files_of("Late"), ["late.txt"]);
+    assert!(!b.change_of("Late").divergent);
+
+    // Back to one, and what's done to it is in it.
+    jj.edit(&b.id("One")).unwrap();
+    assert!(b.change_of("One").current && !b.path("Two.txt").exists());
+    b.write("One.txt", "One!\n");
+    jj.start_on(&[b.id("Late")]).unwrap();
+    assert_eq!(
+        b.text("One.txt", &b.id("Three")),
+        Content::Text("One!\n".into())
+    );
+
+    // A merge.
+    jj.start_on(&[b.id("Late"), b.id("Start")]).unwrap();
+    assert_eq!(b.change().parents.len(), 2);
+    jj.start_on(&[b.id("Late")]).unwrap();
+
+    // Moved: alone, with those after it, and copied.
+    let on = |name: &str| Place::On(b.id(name));
+    jj.rebase(&[b.id("One")], Moved::Alone, &Place::After(b.id("Two")))
+        .unwrap();
+    assert_eq!(b.summaries()[1..], ["Late", "Three", "One", "Two", "Start"]);
+    let said = jj.rebase(&[b.id("One")], Moved::Alone, &Place::After(b.id("Two")));
+    assert_eq!(said.unwrap(), "nothing to change");
+    jj.rebase(&[b.id("Three")], Moved::WithLater, &on("Start"))
+        .unwrap();
+    assert!(!b.path("One.txt").exists() && b.path("late.txt").exists());
+    jj.rebase(&[b.id("Late")], Moved::Line, &on("One")).unwrap();
+    assert!(b.path("One.txt").exists());
+    assert!(
+        jj.rebase(&[b.id("One")], Moved::WithLater, &on("Late"))
+            .is_err()
+    );
+    jj.duplicate(&[b.id("Two")], &on("Start")).unwrap();
+    let twos = b.summaries().into_iter().filter(|s| s == "Two").count();
+    assert_eq!(twos, 2);
+
+    // Undone by a new one, before the current one.
+    jj.reverse(&[b.id("Late")]).unwrap();
+    assert!(!b.path("late.txt").exists());
+    assert_eq!(b.change().parents.len(), 1);
+}
+
+#[test]
+#[ignore = "needs jj"]
+fn changes_in_the_log_are_squashed_and_taken_apart() {
+    let b = Bench::new("apart");
+    let jj = &*b.jj;
+    b.stack();
+    let start = b.id("Start");
+    jj.squash_into(&[b.id("Two"), b.id("Three")], &b.id("One"), "All")
+        .unwrap();
+    assert_eq!(b.summaries(), [NEW, "All", "Start"]);
+    assert_eq!(b.files_of("All"), ["One.txt", "Three.txt", "Two.txt"]);
+
+    // Files: made a change of their own, moved, and dropped.
+    let file = |name: &str| vec![b.path(name)];
+    jj.extract_files(&b.id("All"), &file("Two.txt"), "Two")
+        .unwrap();
+    assert_eq!(b.summaries(), [NEW, "All", "Two", "Start"]);
+    assert_eq!(b.files_of("Two"), ["Two.txt"]);
+    jj.move_files(&b.id("All"), &file("One.txt"), &b.id("Two"))
+        .unwrap();
+    assert_eq!(b.files_of("Two"), ["One.txt", "Two.txt"]);
+    jj.move_files(&b.id("All"), &file("Three.txt"), &b.id("Two"))
+        .unwrap();
+    assert!(b.change_of("All").empty, "it stays, with its description");
+    jj.drop_files(&b.id("Two"), &file("One.txt")).unwrap();
+    assert!(!b.path("One.txt").exists());
+    assert!(jj.drop_files(&b.id("Two"), &[]).is_err());
+
+    // Out of the history. What had conflicts with it says so.
+    b.write("Two.txt", "Two\nmore\n");
+    jj.start_new("More").unwrap();
+    let gone = b.id("Two");
+    assert_eq!(
+        jj.drop(std::slice::from_ref(&gone)).unwrap(),
+        "1 change has conflicts now"
+    );
+    assert!(b.change_of("More").conflict && !b.change_of("All").conflict);
+    let said = jj.reword(&gone, "Back?").unwrap_err();
+    assert!(said.contains("isn't in the history"), "{said}");
+    assert_eq!(b.id("Start"), start);
+}
+
+#[test]
+#[ignore = "needs jj"]
+fn tags_are_made_and_deleted() {
+    let b = Bench::new("tags");
+    b.stack();
+    let tags = b.jj.tags().unwrap();
+    tags.create("v1", &b.id("One")).unwrap();
+    assert!(tags.create("v1", &b.id("Two")).is_err(), "it's taken");
+    let of = |b: &Bench| BranchOps::list(&*b.jj).unwrap().tags;
+    assert_eq!(of(&b), ["v1"]);
+    assert!(b.change_of("One").fixed, "a tagged one isn't rewritten");
+    tags.delete("v1").unwrap();
+    assert!(of(&b).is_empty());
 }

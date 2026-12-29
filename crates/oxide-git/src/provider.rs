@@ -9,7 +9,7 @@ use oxide_vcs::{
     Annotations, Blame, BlameOptions, BranchOps, Branches, Changed, Checkout, Commit,
     CommitOptions, Committed, Content, DeletedBranch, FileStatus, Index, LineCommits, LineHistory,
     LocalChanges, LogQuery, NewBranch, Operation, PartialCommits, PushError, PushInfo, PushRequest,
-    Ref, Remote, Repository, Revision, StageEntry, Status, System, Target, UpdateMethod,
+    Ref, Remote, Repository, Revision, StageEntry, Status, System, Tags, Target, UpdateMethod,
     UpdateOptions, Updated,
 };
 
@@ -250,6 +250,20 @@ impl Repository for Repo {
 
     fn index(&self) -> Option<&dyn Index> {
         Some(self)
+    }
+
+    fn tags(&self) -> Option<&dyn Tags> {
+        Some(self)
+    }
+}
+
+impl Tags for Repo {
+    fn create(&self, name: &str, at: &str) -> Result<(), String> {
+        branch_ops::new_tag(self.root(), name, at).map(|_| ())
+    }
+
+    fn delete(&self, name: &str) -> Result<(), String> {
+        branch_ops::delete_tag(self.root(), name).map(|_| ())
     }
 }
 

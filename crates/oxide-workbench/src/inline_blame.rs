@@ -184,6 +184,7 @@ mod tests {
             offset: 0,
             summary: summary.into(),
             message: summary.into(),
+            change: None,
         }
     }
 

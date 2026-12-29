@@ -386,7 +386,7 @@ pub(crate) fn finish(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -398,16 +398,16 @@ mod tests {
     use crate::commit::Layout;
     use crate::git::tests::{Told, told};
 
-    struct Bench {
-        tree: WidgetTree,
-        wb: Workbench,
-        told: Arc<Told>,
+    pub(crate) struct Bench {
+        pub tree: WidgetTree,
+        pub wb: Workbench,
+        pub told: Arc<Told>,
         dir: PathBuf,
     }
 
     /// A project in a system with a current change, `c1` on "Start", with
     /// two files changed and one new.
-    fn bench(name: &str) -> Bench {
+    pub(crate) fn bench(name: &str) -> Bench {
         let dir = std::env::temp_dir().join(format!("oxide-change-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -454,7 +454,7 @@ mod tests {
     impl Bench {
         /// Frames, until `done`.
         #[track_caller]
-        fn until(&mut self, what: &str, done: impl Fn(&mut Bench) -> bool) {
+        pub fn until(&mut self, what: &str, done: impl Fn(&mut Bench) -> bool) {
             let until = Instant::now() + Duration::from_secs(20);
             loop {
                 self.wb.run_git(&mut self.tree);
@@ -507,7 +507,7 @@ mod tests {
             self.wb.commit.check_only(&mut self.tree, &files);
         }
 
-        fn steps(&self) -> Vec<String> {
+        pub fn steps(&self) -> Vec<String> {
             std::mem::take(&mut *self.told.steps.lock().unwrap())
         }
     }

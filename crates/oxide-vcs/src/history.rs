@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::dates::{date_of, when};
-use crate::{FileStatus, Repository, StatusKind};
+use crate::{FileStatus, LogChange, Repository, StatusKind};
 
 /// A commit in the log.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,11 +22,23 @@ pub struct Commit {
     /// The message's first line.
     pub summary: String,
     pub message: String,
+    /// What it is as a change, in a system that rewrites them
+    /// ([`Repository::rewriting`](crate::Repository::rewriting)).
+    pub change: Option<LogChange>,
 }
 
 impl Commit {
     pub fn short(&self) -> &str {
         &self.id[..self.id.len().min(8)]
+    }
+
+    /// The id to show for it: a change's own, which stays when it's
+    /// rewritten, else the start of the commit's.
+    pub fn shown_id(&self) -> &str {
+        match &self.change {
+            Some(change) => change.short_id(),
+            None => self.short(),
+        }
     }
 
     /// When, as IntelliJ's log shows it, in the author's time zone:

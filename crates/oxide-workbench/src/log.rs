@@ -27,6 +27,7 @@ use oxide_ui::theme;
 use oxide_ui::tree::FileTree;
 use oxide_vcs::{Commit, FileStatus, GraphRow, Ref, RefKind, StatusKind, When};
 
+use crate::log_changes::{self, ChangeOp};
 use crate::{Anchor, ToolWindow};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,6 +155,13 @@ pub enum CommitOp {
     CreatePatch(Vec<String>),
     /// Delete Tag (S19): a tag on the commit.
     DeleteTag(String),
+    /// What's done with changes, in a system that rewrites them.
+    Change(ChangeOp),
+    /// Move a Branch Here…'s choice.
+    BranchTo {
+        name: String,
+        id: String,
+    },
 }
 
 impl CommitOp {
@@ -175,6 +183,8 @@ impl CommitOp {
             | CommitOp::InteractiveRebase(id)
             | CommitOp::EditMessage { id, .. } => Some(id),
             CommitOp::CompareVersions { new, .. } => Some(new),
+            CommitOp::BranchTo { id, .. } => Some(id),
+            CommitOp::Change(op) => op.commit(),
             CommitOp::Squash { ids, .. } => ids.first().map(String::as_str),
             CommitOp::FixupInto { .. } | CommitOp::DeleteTag(_) => None,
         }
@@ -547,7 +557,8 @@ pub fn filtered(
     });
     let lower = text.to_lowercase();
     let matches = |c: &Commit| -> bool {
-        if text.is_empty() || c.id.starts_with(&lower) {
+        let own = c.change.as_ref().is_some_and(|c| c.id.starts_with(&lower));
+        if text.is_empty() || c.id.starts_with(&lower) || own {
             return true;
         }
         match &pattern {
@@ -600,11 +611,33 @@ pub struct LogView {
     /// on the current branch).
     head_id: Option<String>,
     on_branch: std::collections::HashSet<String>,
-    /// The commit menu open.
+    /// The commit menu open, and where the last was opened.
     menu: Option<CommitMenu>,
+    menu_at: (f32, f32),
     shaped: HashMap<usize, (f32, ShapedLine, ShapedLine, ShapedLine, ShapedLine)>,
     requests: Requests,
     now: i64,
+}
+
+/// What the details say of a change: its id, and what's particular.
+fn change_notes(change: &oxide_vcs::LogChange) -> String {
+    let mut out = format!("  ·  change {}", change.short_id());
+    for (on, note) in [
+        (change.current, "The current change: your files are in it"),
+        (change.conflict, "It has files in conflict"),
+        (change.empty, "It changes no file"),
+        (
+            change.divergent,
+            "Rewritten in two ways at once: another commit has the same change ID",
+        ),
+        (change.fixed, "Can't be rewritten: others may have it"),
+    ] {
+        if on {
+            out.push('\n');
+            out.push_str(note);
+        }
+    }
+    out
 }
 
 /// Whether a row of the commits' menu is only Git's: history rewritten,
@@ -655,6 +688,7 @@ impl LogView {
             head_id: None,
             on_branch: Default::default(),
             menu: None,
+            menu_at: (0.0, 0.0),
             shaped: HashMap::new(),
             requests,
             now: 0,
@@ -714,7 +748,7 @@ impl LogView {
         let selected = self
             .selected
             .and_then(|i| self.commits.get(i))
-            .map(|c| c.id.clone());
+            .map(|c| (c.id.clone(), c.change.as_ref().map(|c| c.id.clone())));
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
@@ -757,7 +791,15 @@ impl LogView {
                 .collect();
             oxide_vcs::graph(&joined)
         };
-        self.selected = selected.and_then(|id| self.commits.iter().position(|c| c.id == id));
+        // A change rewritten is still the one selected.
+        self.selected = selected.and_then(|(id, change)| {
+            let mut all = self.commits.iter();
+            let same = |c: &Commit| {
+                change.is_some() && c.change.as_ref().map(|c| &c.id) == change.as_ref()
+            };
+            let found = all.position(|c| c.id == id);
+            found.or_else(|| self.commits.iter().position(same))
+        });
         let shown: std::collections::HashSet<&str> =
             self.commits.iter().map(|c| c.id.as_str()).collect();
         self.marked.retain(|id| shown.contains(id.as_str()));
@@ -950,7 +992,23 @@ impl LogView {
                     .collect()
             })
             .unwrap_or_default();
-        let mut rows: Vec<Option<(&str, Option<MenuChoice>)>> = vec![
+        // Changes, in a system that rewrites them: rows of their own.
+        let rewritten = commits.iter().all(|c| c.change.is_some());
+        let mut rows: Vec<Option<(&str, Option<MenuChoice>)>> = Vec::new();
+        if rewritten {
+            let copy = CommitOp::CopyRevision(oldest_first.clone());
+            rows.push(Some(("Copy Revision Number", Some(MenuChoice::Op(copy)))));
+            let own = log_changes::rows(&commits, &self.all).into_iter();
+            rows.extend(own.map(|row| {
+                let (title, op) = row?;
+                Some((title, op.map(|op| MenuChoice::Op(CommitOp::Change(op)))))
+            }));
+            rows.extend([
+                Some(("New Branch\u{2026}", op(CommitOp::NewBranch))),
+                Some(("New Tag\u{2026}", op(CommitOp::NewTag))),
+            ]);
+        }
+        let of_commits: Vec<Option<(&str, Option<MenuChoice>)>> = vec![
             Some((
                 "Copy Revision Number",
                 Some(MenuChoice::Op(CommitOp::CopyRevision(oldest_first.clone()))),
@@ -979,11 +1037,27 @@ impl LogView {
             Some(("New Branch\u{2026}", op(CommitOp::NewBranch))),
             Some(("New Tag\u{2026}", op(CommitOp::NewTag))),
         ];
+        if !rewritten {
+            rows = of_commits;
+        }
         for (title, tag) in &tags {
             rows.push(Some((
                 title.as_str(),
                 Some(MenuChoice::Op(CommitOp::DeleteTag(tag.clone()))),
             )));
+        }
+        if rewritten {
+            let versions = (ids.len() == 2).then(|| {
+                MenuChoice::Op(CommitOp::CompareVersions {
+                    old: ids[1].clone(),
+                    new: ids[0].clone(),
+                })
+            });
+            rows.extend([
+                None,
+                Some(("Compare with Local", op(CommitOp::CompareWithLocal))),
+                Some(("Compare Versions", versions)),
+            ]);
         }
         rows.extend([
             None,
@@ -1001,7 +1075,12 @@ impl LogView {
         let mut entries = Vec::new();
         let git = !self.shared_only.get();
         for r in crate::vcs_features::kept(rows, Option::is_none, |r| {
-            git || !r.as_ref().is_some_and(|(title, _)| only_git(title))
+            let open = |title: &str| title == "Open on GitHub";
+            let hidden = |title: &str| match rewritten {
+                true => open(title) && !self.github.get(),
+                false => only_git(title),
+            };
+            git || !r.as_ref().is_some_and(|(title, _)| hidden(title))
         }) {
             match r {
                 None => entries.push(MenuEntry::Separator),
@@ -1026,6 +1105,7 @@ impl LogView {
             },
         );
         self.menu = Some((menu, chosen, choices));
+        self.menu_at = at;
     }
 
     /// `HEAD`'s commit (D-663): the loaded commits it reaches are on the
@@ -1173,7 +1253,12 @@ impl Widget for LogView {
                 line(cx, (gx(a), mid), (gx(c), y + ROW), lane_color(c));
             }
             let dot = 8.0;
-            let ring = head_commit.as_deref() == Some(self.commits[i].id.as_str());
+            // The current change, where the system has one: it's what's
+            // worked on.
+            let ring = match &self.commits[i].change {
+                Some(change) => change.current,
+                None => head_commit.as_deref() == Some(self.commits[i].id.as_str()),
+            };
             let r = Rect::new(gx(g.lane) - dot / 2.0, mid - dot / 2.0, dot, dot);
             if ring {
                 let r = Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0);
@@ -1198,7 +1283,8 @@ impl Widget for LogView {
                         let me = self.look.me.borrow();
                         !me.is_empty() && c.email.eq_ignore_ascii_case(&me)
                     };
-                    let fg = if o.merges && c.parents.len() > 1 {
+                    let bare = c.change.is_some() && c.message.is_empty();
+                    let fg = if bare || (o.merges && c.parents.len() > 1) {
                         theme::UI_TEXT_SECONDARY.get()
                     } else {
                         theme::UI_TEXT.get()
@@ -1243,7 +1329,7 @@ impl Widget for LogView {
                         cx.text
                             .shape_line(&when, &[], theme::UI_TEXT_SECONDARY.get(), &style, s);
                     let hash = cx.text.shape_line(
-                        c.short(),
+                        c.shown_id(),
                         &[],
                         theme::UI_TEXT_SECONDARY.get(),
                         &style,
@@ -1281,6 +1367,14 @@ impl Widget for LogView {
             let date_x = hash_x - date_w;
             let author_x = date_x - author_w;
             let ty = y + (ROW - subject.height / s) / 2.0;
+            // A change with files in conflict.
+            let conflict = c.change.as_ref().is_some_and(|c| c.conflict);
+            if conflict {
+                let iy = ((y + (ROW - 14.0) / 2.0) * s).round() / s;
+                let icon = oxide_ui::icons::status_error();
+                cx.text.paint_icon(cx.scene, icon, (sx, iy), 14.0, 1.0);
+            }
+            let sx = if conflict { sx + 18.0 } else { sx };
             // Labels right-aligned in the subject column, as RustRover's:
             // the ref's icon and its name, muted (HEAD's branch bold).
             let mut lx = author_x - 8.0;
@@ -1524,7 +1618,7 @@ impl Details {
                 listed = self
                     .many
                     .iter()
-                    .map(|c| format!("{}  {}", &c.id[..c.id.len().min(8)], c.summary))
+                    .map(|c| format!("{}  {}", c.shown_id(), c.summary))
                     .collect::<Vec<_>>()
                     .join("\n");
                 (listed.as_str(), 0)
@@ -1563,6 +1657,9 @@ impl Details {
                     c.email,
                     &c.id[..c.id.len().min(10)]
                 );
+                if let Some(change) = &c.change {
+                    m.push_str(&change_notes(change));
+                }
                 for line in [&self.signature, &self.note].into_iter().flatten() {
                     m.push('\n');
                     m.push_str(line);
@@ -2075,6 +2172,19 @@ struct DetailIds {
     changes_tree: WidgetId,
     changes_line: WidgetId,
     message: WidgetId,
+}
+
+impl Ids {
+    /// The Log's own details pane.
+    fn details(&self) -> DetailIds {
+        DetailIds {
+            right: self.changes,
+            changes: self.changes,
+            changes_tree: self.changes_tree,
+            changes_line: self.changes_line,
+            message: self.message,
+        }
+    }
 }
 
 /// A commit's details pane, for the Log and each History tab (D-659):
@@ -2874,10 +2984,22 @@ impl Log {
             users.dedup();
             c.users = users;
         }
+        let lead = |tree: &mut WidgetTree| {
+            let v = tree.get_mut_quiet::<LogView>(ids.view)?;
+            v.commits.get(v.selected?).map(|c| c.id.clone())
+        };
+        let before = lead(tree);
         if tree
             .get_mut_quiet::<LogView>(ids.view)
             .is_some_and(|v| v.set(commits, refs, head))
         {
+            // The commit selected is gone, or was rewritten: its details
+            // go with it.
+            match lead(tree) {
+                now if now == before => {}
+                Some(id) => self.requests.borrow_mut().push(Request::Select(id)),
+                None => self.clear_details(tree, &ids),
+            }
             // The history changed: search it again (D-312).
             let filter = self.filter.borrow().clone();
             if !filter.is_empty() {
@@ -2889,6 +3011,14 @@ impl Log {
             tree.invalidate(f);
             tree.set_needs_layout();
         }
+    }
+
+    /// No commit selected: the details say so.
+    fn clear_details(&self, tree: &mut WidgetTree, ids: &Ids) {
+        let d = ids.details();
+        show_details(tree, &d, &self.changes, None, &[]);
+        tree.set_hidden(d.changes, false);
+        tree.set_hidden(d.changes_tree, true);
     }
 
     /// A commit's files arrived: show it in the details.
@@ -2903,13 +3033,7 @@ impl Log {
         if commit.is_none() {
             return; // another commit is selected by now
         }
-        let d = DetailIds {
-            right: ids.changes,
-            changes: ids.changes,
-            changes_tree: ids.changes_tree,
-            changes_line: ids.changes_line,
-            message: ids.message,
-        };
+        let d = ids.details();
         show_details(tree, &d, &self.changes, commit, &files);
     }
 
@@ -2951,6 +3075,21 @@ impl Log {
         } else {
             vec![clicked.to_path_buf()]
         }
+    }
+
+    /// The commits and refs the log has loaded.
+    pub fn loaded(&self, tree: &mut WidgetTree) -> (Vec<Commit>, Vec<Ref>) {
+        let view = self.ids.borrow().map(|i| i.view);
+        let view = view.and_then(|v| tree.get_mut_quiet::<LogView>(v));
+        view.map(|v| (v.all.clone(), v.all_refs.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Where the log's menu was last opened.
+    pub fn menu_at(&self, tree: &mut WidgetTree) -> (f32, f32) {
+        let view = self.ids.borrow().map(|i| i.view);
+        let view = view.and_then(|v| tree.get_mut_quiet::<LogView>(v));
+        view.map(|v| v.menu_at).unwrap_or_default()
     }
 
     /// Whether `id` is on the current branch, as the log shows (D-665).
@@ -3088,17 +3227,7 @@ impl Log {
         };
         let (view, details, changes) = match tab {
             Some(h) => (h.view, h.details, h.changes.clone()),
-            None => (
-                top.view,
-                DetailIds {
-                    right: top.changes,
-                    changes: top.changes,
-                    changes_tree: top.changes_tree,
-                    changes_line: top.changes_line,
-                    message: top.message,
-                },
-                self.changes.clone(),
-            ),
+            None => (top.view, top.details(), self.changes.clone()),
         };
         let Some(commits) = tree.get_mut_quiet::<LogView>(view).map(|v| {
             v.selection()
@@ -3261,17 +3390,7 @@ impl Log {
         };
         let (view, details, changes) = match tab {
             Some(h) => (h.view, h.details, h.changes.clone()),
-            None => (
-                top.view,
-                DetailIds {
-                    right: top.changes,
-                    changes: top.changes,
-                    changes_tree: top.changes_tree,
-                    changes_line: top.changes_line,
-                    message: top.message,
-                },
-                self.changes.clone(),
-            ),
+            None => (top.view, top.details(), self.changes.clone()),
         };
         let Some((commit, subjects)) = tree.get_mut_quiet::<LogView>(view).and_then(|v| {
             if !v.marked.is_empty() {
@@ -3642,9 +3761,10 @@ impl Log {
 
     /// Whether it's a Git repository: another system's has no Console or
     /// Worktrees, nor what only Git does in its menus.
-    pub fn set_git(&self, git: bool) {
+    pub fn set_offers(&self, can: crate::branches::model::Offers) {
+        let git = can.git;
         self.shared_only.set(!git);
-        self.pane.borrow_mut().shared_only = !git;
+        self.pane.borrow_mut().can = can;
         let only_git = [Page::Console, Page::Worktrees];
         let mut t = self.tabs.borrow_mut();
         t.0.retain(|p| !only_git.contains(p));
@@ -4277,6 +4397,7 @@ mod tests {
             offset: 0,
             summary: message.lines().next().unwrap_or("").into(),
             message: message.into(),
+            change: None,
         }
     }
 
@@ -4318,6 +4439,43 @@ mod tests {
             .filter(|&i| t.spans[i].is_some())
             .count();
         assert_eq!(spans, 4, "files coloured, folders not");
+    }
+
+    /// The selected change rewritten: its details asked for again. Gone
+    /// (abandoned): none shown.
+    #[test]
+    fn details_follow_what_happens_to_the_selected_change() {
+        let log = Log::new();
+        let w = log.tool_window(
+            PathBuf::from("/repo"),
+            Rc::new(|_: &str| oxide_ui::icons::folder().clone()),
+        );
+        let mut tree = WidgetTree::new();
+        let content = (w.content)(&mut tree, &crate::WorkbenchHandle::default());
+        tree.set_root(content);
+        let change = |id: &str, name: &str| {
+            let mut c = commit(id, &[], "Ann", "One");
+            c.change = Some(oxide_vcs::LogChange {
+                id: name.into(),
+                ..Default::default()
+            });
+            c
+        };
+        let refs = Vec::new;
+        log.set_log(&mut tree, vec![change("a1", "xy")], refs(), None);
+        log.select(&mut tree, "a1");
+        log.set_details(&mut tree, "a1", Vec::new());
+        log.take();
+        // The same again: nothing to ask.
+        log.set_log(&mut tree, vec![change("a1", "xy")], refs(), None);
+        assert_eq!(log.take(), []);
+        log.set_log(&mut tree, vec![change("a2", "xy")], refs(), None);
+        assert_eq!(log.take(), [Request::Select("a2".into())]);
+        log.set_details(&mut tree, "a2", Vec::new());
+        assert!(log.changes.borrow().commit.is_some());
+        log.set_log(&mut tree, vec![change("b", "zz")], refs(), None);
+        assert_eq!(log.take(), []);
+        assert!(log.changes.borrow().commit.is_none());
     }
 
     /// The changes pane (D-433): the placeholder until a commit's files
