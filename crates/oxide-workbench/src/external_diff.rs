@@ -189,6 +189,24 @@ pub fn run_merge(
     Ok(status.success())
 }
 
+/// The same for a file that isn't on disk: what the tool wrote, `None` if
+/// nothing or if it failed.
+pub fn run_merge_apart(
+    tool: &(String, String),
+    path: &Path,
+    sides: &oxide_vcs::merge::Sides,
+) -> Result<Option<String>, String> {
+    let dir = scratch().map_err(|e| e.to_string())?;
+    let output = dir.join(path.file_name().unwrap_or_default());
+    let ended = std::fs::write(&output, "")
+        .map_err(|e| e.to_string())
+        .and_then(|()| run_merge(tool, &output, sides));
+    let text = std::fs::read_to_string(&output).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    let ended = ended?;
+    Ok(Some(text).filter(|text| ended && !text.is_empty()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

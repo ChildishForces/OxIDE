@@ -200,6 +200,7 @@ impl Merging for Lore {
             Conflicted {
                 ours: kind(ours),
                 theirs: kind(theirs),
+                names: None,
                 path,
             }
         });

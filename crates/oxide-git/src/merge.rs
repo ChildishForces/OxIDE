@@ -81,6 +81,7 @@ pub fn conflicted(root: &Path) -> Result<Vec<Conflicted>, String> {
                 path: root.join(path),
                 ours: did(x),
                 theirs: did(y),
+                names: None,
             })
         })
         .collect();
@@ -195,7 +196,8 @@ mod tests {
             [Conflicted {
                 path: f.clone(),
                 ours: StatusKind::Modified,
-                theirs: StatusKind::Deleted
+                theirs: StatusKind::Deleted,
+                names: None,
             }]
         );
         assert_eq!(heading(&dir), "Merging branch gone into branch main");

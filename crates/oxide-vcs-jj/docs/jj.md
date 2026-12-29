@@ -35,6 +35,12 @@ OxIDE finds a change by its change ID, so nothing goes wrong if it was rewritten
 
 The log shows changes as jj last saw them. The files of the current change are read from disk when you open it there.
 
+## Conflicts
+
+jj keeps a conflict in the change that has it, and goes on. That change has a red mark in the log, and **Resolve Conflicts…** in its menu settles it there: see [Resolving merge conflicts](doc:git#resolving-merge-conflicts). The changes after it are rebased on the result.
+
+If the current change has conflicts, its files have jj's markers in them. Use {{action:git.resolveConflicts}}, or edit the files: once a file has no markers left, jj takes it as settled.
+
 ## Bookmarks
 
 The branch widget and the log show jj's bookmarks as branches, and a server's as `origin/main`.
@@ -49,11 +55,11 @@ The branch widget and the log show jj's bookmarks as branches, and a server's as
 ## The server
 
 - {{action:git.fetch}} fetches from every server. Bookmarks that follow a server's move with it.
-- {{action:git.updateProject}} fetches, then puts your changes on top of the server's: those of the current bookmark, or of the main one. It always rebases, and never makes a merge. If that causes conflicts, they stay in the changes, and the files have conflict markers for you to settle.
+- {{action:git.updateProject}} fetches, then puts your changes on top of the server's: those of the current bookmark, or of the main one. It always rebases, and never makes a merge. If that causes conflicts, they stay in the changes, for you to [settle](doc:jj#conflicts).
 - {{action:git.push}} sends a bookmark. Every change it sends needs a description. If the server has commits yours hasn't, OxIDE offers to update first. That's also what you see after rewriting a change you've already pushed: choose **Force Push** then. A push never replaces commits you haven't fetched.
 
 ## What differs from Git
 
-- **Not there yet:** settling conflicts in the merge tool, undoing operations, and GitHub's and GitLab's features. For those, use `jj` in the Terminal, or choose Git for the folder.
+- **Not there yet:** undoing operations, and GitHub's and GitLab's features. For those, use `jj` in the Terminal, or choose Git for the folder.
 - **No equivalent in jj:** the staging area, amending, stashes, sign-off and committing as another author.
 - **Not shown:** new files that your settings tell jj not to track by itself (`snapshot.auto-track`), and Git's worktrees.

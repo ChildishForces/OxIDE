@@ -147,8 +147,11 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "vcs_conflicts",
-            "The files in conflict in a stopped merge (or rebase, cherry-pick, revert) and what each side did; with `file`, that file's versions: the common ancestor's, ours and theirs.",
-            json!({ "file": s("One file in conflict, for its versions.") }),
+            "The files in conflict in a stopped merge (or rebase, cherry-pick, revert) and what each side did; with `file`, that file's versions: the common ancestor's, ours and theirs. A system that keeps conflicts in changes (vcs_log says which have any) has none stopped: with `change`, that change's.",
+            json!({
+                "file": s("One file in conflict, for its versions."),
+                "change": s("A change with conflicts, in a system that keeps them in changes (default: the files on disk)."),
+            }),
             &[],
         ),
         tool(
@@ -297,12 +300,14 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "vcs_resolve_conflict",
-            "Settle files' conflicts: with a whole side, without the file, or as they are on disk once you've edited them (no conflict markers left). The user is asked first.",
+            "Settle files' conflicts: with a whole side, without the file, with a text of your own, or as they are on disk once you've edited them (no conflict markers left). With `change`, in that change, and the changes after it get the result; the files on disk don't have to be that change's. The user is asked first.",
             json!({
                 "files": files(),
-                "resolution": one_of(&["ours", "theirs", "delete", "as_on_disk"], "How."),
+                "resolution": one_of(&["ours", "theirs", "delete", "as_on_disk", "text"], "How (default `text` if there's one)."),
+                "text": s("The whole file, settled: for one file."),
+                "change": s("The change they're in conflict in, as vcs_conflicts takes it (default: the files on disk)."),
             }),
-            &["files", "resolution"],
+            &["files"],
         ),
         tool(
             "vcs_operation",
@@ -378,7 +383,8 @@ fn offers(repo: &dyn Repository, name: &str) -> bool {
     match name {
         "vcs_branches" | "vcs_checkout" | "vcs_branch" => repo.branches().is_some(),
         "vcs_fetch" | "vcs_update" | "push_branch" => repo.remote().is_some(),
-        "vcs_conflicts" | "vcs_resolve_conflict" | "vcs_operation" => repo.merging().is_some(),
+        "vcs_conflicts" | "vcs_resolve_conflict" => repo.merging().is_some(),
+        "vcs_operation" => repo.merging().is_some_and(|m| m.stops()),
         "vcs_annotate" => repo.annotations().is_some(),
         "vcs_stage" => repo.index().is_some(),
         "vcs_locks" | "vcs_lock" => repo.locks().is_some(),
@@ -563,7 +569,8 @@ pub(crate) enum Act {
     Squash(Vec<String>, String),
     Drop(Vec<String>),
     Reset(String, ResetMode),
-    Resolve(Vec<PathBuf>, Option<Resolution>),
+    /// These files' conflicts, in the change given, or on disk.
+    Resolve(Vec<PathBuf>, Settled, Option<String>),
     Continue(Operation),
     Abort(Operation),
     Skip,
@@ -583,6 +590,14 @@ pub(crate) enum Act {
     RemoveWorktree(PathBuf),
     AddRemote(String, String),
     RemoveRemote(String),
+}
+
+/// How a file's conflict is settled.
+#[derive(Clone, Debug)]
+pub(crate) enum Settled {
+    Side(Resolution),
+    Text(String),
+    OnDisk,
 }
 
 /// What a confirmed call does with changes ([`Rewriting`]).
@@ -1145,10 +1160,25 @@ impl Ask {
         Ok(cut(out))
     }
 
+    /// `change`, for the conflicts it keeps; `None`: the files on disk's.
+    fn kept(&self) -> Result<Option<Commit>, String> {
+        match self.s("change") {
+            "" => Ok(None),
+            name => Ok(Some(self.commit(&plain(name, "a change (`change`)")?)?)),
+        }
+    }
+
     fn conflicts(&self) -> Result<Value, String> {
-        let merging = git::merging(&*self.repo)?;
+        let kept = self.kept()?.map(|c| c.id);
+        crate::conflicts::with(&*self.repo, kept.as_deref(), |m| self.conflicts_in(m))
+    }
+
+    fn conflicts_in(&self, merging: &dyn oxide_vcs::merge::Merging) -> Result<Value, String> {
+        let sides =
+            |names: Option<[String; 2]>| names.map(|[o, t]| json!({ "ours": o, "theirs": t }));
         if !self.s("file").is_empty() {
-            let v = match merging.conflict(&self.path(self.s("file"))?)? {
+            let path = self.path(self.s("file"))?;
+            let mut v = match merging.conflict(&path)? {
                 Conflict::Text(s) => {
                     json!({ "kind": "text", "base": s.base, "ours": s.ours, "theirs": s.theirs })
                 }
@@ -1159,15 +1189,32 @@ impl Ask {
                     json!({ "kind": "deleted by them, changed by us", "ours": ours })
                 }
                 Conflict::Binary => json!({ "kind": "binary" }),
+                Conflict::Many(n) => json!({
+                    "kind": format!("{n} sides: they're between the markers in the file"),
+                }),
             };
+            if let Some(from) = sides(merging.names(&path)) {
+                v["from"] = from;
+            }
             return Ok(pretty(&v));
         }
         let stopped = merging.stopped();
         let files = merging.conflicted()?;
-        let each = |c: &oxide_vcs::merge::Conflicted| json!({ "file": self.rel(&c.path), "ours": kind(c.ours), "theirs": kind(c.theirs) });
+        let each = |c: &oxide_vcs::merge::Conflicted| {
+            let mut v = json!({
+                "file": self.rel(&c.path),
+                "ours": kind(c.ours),
+                "theirs": kind(c.theirs),
+            });
+            if let Some(from) = sides(c.names.clone()) {
+                v["from"] = from;
+            }
+            v
+        };
+        let what = stopped.is_some() || (!merging.stops() && !files.is_empty());
         Ok(pretty(&json!({
             "operation": stopped.map(Operation::word),
-            "what": stopped.map(|_| merging.heading()),
+            "what": what.then(|| merging.heading()),
             "files": files.iter().map(each).collect::<Vec<_>>(),
         })))
     }
@@ -1599,32 +1646,66 @@ impl Ask {
             }
             "vcs_resolve_conflict" => {
                 let files = self.some_files()?;
-                let conflicted = git::merging(repo)?.conflicted()?;
+                let kept = self.kept()?;
+                rewritable(kept.as_slice())?;
+                let id = kept.as_ref().map(|c| c.id.clone());
+                let conflicted = crate::conflicts::with(repo, id.as_deref(), |m| m.conflicted())?;
                 if let Some(f) = files
                     .iter()
                     .find(|f| conflicted.iter().all(|c| c.path != **f))
                 {
                     return Err(format!("{} isn't in conflict.", self.rel(f)));
                 }
-                let (how, says) = match self.s("resolution") {
-                    "ours" => (Some(Resolution::Ours), "Ours"),
-                    "theirs" => (Some(Resolution::Theirs), "Theirs"),
-                    "delete" => (Some(Resolution::Delete), "The file deleted"),
-                    "as_on_disk" => (None, "As it is on disk"),
+                let text = self.a["text"].as_str();
+                let default = if text.is_some() { "text" } else { "" };
+                let how = Some(self.s("resolution")).filter(|r| !r.is_empty());
+                let how = match how.unwrap_or(default) {
+                    "ours" => Settled::Side(Resolution::Ours),
+                    "theirs" => Settled::Side(Resolution::Theirs),
+                    "delete" => Settled::Side(Resolution::Delete),
+                    "as_on_disk" => Settled::OnDisk,
+                    "text" => Settled::Text(text.ok_or("Give the settled file (`text`).")?.into()),
+                    "" => return Err("Say how (`resolution`, or `text`).".into()),
                     other => return Err(format!("No resolution {other:?}.")),
                 };
-                if how.is_none() {
-                    let marked = |f: &&PathBuf| {
-                        matches!(on_disk(f), Ok(Content::Text(t))
-                        if t.lines().any(|l| l.starts_with("<<<<<<< ")))
-                    };
-                    if let Some(f) = files.iter().find(marked) {
-                        return Err(format!("{} still has conflict markers.", self.rel(f)));
+                let marked = |t: &str| t.lines().any(|l| l.starts_with("<<<<<<< "));
+                match &how {
+                    Settled::OnDisk if id.is_some() => {
+                        return Err("That change's files aren't those on disk: give `text`.".into());
                     }
+                    Settled::OnDisk => {
+                        let left =
+                            |f: &&PathBuf| matches!(on_disk(f), Ok(Content::Text(t)) if marked(&t));
+                        if let Some(f) = files.iter().find(left) {
+                            return Err(format!("{} still has conflict markers.", self.rel(f)));
+                        }
+                    }
+                    Settled::Text(_) if files.len() > 1 => {
+                        return Err("A `text` is for one file.".into());
+                    }
+                    Settled::Text(t) if marked(t) => {
+                        return Err("The text still has conflict markers.".into());
+                    }
+                    _ => {}
                 }
                 row("Files", file_row(&files));
-                row("With", says.into());
-                ("resolve conflicts", Act::Resolve(files, how))
+                if let Some(c) = &kept {
+                    row("In", every(std::slice::from_ref(c)));
+                }
+                let names = conflicted.iter().find(|c| files.contains(&c.path));
+                let [ours, theirs] = names.and_then(|c| c.names.clone()).map_or_else(
+                    || ["Ours", "Theirs"].map(str::to_string),
+                    |[o, t]| [format!("Ours, {o}"), format!("Theirs, {t}")],
+                );
+                let says = match &how {
+                    Settled::Side(Resolution::Ours) => ours,
+                    Settled::Side(Resolution::Theirs) => theirs,
+                    Settled::Side(Resolution::Delete) => "The file deleted".into(),
+                    Settled::OnDisk => "As it is on disk".into(),
+                    Settled::Text(t) => cut(t.clone()).as_str().unwrap_or_default().to_string(),
+                };
+                row("With", says);
+                ("resolve conflicts", Act::Resolve(files, how, id))
             }
             "vcs_operation" => {
                 let stopped = self.stopped()?;
@@ -2060,18 +2141,23 @@ impl Act {
             Act::Squash(ids, message) => rewrite::squash(root, &ids, &message),
             Act::Drop(ids) => rewrite::drop(root, &ids),
             Act::Reset(id, mode) => rewrite::reset(root, &id, mode),
-            Act::Resolve(files, how) => {
-                let merging = git::merging(repo)?;
-                for f in &files {
-                    match how {
-                        Some(how) => merging.settle(f, how)?,
-                        None => merging.mark_resolved(f)?,
+            Act::Resolve(files, how, kept) => {
+                crate::conflicts::with(repo, kept.as_deref(), |merging| {
+                    for f in &files {
+                        match &how {
+                            Settled::Side(how) => merging.settle(f, *how)?,
+                            Settled::Text(text) => merging.settle_with(f, text)?,
+                            Settled::OnDisk => merging.mark_resolved(f)?,
+                        }
                     }
-                }
-                let left = merging.conflicted()?.len();
-                Ok(match left {
-                    0 => "Every conflict is resolved: go on with vcs_operation.".into(),
-                    n => format!("{} still in conflict.", count(n, "file")),
+                    let left = merging.conflicted()?.len();
+                    Ok(match left {
+                        0 if merging.stopped().is_some() => {
+                            "Every conflict is resolved: go on with vcs_operation.".into()
+                        }
+                        0 => "Every conflict is resolved.".into(),
+                        n => format!("{} still in conflict.", count(n, "file")),
+                    })
                 })
             }
             Act::Continue(op) => git::merging(repo)?.resume(op),
@@ -2820,6 +2906,72 @@ mod tests {
     }
 
     /// Any change rewritten, in a system that can.
+    /// Conflicts kept in a change, settled there.
+    #[test]
+    fn a_changes_conflicts_are_settled() {
+        let mut b = bench("kept");
+        let told = git::tests::told(&b.dir);
+        *told.change.lock().unwrap() = Some(oxide_vcs::Change {
+            id: "r4".into(),
+            ..Default::default()
+        });
+        *told.kept.lock().unwrap() = Some(vec!["a.txt", "bin"]);
+        b.wb.git.set_for_tests(Some(told.clone()));
+        let of = json!({ "change": "r2" });
+        let c = b.json("vcs_conflicts", of.clone());
+        assert_eq!(c["what"], "Conflicts in r2");
+        assert_eq!(c["files"][0]["file"], "a.txt");
+        assert_eq!(c["files"][0]["from"]["ours"], "\u{201c}One\u{201d}");
+        assert_eq!(b.json("vcs_conflicts", json!({}))["files"], json!([]));
+        let one = json!({ "change": "r2", "file": "a.txt" });
+        let c = b.json("vcs_conflicts", one);
+        assert_eq!((&c["base"], &c["theirs"]), (&json!("b\n"), &json!("two\n")));
+        assert_eq!(c["from"]["theirs"], "\u{201c}Two\u{201d}");
+
+        let mut settle = |more: Value, fails: Option<&str>| -> String {
+            let mut a = json!({ "change": "r2", "files": ["a.txt"] });
+            a.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            match fails {
+                Some(with) => {
+                    b.fails("vcs_resolve_conflict", a, with);
+                    String::new()
+                }
+                None => b.ok("vcs_resolve_conflict", a),
+            }
+        };
+        settle(json!({}), Some("Say how"));
+        settle(json!({ "resolution": "as_on_disk" }), Some("on disk"));
+        settle(json!({ "text": "<<<<<<< x\n" }), Some("markers"));
+        settle(
+            json!({ "text": "x", "files": ["a.txt", "bin"] }),
+            Some("one file"),
+        );
+        settle(
+            json!({ "text": "x", "files": ["b.txt"] }),
+            Some("isn't in conflict"),
+        );
+        settle(
+            json!({ "text": "x", "change": "r1" }),
+            Some("can't be rewritten"),
+        );
+        let left = settle(json!({ "text": "both\n" }), None);
+        assert!(left.contains("1 file still"), "{left}");
+        let left = settle(json!({ "resolution": "theirs", "files": ["bin"] }), None);
+        assert!(left.contains("Every conflict is resolved."), "{left}");
+        let steps = told.steps.lock().unwrap().clone();
+        let want = [
+            "settle a.txt of r2: \"both\\n\"",
+            "settle bin of r2: Theirs",
+        ];
+        assert_eq!(steps, want);
+        // Nothing stops, so there's nothing to go on with.
+        let tools = &b.json("get_repositories", json!({}))[0]["tools"];
+        let has = |name: &str| tools.as_array().unwrap().contains(&json!(name));
+        assert!(has("vcs_conflicts") && !has("vcs_operation"), "{tools}");
+    }
+
     #[test]
     fn changes_are_rewritten() {
         let mut b = bench("rewriting");

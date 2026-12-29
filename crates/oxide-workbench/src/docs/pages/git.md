@@ -267,6 +267,8 @@ Right-click a file in a change's details to move its changes to the current chan
 
 None of these stops part way. If something conflicts, the conflict stays in the change it's in, the status bar says how many changes have one, and you can settle it when you like.
 
+To settle it, right-click the change with the red mark and choose **Resolve Conflicts…**. The [Conflicts dialog](doc:git#resolving-merge-conflicts) lists that change's files. What you settle goes into that change, and the changes after it are put on the result, so your own files don't have to go back to it first. Start with the earliest change that has conflicts: that often settles the later ones too, and the dialog names it. If it's your files that have the conflicts, {{action:git.resolveConflicts}} works as well.
+
 ### Rolling back changes
 
 Select a file and click **Rollback** to undo its changes and put it back as it was in the last commit. With no file selected, Rollback undoes the ticked files. A dialog lists the files first; **Delete local copies of added files** also deletes the files you'd added (rather than only unstaging them).
@@ -612,7 +614,7 @@ The gear at the toolbar's end ({{action:diff.settingsPopup}}) holds:
 **Settings ▸ Tools ▸ Diff & Merge ▸ External Diff Tools** sends comparisons and conflicts to a program of your own instead:
 
 - **Use external diff tool**, with its **Path to executable** and **Parameters**: every comparison writes both sides to temporary files and opens them in the program. In the parameters, `%1` is the left file, `%2` the right, and `%3` and `%4` their titles. For FileMerge that's `/usr/bin/opendiff` with `%1 %2`; for VS Code, `code` with `--wait --diff %1 %2`.
-- **Use external merge tool**: resolving a conflicted file (Merge… in the Conflicts dialog) writes your version, theirs and the common base to temporary files and runs the program, which writes the result into the file. `%1` is yours, `%2` theirs, `%3` the base and `%4` the file. For FileMerge: `-left %1 -right %2 -ancestor %3 -merge %4`; for VS Code: `--wait --merge %1 %2 %3 %4`. When the program ends, a notification asks whether the conflict is resolved: **Mark as Resolved** marks the file and lists the conflicts again. If the program reports an error, the file stays in conflict.
+- **Use external merge tool**: resolving a conflicted file (Merge… in the Conflicts dialog) writes your version, theirs and the common base to temporary files and runs the program, which writes the result into the file. `%1` is yours, `%2` theirs, `%3` the base and `%4` the file. For FileMerge: `-left %1 -right %2 -ancestor %3 -merge %4`; for VS Code: `--wait --merge %1 %2 %3 %4`. When the program ends, a notification asks whether the conflict is resolved: **Mark as Resolved** marks the file and lists the conflicts again. If the program reports an error, the file stays in conflict. A file that's in conflict in a [change](doc:git#changes-in-the-log) isn't on disk, so what the program writes settles it at once.
 
 Quote a parameter that may contain spaces (`"%3"`).
 
@@ -627,6 +629,8 @@ When a merge, rebase, pull, update or similar stops on conflicts, the **Conflict
 **Resolve simple conflicts** resolves every file whose conflicts are simple: both sides changed the same lines, but different words in them, so the words of both can go in. The dialog closes when no conflicts are left, and a notification offers **Continue** or **Abort** for the merge, rebase or cherry-pick that stopped.
 
 **Resolve with an agent** hands the conflicts to a [coding agent](doc:coding-agents): the ticked files (all of them if none is ticked) are attached to your last agent chat, or a new one, with a message asking it to resolve each conflict, keeping what both sides meant, and remove the markers without staging or committing anything. Read the message and send it. When the agent is done, open **Git ▸ Resolve Conflicts…** again to check its work and mark the files resolved.
+
+For conflicts kept in a [change](doc:git#changes-in-the-log), nothing has stopped, so there's nothing to continue. The dialog and the merge tool name the two changes that conflict and call them **Left** and **Right**, as neither is simply yours. A conflict with more than two sides, as a merge of three changes can have, can't be shown in the merge tool: settle it in the file, between its markers.
 
 Reopen it with {{action:git.resolveConflicts}}, or with **Resolve** on the **Merge Conflicts** node at the top of the Commit window, which lists the conflicted files; **Abort** next to it aborts the operation.
 
