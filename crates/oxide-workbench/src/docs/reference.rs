@@ -390,6 +390,7 @@ pub(crate) const MCP_GROUPS: &[(&str, &str, &[&str])] = &[
             "vcs_worktrees",
             "vcs_fetch",
             "vcs_commit",
+            "vcs_change",
             "vcs_stage",
             "vcs_rollback",
             "vcs_update",

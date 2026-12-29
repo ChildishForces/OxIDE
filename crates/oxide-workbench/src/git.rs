@@ -312,6 +312,9 @@ pub enum Done {
     /// Another root's status and branches (S16), merged by `poll` into a
     /// `Status` before the workbench sees it.
     RootStatus(PathBuf, Result<Vec<FileStatus>, String>, Branches),
+    /// A repository's current change (`WorkingChange`), read with its
+    /// status.
+    Working(PathBuf, Result<oxide_vcs::Change, String>),
     /// Another root's ignored files (S16), merged into `Ignored`.
     RootIgnored(PathBuf, Vec<PathBuf>),
     /// The repositories found inside the project (S16).
@@ -826,6 +829,9 @@ pub struct Git {
     leaving: Option<Receiver<Done>>,
     /// The files locked on the systems' servers.
     pub(crate) locks: crate::vcs_locks::Known,
+    /// Each repository's current change, or why it couldn't be read, by its
+    /// root; those of systems that have none aren't in it.
+    pub(crate) working: HashMap<PathBuf, Result<oxide_vcs::Change, String>>,
 }
 
 impl Git {
@@ -862,6 +868,7 @@ impl Git {
             choosable: false,
             leaving: None,
             locks: Default::default(),
+            working: Default::default(),
         }
     }
 
@@ -874,6 +881,7 @@ impl Git {
             self.others.clear();
             self.other_jobs.clear();
             self.locks.clear();
+            self.working.clear();
             return;
         }
         self.refresh();
@@ -910,6 +918,7 @@ impl Git {
         self.root_logs.clear();
         self.commit_roots.clear();
         self.locks.clear();
+        self.working.clear();
         if started {
             self.start_readers();
         }
@@ -1036,6 +1045,13 @@ impl Git {
                             .branches()
                             .and_then(|b| b.list().ok())
                             .unwrap_or_default();
+                        // First, so that the files are listed as its.
+                        if let Some(working) = vcs.working_change() {
+                            let said = Done::Working(vcs.root().to_path_buf(), working.current());
+                            if done.send(said).is_err() {
+                                return;
+                            }
+                        }
                         let said = match &other {
                             None => Done::Status(st, br),
                             Some(r) => Done::RootStatus(r.clone(), st, br),
@@ -1839,6 +1855,9 @@ impl Git {
                     }
                 }
                 Done::RootLog(_, Err(_)) => {}
+                Done::Working(root, change) => {
+                    self.working.insert(root, change);
+                }
                 Done::Locks(root, asked, list) => self.locks.answered(&root, asked, list),
                 Done::Roots(found) => {
                     self.detected = found.clone();
@@ -2296,6 +2315,12 @@ pub(crate) mod tests {
         pub(crate) locked: std::sync::Mutex<Option<Vec<oxide_vcs::locks::Lock>>>,
         /// Who's to hear of locks changing.
         pub(crate) watching: std::sync::Mutex<Option<Box<dyn Fn() + Send>>>,
+        /// The current change; `None` for a system without one.
+        pub(crate) change: std::sync::Mutex<Option<oxide_vcs::Change>>,
+        /// Its files; none said: `a.txt`, modified.
+        pub(crate) files: std::sync::Mutex<Vec<(&'static str, StatusKind)>>,
+        /// What was done with the change.
+        pub(crate) steps: std::sync::Mutex<Vec<String>>,
     }
 
     /// A [`Told`] repository at `root`, at its revision `r1`.
@@ -2307,7 +2332,21 @@ pub(crate) mod tests {
             committed: Default::default(),
             locked: Default::default(),
             watching: Default::default(),
+            change: Default::default(),
+            files: Default::default(),
+            steps: Default::default(),
         })
+    }
+
+    impl Told {
+        /// How many times its status was read.
+        pub(crate) fn told_so_far(&self) -> usize {
+            self.told.lock().unwrap().len()
+        }
+
+        pub(crate) fn committed_so_far(&self) -> Vec<(Vec<PathBuf>, String)> {
+            self.committed.lock().unwrap().clone()
+        }
     }
 
     impl Repository for Told {
@@ -2321,12 +2360,17 @@ pub(crate) mod tests {
 
         fn status(&self, changed: &Changed) -> Result<oxide_vcs::Status, String> {
             self.told.lock().unwrap().push(changed.clone());
+            let mut files = self.files.lock().unwrap().clone();
+            if files.is_empty() && self.change.lock().unwrap().is_none() {
+                files.push(("a.txt", StatusKind::Modified));
+            }
+            let file = |(name, kind)| FileStatus {
+                path: self.root.join(name),
+                kind,
+            };
             Ok(oxide_vcs::Status {
                 current: Some(self.current.lock().unwrap().to_string()),
-                files: vec![FileStatus {
-                    path: self.root.join("a.txt"),
-                    kind: StatusKind::Modified,
-                }],
+                files: files.into_iter().map(file).collect(),
             })
         }
 
@@ -2448,6 +2492,90 @@ pub(crate) mod tests {
             let has = self.locked.lock().unwrap().is_some();
             has.then_some(self as _)
         }
+
+        fn working_change(&self) -> Option<&dyn oxide_vcs::WorkingChange> {
+            let has = self.change.lock().unwrap().is_some();
+            has.then_some(self as _)
+        }
+
+        fn partial(&self) -> Option<&dyn oxide_vcs::PartialCommits> {
+            Some(self)
+        }
+    }
+
+    impl oxide_vcs::PartialCommits for Told {
+        fn commit_parts(
+            &self,
+            whole: &[PathBuf],
+            parts: &[(PathBuf, Vec<u8>)],
+            message: &str,
+            options: &oxide_vcs::CommitOptions,
+        ) -> Result<oxide_vcs::Committed, String> {
+            let text = |(_, t): &(PathBuf, Vec<u8>)| String::from_utf8_lossy(t).into_owned();
+            let texts: Vec<String> = parts.iter().map(text).collect();
+            self.steps.lock().unwrap().push(format!("parts {texts:?}"));
+            self.commit(whole, message, options)
+        }
+    }
+
+    /// Each new change is `c2`, `c3`…, on the one before.
+    impl oxide_vcs::WorkingChange for Told {
+        fn current(&self) -> Result<oxide_vcs::Change, String> {
+            let change = self.change.lock().unwrap().clone().unwrap();
+            match change.id.is_empty() {
+                true => Err("no change".into()),
+                false => Ok(change),
+            }
+        }
+
+        fn describe(&self, description: &str) -> Result<(), String> {
+            if description == "refused" {
+                return Err("refused".into());
+            }
+            self.steps
+                .lock()
+                .unwrap()
+                .push(format!("describe {description:?}"));
+            self.change.lock().unwrap().as_mut().unwrap().description = description.into();
+            Ok(())
+        }
+
+        fn start_new(&self, description: &str) -> Result<(), String> {
+            self.describe(description)?;
+            let mut steps = self.steps.lock().unwrap();
+            steps.push("new".into());
+            let mut change = self.change.lock().unwrap();
+            let before = change.take().unwrap();
+            *change = Some(oxide_vcs::Change {
+                id: format!("{}+", before.id),
+                description: String::new(),
+                parents: vec![oxide_vcs::Parent {
+                    id: before.id,
+                    description: before.description,
+                    fixed: false,
+                }],
+            });
+            self.files.lock().unwrap().clear();
+            Ok(())
+        }
+
+        fn squash(&self, part: Option<&oxide_vcs::Part>, description: &str) -> Result<(), String> {
+            let what = part.map(|p| {
+                let names = p.whole.iter().map(|f| f.file_name().unwrap());
+                let names: Vec<_> = names.map(|n| n.to_string_lossy()).collect();
+                format!("{} and {} partly", names.join(" "), p.texts.len())
+            });
+            let mut steps = self.steps.lock().unwrap();
+            steps.push(format!("squash {what:?} {description:?}"));
+            let mut change = self.change.lock().unwrap();
+            let change = change.as_mut().unwrap();
+            change.parents[0].description = description.into();
+            if part.is_none() {
+                change.description.clear();
+                self.files.lock().unwrap().clear();
+            }
+            Ok(())
+        }
     }
 
     impl oxide_vcs::locks::Locks for Told {
@@ -2492,6 +2620,9 @@ pub(crate) mod tests {
             committed: Default::default(),
             locked: Default::default(),
             watching: Default::default(),
+            change: Default::default(),
+            files: Default::default(),
+            steps: Default::default(),
         };
         let text = told.commit_text("r2").unwrap();
         assert!(text.starts_with("commit r2\nAuthor: "), "{text}");

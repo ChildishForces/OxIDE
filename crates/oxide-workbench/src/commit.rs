@@ -13,8 +13,8 @@ use oxide_editor::EditorView;
 use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{
-    Axis, Button, IconBar, Panel, PopUpButton, ScrollView, Side, SplitOptions, Toggle, pane_size,
-    scroll_view, set_pane_size, set_pane_visible, split, ui_style,
+    Axis, Button, IconBar, Label, Panel, PopUpButton, ScrollView, Side, SplitOptions, Toggle,
+    pane_size, scroll_view, set_pane_size, set_pane_visible, split, ui_style,
 };
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree, actions,
@@ -22,6 +22,7 @@ use oxide_ui::kit::{
 use oxide_ui::theme;
 use oxide_vcs::{FileStatus, StatusKind};
 
+use crate::change_view::{STEPS, Step};
 use crate::{Anchor, ToolWindow};
 
 /// What the window asks the workbench to do.
@@ -72,6 +73,8 @@ pub enum Request {
     Open(PathBuf),
     /// The toolbar's View Options (S24): its menu.
     ViewOptions,
+    /// The current change's buttons.
+    Change(Step),
 }
 
 /// Changelists (D-669), IntelliJ's: named groups of local changes; new
@@ -214,9 +217,17 @@ pub enum Layout {
     /// The staging area (D-655): no checkboxes, and a Stage (+) or
     /// Unstage (−) button on the row under the mouse.
     StagingArea,
+    /// The current change's files (ADR 0028), new ones apart; a checkbox
+    /// says what Split and Squash take, so none's ticked to start.
+    Change,
 }
 
 impl Layout {
+    /// Whether its files have checkboxes.
+    fn ticks(self) -> bool {
+        self != Layout::StagingArea
+    }
+
     /// Its groups, in the order they're shown: Merge Conflicts first
     /// (S15), as IntelliJ's. `lists`: how many changelists there are.
     fn groups(self, lists: usize) -> Vec<Group> {
@@ -229,6 +240,7 @@ impl Layout {
             Layout::StagingArea => {
                 all.extend([Group::Staged, Group::Unstaged, Group::Untracked]);
             }
+            Layout::Change => all.extend([Group::Changed, Group::New]),
         }
         all.push(Group::Ignored);
         all
@@ -247,6 +259,9 @@ enum Group {
     Staged,
     Unstaged,
     Untracked,
+    /// The current change's.
+    Changed,
+    New,
     /// Ignored Files (S15), when shown.
     Ignored,
 }
@@ -442,12 +457,17 @@ impl ChangesList {
         true
     }
 
-    /// The changelists' group for a file.
-    fn listed(lists: &mut Changelists, f: &FileStatus) -> Group {
+    /// The group for a file, where there's no staging area.
+    fn listed(layout: Layout, lists: &mut Changelists, f: &FileStatus) -> Group {
         if is_conflicted(f) {
             Group::Conflicts
         } else if is_ignored(f) {
             Group::Ignored
+        } else if layout == Layout::Change {
+            match f.kind {
+                StatusKind::Added | StatusKind::Untracked => Group::New,
+                _ => Group::Changed,
+            }
         } else if is_unversioned(f) {
             Group::Unversioned
         } else {
@@ -466,7 +486,7 @@ impl ChangesList {
             .iter()
             .filter(|f| !is_ignored(f))
             .map(|f| {
-                let group = Self::listed(&mut lists, f);
+                let group = Self::listed(self.layout, &mut lists, f);
                 Entry {
                     // New: ticked on the active list (IntelliJ's defaults).
                     checked: self
@@ -561,7 +581,7 @@ impl ChangesList {
         }
         let mut lists = self.lists.borrow_mut();
         for e in &mut self.entries {
-            e.group = Self::listed(&mut lists, &e.status);
+            e.group = Self::listed(self.layout, &mut lists, &e.status);
         }
         drop(lists);
         self.rebuild_rows();
@@ -759,7 +779,7 @@ impl ChangesList {
             return Request::Open(p);
         }
         match self.layout {
-            Layout::Changelists => Request::Diff(p),
+            Layout::Changelists | Layout::Change => Request::Diff(p),
             Layout::StagingArea => Request::StageDiff(p, e.group == Group::Staged),
         }
     }
@@ -953,6 +973,8 @@ impl ChangesList {
                     Group::Staged => "Staged".to_string(),
                     Group::Unstaged => "Unstaged".to_string(),
                     Group::Untracked => "Untracked".to_string(),
+                    Group::Changed => "Changes".to_string(),
+                    Group::New => "New Files".to_string(),
                     Group::Ignored => "Ignored Files".to_string(),
                 };
                 let active = lists.names.len() > 1 && g == Group::List(lists.active);
@@ -1144,7 +1166,7 @@ impl Widget for ChangesList {
                 x += 16.0;
             }
             match self.layout {
-                Layout::Changelists => {
+                Layout::Changelists | Layout::Change => {
                     // Its place is kept without one, so names line up.
                     if self.row_commits(row) {
                         self.draw_checkbox(cx, row, (x, y + (ROW - BOX) / 2.0));
@@ -1322,10 +1344,7 @@ impl Widget for ChangesList {
                     }
                     self.rebuild_rows();
                     cx.set_needs_layout();
-                } else if self.layout == Layout::Changelists
-                    && pos.0 >= x - 2.0
-                    && pos.0 < x + BOX + 2.0
-                {
+                } else if self.layout.ticks() && pos.0 >= x - 2.0 && pos.0 < x + BOX + 2.0 {
                     self.toggle(row);
                 } else if *click_count == 2
                     && let Row::File(i) = self.rows[row]
@@ -1428,6 +1447,13 @@ struct Ids {
     /// around the box.
     bottom: WidgetId,
     message_box: WidgetId,
+    /// Amend's row's spare room, and the current change in its place.
+    spare: WidgetId,
+    change_box: WidgetId,
+    change_label: WidgetId,
+    /// The commit buttons, and the current change's.
+    buttons: WidgetId,
+    change_buttons: WidgetId,
 }
 
 /// Show `parts` or, without a repository, `empty` (D-158).
@@ -1827,7 +1853,28 @@ impl Commit {
                         .on_change(move |_, i| r.borrow_mut().push(Request::AmendTarget(i))),
                 );
                 tree.set_hidden(amend_box, true);
-                tree.add_child(
+                // The current change in place of Amend, cut to the room.
+                let none = oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0);
+                let change_box = tree.add_child(
+                    options_row,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        flex_basis: Dimension::length(0.0),
+                        min_size: oxide_ui::kit::taffy::Size {
+                            width: none,
+                            height: none,
+                        },
+                        ..Default::default()
+                    })
+                    .clipping(),
+                );
+                let change_label = tree.add_child(
+                    change_box,
+                    Label::new("").color(theme::UI_TEXT_SECONDARY).elide(),
+                );
+                tree.set_hidden(change_box, true);
+                let spare = tree.add_child(
                     options_row,
                     Panel::new(Style {
                         flex_grow: 1.0,
@@ -1929,6 +1976,21 @@ impl Commit {
                     }
                 }
                 let commit_button = commit_button.expect("the Commit button");
+                // The current change's buttons: those that don't fit are in
+                // the version control menu.
+                let change_buttons = tree.add_child(bottom, section_row(8.0));
+                for (i, step) in STEPS.into_iter().enumerate() {
+                    let r = requests.clone();
+                    let mut button = Button::new(step.title())
+                        .on_click(move |_| r.borrow_mut().push(Request::Change(step)));
+                    if i == 0 {
+                        button = button.default_button();
+                    }
+                    let id = tree.add_child(change_buttons, button);
+                    // All weighted, so that none shrinks under its title.
+                    tree.set_drop_weight(id, Some((STEPS.len() - i) as u32));
+                }
+                tree.set_hidden(change_buttons, true);
                 *ids.borrow_mut() = Some(Ids {
                     root: col,
                     list,
@@ -1944,6 +2006,11 @@ impl Commit {
                     empty,
                     bottom,
                     message_box,
+                    spare,
+                    change_box,
+                    change_label,
+                    buttons,
+                    change_buttons,
                 });
                 col
             }),
@@ -2159,6 +2226,65 @@ impl Commit {
             tree.invalidate(f);
             tree.set_needs_layout();
         }
+        let change = layout == Layout::Change;
+        for (id, hide) in [
+            (ids.amend, change),
+            (ids.spare, change),
+            (ids.buttons, change),
+            (ids.change_box, !change),
+            (ids.change_buttons, !change),
+        ] {
+            if tree.is_hidden(id) != hide {
+                tree.set_hidden(id, hide);
+                tree.set_needs_layout();
+            }
+        }
+        if change && !tree.is_hidden(ids.amend_box) {
+            tree.set_hidden(ids.amend_box, true);
+        }
+        if let Some(e) = tree.get_mut::<EditorView>(ids.message) {
+            e.set_placeholder(match change {
+                true => "Description",
+                false => "Commit Message",
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub fn change_for_tests(&self, tree: &mut WidgetTree) -> String {
+        let ids = self.ids.borrow().expect("built");
+        assert!(!tree.is_hidden(ids.change_buttons) && tree.is_hidden(ids.buttons));
+        let label = tree.get_mut_quiet::<Label>(ids.change_label);
+        label.expect("the label").text().to_string()
+    }
+
+    /// The current change's buttons (tests).
+    #[cfg(test)]
+    pub fn change_buttons_for_tests(&self, tree: &WidgetTree) -> Vec<WidgetId> {
+        let ids = self.ids.borrow().expect("built");
+        tree.children(ids.change_buttons).to_vec()
+    }
+
+    #[cfg(test)]
+    pub fn untick_for_tests(&self, tree: &mut WidgetTree) {
+        let ids = self.ids.borrow().expect("built");
+        let list = tree.get_mut::<ChangesList>(ids.list).expect("the list");
+        list.entries.iter_mut().for_each(|e| e.checked = false);
+    }
+
+    /// The current change's line, over its description.
+    pub fn set_change(&self, tree: &mut WidgetTree, line: &str) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        let label = tree.get_mut_quiet::<Label>(ids.change_label);
+        if label.is_some_and(|l| l.text() != line) {
+            tree.get_mut::<Label>(ids.change_label)
+                .expect("the label")
+                .set_text(line);
+            let f = tree.frame(ids.change_box);
+            tree.invalidate(f);
+        }
     }
 
     /// The staging area's files (D-655).
@@ -2328,7 +2454,11 @@ impl Commit {
     #[cfg(test)]
     pub fn rows_for_tests(&self, tree: &WidgetTree) -> (Vec<WidgetId>, Vec<WidgetId>) {
         let ids = self.ids.borrow().expect("built");
-        let row = |id| tree.children(tree.parent(id).expect("in a row")).to_vec();
+        // The current change's line is in Amend's place, in its layout.
+        let row = |id| {
+            let all = tree.children(tree.parent(id).expect("in a row")).iter();
+            all.copied().filter(|&c| c != ids.change_box).collect()
+        };
         (row(ids.amend), row(ids.commit_button))
     }
 

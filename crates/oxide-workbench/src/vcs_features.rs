@@ -8,6 +8,7 @@ use oxide_ui::kit::widgets::{Label, Panel};
 use oxide_ui::kit::{Action, ActionRegistry, Menu, MenuBar, MenuItem, WidgetTree};
 use oxide_vcs::Repository;
 
+use crate::change_view::{STEPS, Step};
 use crate::*;
 
 /// What only Git does: it isn't behind `oxide-vcs`.
@@ -151,8 +152,9 @@ pub(crate) fn menu() -> Menu {
 /// The system the menu bar and the windows were last made for.
 #[derive(Default)]
 pub(crate) struct Shown {
-    /// Its name, whether it has locks, whether there's another to choose.
-    menu: Option<(&'static str, bool, bool)>,
+    /// Its name, whether it has locks, whether there's another to choose, and
+    /// whether it has a current change.
+    menu: Option<(&'static str, bool, bool, bool)>,
     windows: Option<&'static str>,
 }
 
@@ -166,6 +168,9 @@ impl Workbench {
         // Any repository in the project may have them; Git has none.
         if [vcs_locks::LOCK, vcs_locks::UNLOCK].contains(action) {
             return self.git.has_locks();
+        }
+        if Step::of(action).is_some() {
+            return self.change_root().is_some();
         }
         self.git.vcs().is_none_or(|repo| offers(&**repo, action))
     }
@@ -186,13 +191,14 @@ impl Workbench {
         bar: &mut Option<MenuBar>,
     ) -> bool {
         let choose = self.can_choose_system();
-        let now = (self.git.system(), self.git.has_locks(), choose);
+        let change = self.change_root().is_some();
+        let now = (self.git.system(), self.git.has_locks(), choose, change);
         let shown = self.vcs_shown.menu.replace(now);
-        let shown = shown.unwrap_or((oxide_git::provider::NAME, false, true));
+        let shown = shown.unwrap_or((oxide_git::provider::NAME, false, true, false));
         if shown == now {
             return false;
         }
-        let ((before, ..), (system, locks, _)) = (shown, now);
+        let ((before, ..), (system, locks, ..)) = (shown, now);
         for entry in &mut registry.entries {
             if entry.action == GIT_ANNOTATE {
                 entry.title = self.annotate_title().into();
@@ -207,6 +213,10 @@ impl Workbench {
                 let both = [vcs_locks::LOCK, vcs_locks::UNLOCK].map(MenuItem::Action);
                 items.push(MenuItem::Separator);
                 items.extend(both);
+            }
+            if change {
+                let steps = STEPS.map(|s| MenuItem::Action(s.action()));
+                items.splice(0..0, steps.into_iter().chain([MenuItem::Separator]));
             }
             let items = kept(
                 items,

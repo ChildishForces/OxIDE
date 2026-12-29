@@ -106,7 +106,8 @@ impl Workbench {
         if std::mem::take(&mut self.commit_warned) {
             return Some(req);
         }
-        let Some(root) = self.git.git_root() else {
+        // They're all Git's.
+        let Some(root) = self.git.git_root().filter(|_| req.step.is_none()) else {
             return Some(req);
         };
         let mut list = self.commit_warnings(&root, &req);

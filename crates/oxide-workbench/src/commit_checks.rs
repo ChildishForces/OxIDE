@@ -27,6 +27,7 @@ use oxide_ui::kit::widgets::{Dialog, Panel};
 use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_vcs::{CommitOptions, Committed, Repository, Revision};
 
+use crate::change_view::{self, Step};
 use crate::commit::ChecksRow;
 use crate::profile::CheckFailure;
 use crate::{FormatRun, Workbench, git, todo, usages};
@@ -56,11 +57,16 @@ pub struct CommitRequest {
     /// The staging area's commit (D-655): what's staged (`Some(false)`),
     /// or every tracked change (`Some(true)`, Commit All).
     pub stage: Option<bool>,
+    /// New Change or Split, where the system has a current change.
+    pub step: Option<Step>,
 }
 
 impl CommitRequest {
     /// "Commit" or "Commit and Push" (the buttons' words).
     pub fn action_text(&self) -> &'static str {
+        if let Some(step) = self.step {
+            return step.title();
+        }
         match (self.push, self.amend) {
             (true, _) => "Commit and Push",
             (false, true) => "Amend Commit",
@@ -984,17 +990,47 @@ impl Workbench {
         })
     }
 
+    /// What's ticked of `files` only partly ticked (D-653).
+    pub(crate) fn ticked_parts(
+        &self,
+        files: &[PathBuf],
+    ) -> Vec<(PathBuf, crate::partial::Selection)> {
+        let part = |f: &PathBuf| {
+            let selection = self.partials.get(f)?.selection.borrow().clone();
+            (!selection.is_empty()).then(|| (f.clone(), selection))
+        };
+        files.iter().filter_map(part).collect()
+    }
+
+    /// A partly ticked file's selection goes with its commit.
+    pub(crate) fn forget_parts(&self, parts: &[(PathBuf, crate::partial::Selection)]) {
+        for (p, sel) in parts {
+            // A change committed from the gutter leaves the diff's
+            // choices for the rest as they were.
+            if sel.only.is_some() {
+                continue;
+            }
+            if let Some(pc) = self.partials.get(p) {
+                *pc.selection.borrow_mut() = Default::default();
+                pc.version.set(pc.version.get() + 1);
+            }
+        }
+    }
+
     /// The commit itself (`git commit`), off the UI thread.
     pub(crate) fn do_commit(&mut self, tree: &mut WidgetTree, req: CommitRequest) {
         // What's committed is what's on disk: save first.
         self.save_everything(tree);
         // Into the message history (`saveCommitMessage`).
         self.remember_message(&req.message);
-        let title = if req.push {
-            "Commit and Push"
-        } else {
-            "Commit"
+        let title = match req.step {
+            Some(step) => step.title(),
+            None if req.push => "Commit and Push",
+            None => "Commit",
         };
+        if let Some(step) = req.step {
+            self.step_started(step, Some(&req.message));
+        }
         let mut options = self.commit_options_now(req.amend);
         options.amend_target = req.amend_target.clone();
         // Commit and Push (D-650): the commit, then the Push dialog as
@@ -1007,19 +1043,9 @@ impl Workbench {
             files: req.files.clone(),
             base: made.clone(),
         });
-        // A partly ticked file's selection goes with its commit.
-        for (p, sel) in &req.parts {
-            // A change committed from the gutter leaves the diff's
-            // choices for the rest as they were.
-            if sel.only.is_some() {
-                continue;
-            }
-            if let Some(pc) = self.partials.get(p) {
-                *pc.selection.borrow_mut() = Default::default();
-                pc.version.set(pc.version.get() + 1);
-            }
-        }
+        self.forget_parts(&req.parts);
         let (files, message, parts, stage) = (req.files, req.message, req.parts, req.stage);
+        let step = req.step;
         // Several Git roots (S16): each root's files committed there, with
         // the same message (and, Commit and Push, the other roots pushed
         // after; the primary's push is the Push dialog's).
@@ -1032,6 +1058,10 @@ impl Workbench {
                 Some((_, v)) => v.push(f.clone()),
                 None => by_root.push((root, vec![f.clone()])),
             }
+        }
+        // A new change may have no files.
+        if step.is_some() {
+            by_root = self.change_root().map(|r| (r, files)).into_iter().collect();
         }
         // No files (only the message amended): the primary's.
         if by_root.is_empty() {
@@ -1048,14 +1078,18 @@ impl Workbench {
                 .cloned()
                 .collect();
             self.git.run_repo(&root, title, move |repo| {
+                let chosen = || match parts.is_empty() {
+                    true => repo.commit(&files, &message, &options),
+                    false => commit_partly(repo, &files, &parts, &message, &options),
+                };
                 // With the staging area, each root's index is committed.
-                let commit = if let Some(all) = stage {
+                let commit = if let Some(step) = step {
+                    change_view::finish(repo, step, &message, chosen)?
+                } else if let Some(all) = stage {
                     let index = repo.index().ok_or(git::NO_INDEX)?;
                     index.commit(&message, &options, all)?
-                } else if parts.is_empty() {
-                    repo.commit(&files, &message, &options)?
                 } else {
-                    commit_partly(repo, &files, &parts, &message, &options)?
+                    chosen()?
                 };
                 // The checks read the primary root's old texts.
                 if is_primary {
@@ -1072,9 +1106,7 @@ impl Workbench {
     }
 }
 
-/// A commit with files only partly ticked (D-653), off the UI thread:
-/// each one's text to commit is the current revision's with what's ticked of its
-/// changes, in the file's own line ends; the rest go whole.
+/// A commit with files only partly ticked (D-653), off the UI thread.
 fn commit_partly(
     repo: &dyn Repository,
     files: &[PathBuf],
@@ -1085,6 +1117,21 @@ fn commit_partly(
     let partial = repo
         .partial()
         .ok_or("This version control system can't commit part of a file")?;
+    let (whole, contents) = parts_to_commit(repo, files, parts)?;
+    partial.commit_parts(&whole, &contents, message, options)
+}
+
+/// The files that go in whole, and those that go in partly.
+type Parts = (Vec<PathBuf>, Vec<(PathBuf, Vec<u8>)>);
+
+/// `files` as they go in: those only partly ticked with a text, the current
+/// revision's with what's ticked of its changes, in the file's own line
+/// ends; the rest whole. Off the UI thread.
+pub(crate) fn parts_to_commit(
+    repo: &dyn Repository,
+    files: &[PathBuf],
+    parts: &[(PathBuf, crate::partial::Selection)],
+) -> Result<Parts, String> {
     let mut whole = Vec::new();
     let mut contents = Vec::new();
     for f in files {
@@ -1101,7 +1148,7 @@ fn commit_partly(
         }
         contents.push((f.clone(), oxide_text::encode(&text, &format)));
     }
-    partial.commit_parts(&whole, &contents, message, options)
+    Ok((whole, contents))
 }
 
 /// A profile check failed (`RustfmtCheckinFactory.showErrorMessage`):
