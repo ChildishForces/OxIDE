@@ -59,7 +59,6 @@ impl Texts {
         let (program, args) = platform::copy(from);
         let list = serde_json::to_string(&args).map_err(|e| e.to_string())?;
         texts.args = vec![
-            "--interactive".into(),
             "--tool=oxide".into(),
             format!("--config=merge-tools.oxide.program={program:?}"),
             format!("--config=merge-tools.oxide.edit-args={list}"),
@@ -104,11 +103,26 @@ impl Jj {
         }
         let texts = Texts::new(&texts)?;
         let mut line = args.to_vec();
+        line.extend(texts.iter().map(|_| "--interactive"));
         let tool = texts.iter().flat_map(|t| &t.args);
         line.extend(tool.map(String::as_str));
         line.push("--");
         line.extend(sets.iter().map(String::as_str));
         Ok(self.run(How::Write, &line)?)
+    }
+
+    /// A file of the change `rev` made this.
+    pub(crate) fn rewrite_file(&self, rev: &str, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        let rel = self.rel(path)?;
+        let file = file(&rel);
+        let texts = Texts::new(&[(rel, bytes)])?;
+        // Against nothing: against the change before, a file that's the same
+        // in both, a conflict that came down from there, isn't taken.
+        let mut line = vec!["diffedit", "--from=root()", "--to", rev];
+        line.extend(texts.iter().flat_map(|t| &t.args).map(String::as_str));
+        line.extend(["--", &file]);
+        self.run(How::Write, &line)?;
+        Ok(())
     }
 
     /// What's given becomes a change before the current one, which stays

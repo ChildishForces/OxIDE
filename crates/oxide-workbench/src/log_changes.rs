@@ -32,6 +32,8 @@ fn rewriting(repo: &dyn Repository) -> Result<&dyn Rewriting, String> {
 pub enum ChangeOp {
     /// The changes' own ids, oldest first.
     CopyId(Vec<String>),
+    /// The Conflicts dialog, for the change's own.
+    Resolve(String),
     Edit(String),
     /// A new change on these, newest first: a merge, of several.
     StartOn(Vec<String>),
@@ -60,7 +62,8 @@ impl ChangeOp {
             | ChangeOp::Duplicate(ids)
             | ChangeOp::Reverse(ids)
             | ChangeOp::Abandon(ids) => ids.first().map(String::as_str),
-            ChangeOp::Edit(id)
+            ChangeOp::Resolve(id)
+            | ChangeOp::Edit(id)
             | ChangeOp::Describe(id)
             | ChangeOp::SquashDown(id)
             | ChangeOp::MoveBranch(id) => Some(id),
@@ -98,7 +101,7 @@ pub(crate) fn rows(selected: &[&Commit], loaded: &[Commit]) -> Vec<Row> {
         Some(_) => "New Change on This",
         None => "New Merge of These",
     };
-    vec![
+    let mut rows = vec![
         Some((
             "Copy Change ID",
             when(!ids.is_empty(), ChangeOp::CopyId(oldest_first.clone())),
@@ -146,7 +149,13 @@ pub(crate) fn rows(selected: &[&Commit], loaded: &[Commit]) -> Vec<Row> {
             "Move a Branch Here\u{2026}",
             of_one(true, ChangeOp::MoveBranch),
         )),
-    ]
+    ];
+    // Only where there are any.
+    if changes().any(|c| c.conflict) {
+        let resolve = of_one(free, ChangeOp::Resolve);
+        rows.splice(2..2, [Some(("Resolve Conflicts\u{2026}", resolve)), None]);
+    }
+    rows
 }
 
 /// What's done with some files of a change.
@@ -523,6 +532,13 @@ impl Workbench {
                     n => format!("{n} change IDs copied"),
                 });
             }
+            ChangeOp::Resolve(id) => {
+                let root = self.history_root.clone();
+                let root = root.unwrap_or_else(|| self.root_dir.clone());
+                self.save_everything(tree);
+                self.conflicts_of = Some(crate::conflicts::Kept { root, id });
+                self.list_conflicts();
+            }
             ChangeOp::Edit(id) => self.rewrite(tree, "Edit Change", move |r| r.edit(&id)),
             ChangeOp::StartOn(ids) => {
                 self.rewrite(tree, "New Change on This", move |r| r.start_on(&ids));
@@ -823,6 +839,22 @@ mod tests {
             ]
         );
         assert!(!on(&[2, 4]).contains(&"Rebase"), "one of them is fixed");
+        let mut conflicted = change("x", &["a"], false);
+        conflicted.change.as_mut().unwrap().conflict = true;
+        let titles = |picked: &[&Commit]| -> Vec<_> {
+            let rows = rows(picked, &log).into_iter().flatten();
+            rows.map(|(t, op)| (t, op.is_some())).collect()
+        };
+        assert_eq!(
+            titles(&[&conflicted])[1],
+            ("Resolve Conflicts\u{2026}", true)
+        );
+        assert!(!titles(&[&conflicted, &log[2]])[1].1, "one at a time");
+        assert!(
+            titles(&[&log[2]])
+                .iter()
+                .all(|(t, _)| !t.starts_with("Resolve"))
+        );
     }
 
     #[test]
@@ -967,5 +999,87 @@ mod tests {
         of(&mut b, FileOp::Drop, "r2");
         b.yes();
         assert_eq!(b.done(), "drop 1 files of r2");
+    }
+
+    /// A change's conflicts, from its menu: settled in it, with nothing on
+    /// disk changed.
+    #[test]
+    fn a_changes_conflicts_are_settled_in_it() {
+        use crate::merge::Side;
+        let mut b = bench("kept");
+        *b.told.kept.lock().unwrap() = Some(vec!["bin", "words.txt", "b.txt", "n.txt", "a.txt"]);
+        let disk = |b: &Bench| std::fs::read_to_string(b.wb.root_dir.join("a.txt")).unwrap();
+        let before = disk(&b);
+        let files = |b: &Bench| {
+            let d = b.wb.conflicts_dialog.as_ref();
+            d.map(|d| d.files_for_tests()).unwrap_or_default()
+        };
+        b.ask(ChangeOp::Resolve("r2".into()));
+        b.until("the dialog", |b| b.wb.conflicts_dialog.is_some());
+        assert_eq!(files(&b), ["bin", "words.txt", "b.txt", "n.txt", "a.txt"]);
+        let text = format!("{:?}", b.tree.accessibility("t"));
+        for said in [
+            "Conflicts in r2",
+            "Left: \u{201c}One\u{201d}",
+            "Accept Right",
+            "Right: Modified",
+        ] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+        // Accept Left on the file selected, Resolve simple conflicts.
+        b.wb.conflicts_dialog.as_ref().unwrap().press_for_tests(0);
+        assert_eq!(b.done(), "settle bin of r2: Ours");
+        b.until("the list again", |b| files(b).len() == 4);
+        b.wb.conflicts_dialog.as_ref().unwrap().simple_for_tests();
+        assert_eq!(b.done(), "settle words.txt of r2: \"g(a, B)\\n\"");
+        b.until("the list again", |b| files(b).len() == 3);
+        // Merge…: its tab, and back to the dialog once it's applied.
+        b.wb.conflicts_dialog.as_ref().unwrap().press_for_tests(2);
+        b.until("the merge tool", |b| !b.wb.merges.is_empty());
+        assert!(b.wb.conflicts_dialog.is_none());
+        let text = format!("{:?}", b.tree.accessibility("t"));
+        assert!(
+            text.contains("\u{201c}One\u{201d}  \u{b7}  b.txt"),
+            "{text}"
+        );
+        b.wb.merges[0].apply_for_tests(Side::Theirs);
+        assert_eq!(b.done(), "settle b.txt of r2: \"two\\n\"");
+        b.until("the dialog again", |b| files(b) == ["n.txt", "a.txt"]);
+        assert!(b.wb.merges.is_empty());
+        // With a program of the user's: what it writes.
+        #[cfg(unix)]
+        {
+            use crate::external_diff::{MERGE_ARGS, MERGE_ON, MERGE_PATH};
+            let set = |b: &mut Bench, args: &str| {
+                let values = [
+                    (MERGE_ON, serde_json::json!(true)),
+                    (MERGE_PATH, "cp".into()),
+                    (MERGE_ARGS, args.into()),
+                ];
+                for (key, value) in values {
+                    let here = crate::settings::Scope::Global;
+                    b.wb.settings.set(key, Some(value), here);
+                }
+            };
+            set(&mut b, "/dev/null %4");
+            b.wb.conflicts_dialog.as_ref().unwrap().press_for_tests(2);
+            b.until("no result", |b| {
+                b.wb.notice
+                    .as_ref()
+                    .is_some_and(|n| n.contains("no result"))
+            });
+            b.until("the dialog again", |b| files(b).len() == 2);
+            set(&mut b, "%2 %4");
+            b.wb.conflicts_dialog.as_ref().unwrap().press_for_tests(2);
+            assert_eq!(b.done(), "settle n.txt of r2: \"two\\n\"");
+            b.until("the dialog again", |b| files(b) == ["a.txt"]);
+        }
+        assert_eq!(disk(&b), before);
+        b.wb.conflicts_dialog.as_ref().unwrap().press_for_tests(1);
+        let left = usize::from(cfg!(not(unix)));
+        b.until("the last one settled", |b| files(b).len() == left);
+        // Resolve Conflicts… is about the files on disk again.
+        b.wb.open_conflicts();
+        assert_eq!(b.wb.conflicts_of, None);
     }
 }

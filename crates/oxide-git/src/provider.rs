@@ -994,6 +994,7 @@ mod tests {
             path: path.to_path_buf(),
             ours: StatusKind::Modified,
             theirs,
+            names: None,
         };
         assert_eq!(
             merging.conflicted().unwrap(),

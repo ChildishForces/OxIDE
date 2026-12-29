@@ -118,6 +118,10 @@ pub enum MergeEffect {
 pub struct MergeTab {
     pub container: WidgetId,
     pub path: PathBuf,
+    /// The change it's in, if not the files on disk.
+    pub(crate) of: Option<crate::conflicts::Kept>,
+    /// The left's and the right's titles.
+    names: [String; 2],
     left: WidgetId,
     center: WidgetId,
     right: WidgetId,
@@ -283,9 +287,11 @@ impl MergeTab {
         path: PathBuf,
         rel: &str,
         sides: Sides,
+        names: Option<[String; 2]>,
         highlight: &dyn Fn() -> oxide_editor::Highlighter,
         auto_apply: bool,
     ) -> Self {
+        let names = names.unwrap_or_else(|| ["Your version", "Their version"].map(str::to_string));
         let requests: Rc<RefCell<Requests>> = Rc::default();
         if auto_apply {
             requests.borrow_mut().non_conflicting = Some(None);
@@ -436,9 +442,9 @@ impl MergeTab {
             ..Default::default()
         };
         for t in [
-            format!("Your version  \u{b7}  {rel}"),
+            format!("{}  \u{b7}  {rel}", names[0]),
             "Result".to_string(),
-            "Their version".to_string(),
+            names[1].clone(),
         ] {
             tree.add_child(
                 header,
@@ -504,6 +510,8 @@ impl MergeTab {
         let chunks = oxide_vcs::merge::chunks(&sides.base, &sides.ours, &sides.theirs);
         let in_result = chunks.iter().map(|c| c.base.clone()).collect();
         Self {
+            of: None,
+            names,
             container,
             path,
             left,
@@ -787,6 +795,14 @@ impl MergeTab {
         None
     }
 
+    /// One side accepted whole, and applied (tests).
+    #[cfg(test)]
+    pub fn apply_for_tests(&self, side: Side) {
+        let mut r = self.requests.borrow_mut();
+        r.accept = Some(side);
+        r.apply = true;
+    }
+
     /// Compare Contents: which pair, as a diff.
     fn compare(&self, tree: &mut WidgetTree, which: usize) -> MergeEffect {
         let result = tree
@@ -794,11 +810,12 @@ impl MergeTab {
             .map(|e| e.buffer.text())
             .unwrap_or_default();
         let s = &self.sides;
+        let [ours, theirs] = [&*self.names[0], &*self.names[1]];
         let (old, new, ot, nt) = match which {
-            0 => (&s.base, &s.ours, "Base", "Your version"),
+            0 => (&s.base, &s.ours, "Base", ours),
             1 => (&s.base, &result, "Base", "Result"),
-            2 => (&s.base, &s.theirs, "Base", "Their version"),
-            _ => (&s.ours, &s.theirs, "Your version", "Their version"),
+            2 => (&s.base, &s.theirs, "Base", theirs),
+            _ => (&s.ours, &s.theirs, ours, theirs),
         };
         MergeEffect::Compare {
             path: self.path.clone(),
@@ -1202,6 +1219,7 @@ mod tests {
             PathBuf::from("/p/f.txt"),
             "f.txt",
             sides,
+            None,
             &|| Box::new(|_| Vec::new()),
             false,
         );
@@ -1264,6 +1282,7 @@ mod tests {
             PathBuf::from("/p/f.txt"),
             "f.txt",
             sides,
+            None,
             &|| Box::new(|_| Vec::new()),
             true,
         );
@@ -1380,6 +1399,7 @@ mod tests {
             PathBuf::from("/p/f.rs"),
             "f.rs",
             sides,
+            None,
             &|| Box::new(|_| Vec::new()),
             false,
         );

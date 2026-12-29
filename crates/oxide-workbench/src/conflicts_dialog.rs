@@ -29,6 +29,10 @@ pub struct Conflicted {
     pub shown: String,
     pub ours: StatusKind,
     pub theirs: StatusKind,
+    /// The change it's in, by its commit's id; `None`: the files on disk.
+    pub kept: Option<String>,
+    /// What the sides are called, where they aren't yours and theirs.
+    pub names: Option<[String; 2]>,
 }
 
 /// What a side did to a file.
@@ -73,8 +77,12 @@ pub struct ConflictsDialog {
 }
 
 fn row(f: &Conflicted, ticked: bool) -> StyledRow {
+    let [ours, theirs] = match f.names {
+        Some(_) => ["Left", "Right"],
+        None => ["Yours", "Theirs"],
+    };
     let detail = format!(
-        "    Yours: {}  \u{b7}  Theirs: {}",
+        "    {ours}: {}  \u{b7}  {theirs}: {}",
         did(f.ours),
         did(f.theirs)
     );
@@ -92,24 +100,36 @@ fn row(f: &Conflicted, ticked: bool) -> StyledRow {
 
 impl ConflictsDialog {
     pub fn show(tree: &mut WidgetTree, heading: &str, files: Vec<Conflicted>) -> Self {
+        // One change's files are all between the same two.
+        let names = files.iter().find_map(|f| f.names.clone());
+        let mut said = vec![heading.to_string()];
+        if let Some([left, right]) = &names {
+            said.extend([format!("Left: {left}"), format!("Right: {right}")]);
+        }
+        let accept = match names {
+            Some(_) => ["Accept Left", "Accept Right"],
+            None => ["Accept Yours", "Accept Theirs"],
+        };
         let shared = Rc::new(RefCell::new(Shared {
             selected: (!files.is_empty()).then_some(0),
             files,
             ..Default::default()
         }));
         let list: Rc<Cell<Option<WidgetId>>> = Rc::default();
-        let (sh, l, heading) = (shared.clone(), list.clone(), heading.to_string());
+        let (sh, l) = (shared.clone(), list.clone());
         let (overlay, choice) = Dialog::show_with(
             tree,
             "Conflicts",
             &[],
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
-                tree.add_child(
-                    body,
-                    Label::new(heading.clone())
-                        .color(oxide_ui::theme::UI_TEXT_SECONDARY)
-                        .wrap(620.0),
-                );
+                for line in &said {
+                    tree.add_child(
+                        body,
+                        Label::new(line.clone())
+                            .color(oxide_ui::theme::UI_TEXT_SECONDARY)
+                            .wrap(620.0),
+                    );
+                }
                 let frame = tree.add_child(
                     body,
                     Panel::new(Style {
@@ -162,7 +182,7 @@ impl ConflictsDialog {
                         .on_click(move |_| s6.borrow_mut().agent = true),
                 );
             })),
-            &["Accept Yours", "Accept Theirs", "Merge…", "Close"],
+            &[accept[0], accept[1], "Merge…", "Close"],
             2,
             3,
         );
@@ -316,6 +336,8 @@ mod tests {
             shown: p.into(),
             ours: StatusKind::Modified,
             theirs: StatusKind::Modified,
+            kept: None,
+            names: None,
         }
     }
 

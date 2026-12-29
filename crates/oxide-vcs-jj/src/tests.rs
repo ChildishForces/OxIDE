@@ -962,3 +962,177 @@ fn tags_are_made_and_deleted() {
     tags.delete("v1").unwrap();
     assert!(of(&b).is_empty());
 }
+
+impl Bench {
+    /// "Left" changes each file one way, "Right" another, and Right is put
+    /// on Left: every kind of conflict. "Later" is after it, and the
+    /// current change, "Now", after that.
+    fn conflicts(&self) {
+        let jj = &self.jj;
+        let log = |what: &str| self.id(what);
+        self.write("t.txt", "a\nb\nc\n");
+        self.write("del l", "x\n");
+        self.write("del r", "x\n");
+        std::fs::write(self.path("bin"), b"\0\xff\x01").unwrap();
+        jj.start_new("Base").unwrap();
+        self.write("t.txt", "a\nL\nc\n");
+        std::fs::remove_file(self.path("del l")).unwrap();
+        self.write("del r", "xL\n");
+        self.write("new", "l\n");
+        std::fs::write(self.path("bin"), b"\0\xff\x02").unwrap();
+        jj.start_new("Left \"one\"").unwrap();
+        jj.start_on(&[log("Base")]).unwrap();
+        self.write("t.txt", "a\nR\nc\n");
+        self.write("del l", "xR\n");
+        std::fs::remove_file(self.path("del r")).unwrap();
+        self.write("new", "r\n");
+        std::fs::write(self.path("bin"), b"\0\xff\x03").unwrap();
+        jj.start_new("Right").unwrap();
+        self.write("later.txt", "later\n");
+        jj.start_new("Later").unwrap();
+        jj.describe("Now").unwrap();
+        let on = Place::On(log("Left \"one\""));
+        let said = jj.rebase(&[log("Right")], Moved::WithLater, &on).unwrap();
+        // An empty one, as "Now" is, isn't counted.
+        assert_eq!(said, "2 changes have conflicts now");
+    }
+}
+
+#[test]
+#[ignore = "needs jj"]
+fn conflicts_are_settled_in_the_change_that_has_them() {
+    use StatusKind::{Added, Deleted, Modified};
+    use oxide_vcs::merge::{Conflict, Merging, Resolution, Sides};
+    let b = Bench::new("kept");
+    b.conflicts();
+    let jj = &b.jj;
+    let right = b.id("Right");
+    let of = |id: &str| jj.kept(id).unwrap();
+    let before = b.operations();
+    let kept = of(&right);
+    assert!(!kept.stops() && kept.stopped().is_none());
+    assert_eq!(kept.heading(), "Conflicts in \u{201c}Right\u{201d}");
+    let now = Merging::heading(&**jj);
+    assert!(now.contains("Now") && now.contains("before it") && now.contains("Right"));
+    let sides = ["\u{201c}Left \"one\"\u{201d}", "\u{201c}Right\u{201d}"].map(str::to_string);
+    let found = kept.conflicted().unwrap();
+    let each: Vec<_> = found
+        .iter()
+        .map(|c| (jj.rel(&c.path).unwrap(), c.ours, c.theirs))
+        .collect();
+    let want = [
+        ("bin", Modified, Modified),
+        ("del l", Deleted, Modified),
+        ("del r", Modified, Deleted),
+        ("new", Added, Added),
+        ("t.txt", Modified, Modified),
+    ];
+    assert_eq!(each, want.map(|(n, a, b)| (n.to_string(), a, b)));
+    assert!(
+        found.iter().all(|c| c.names.as_ref() == Some(&sides)),
+        "{found:?}"
+    );
+    assert_eq!(kept.names(&b.path("t.txt")), Some(sides));
+    let conflict = |name: &str| kept.conflict(&b.path(name)).unwrap();
+    let text = |base: &str, ours: &str, theirs: &str| {
+        let [base, ours, theirs] = [base, ours, theirs].map(str::to_string);
+        Conflict::Text(Sides { base, ours, theirs })
+    };
+    assert_eq!(
+        conflict("t.txt"),
+        text("a\nb\nc\n", "a\nL\nc\n", "a\nR\nc\n")
+    );
+    assert_eq!(conflict("new"), text("", "l\n", "r\n"));
+    let theirs = "xR\n".to_string();
+    assert_eq!(conflict("del l"), Conflict::DeletedByUs { theirs });
+    let ours = "xL\n".to_string();
+    assert_eq!(conflict("del r"), Conflict::DeletedByThem { ours });
+    assert_eq!(conflict("bin"), Conflict::Binary);
+    assert!(
+        kept.conflict(&b.path("a.txt"))
+            .unwrap_err()
+            .contains("isn't in conflict")
+    );
+    assert_eq!(b.operations(), before, "reading adds nothing");
+
+    // Settled there, by the id it had before each.
+    kept.settle_with(&b.path("t.txt"), "a\nboth\nc\n").unwrap();
+    kept.settle_with(&b.path("new"), "").unwrap();
+    kept.settle(&b.path("bin"), Resolution::Theirs).unwrap();
+    kept.settle(&b.path("del l"), Resolution::Delete).unwrap();
+    kept.settle(&b.path("del r"), Resolution::Ours).unwrap();
+    assert_eq!(kept.conflicted().unwrap(), []);
+    assert_eq!(
+        b.text("t.txt", &b.id("Right")),
+        Content::Text("a\nboth\nc\n".into())
+    );
+    assert_eq!(b.text("new", &b.id("Right")), Content::Text(String::new()));
+    assert_eq!(b.text("del l", &b.id("Right")), Content::Missing);
+    assert_eq!(
+        b.text("del r", &b.id("Right")),
+        Content::Text("xL\n".into())
+    );
+    // The changes after it, and the files, have the result.
+    assert!(!b.change_of("Now").conflict && b.change_of("Now").current);
+    assert_eq!(jj.conflicted().unwrap(), []);
+    assert_eq!(
+        std::fs::read_to_string(b.path("t.txt")).unwrap(),
+        "a\nboth\nc\n"
+    );
+    assert_eq!(std::fs::read(b.path("bin")).unwrap(), b"\0\xff\x03");
+    assert!(!b.path("del l").exists());
+}
+
+#[test]
+#[ignore = "needs jj"]
+fn conflicts_are_settled_in_the_files_on_disk() {
+    use oxide_vcs::merge::{Conflict, Merging, Resolution};
+    let b = Bench::new("ondisk");
+    b.conflicts();
+    let jj = &b.jj;
+    // Come down from the change before, and shown all the same.
+    let all = ["bin", "del l", "del r", "new", "t.txt"];
+    assert_eq!(
+        b.files(),
+        all.map(|f| (f.to_string(), StatusKind::Conflicted))
+    );
+    let file = b.path("t.txt");
+    assert!(jj.mark_resolved(&file).unwrap_err().contains("markers"));
+    // As the merge tool does: written, then said to be settled.
+    b.write("t.txt", "a\nmine\nc\n");
+    jj.mark_resolved(&file).unwrap();
+    jj.settle(&b.path("del l"), Resolution::Theirs).unwrap();
+    assert_eq!(std::fs::read_to_string(b.path("del l")).unwrap(), "xR\n");
+    jj.settle(&b.path("del r"), Resolution::Delete).unwrap();
+    assert!(!b.path("del r").exists());
+    let left = jj.conflicted().unwrap();
+    let left: Vec<String> = left.iter().map(|c| jj.rel(&c.path).unwrap()).collect();
+    assert_eq!(left, ["bin", "new"]);
+    jj.settle_with(&b.path("new"), "both\n").unwrap();
+    jj.settle(&b.path("bin"), Resolution::Ours).unwrap();
+    assert_eq!(jj.conflicted().unwrap(), []);
+    // The change it began in has it still.
+    assert!(!b.change_of("Now").conflict && b.change_of("Right").conflict);
+    // One in between, which has it from the change before.
+    let later = b.id("Later");
+    let later = jj.kept(&later).unwrap();
+    later.settle_with(&b.path("new"), "later\n").unwrap();
+    let left = later.conflicted().unwrap();
+    assert!(left.len() == 4 && left.iter().all(|c| c.path != b.path("new")));
+
+    // A merge of three has three sides.
+    let mut ids = Vec::new();
+    let start = b.id("Start");
+    for side in ["one", "two", "three"] {
+        jj.start_on(std::slice::from_ref(&start)).unwrap();
+        b.write("a.txt", &format!("{side}\n"));
+        jj.describe(side).unwrap();
+        ids.push(b.id(side));
+    }
+    jj.start_on(&ids).unwrap();
+    let file = b.path("a.txt");
+    assert_eq!(jj.conflict(&file).unwrap(), Conflict::Many(3));
+    assert!(jj.settle(&file, Resolution::Ours).is_err());
+    jj.settle_with(&file, "all\n").unwrap();
+    assert_eq!(jj.conflicted().unwrap(), []);
+}

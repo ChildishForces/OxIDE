@@ -57,6 +57,7 @@ mod companion_preview;
 mod completion;
 pub mod components;
 pub mod components_page;
+mod conflicts;
 mod conflicts_dialog;
 pub mod consent;
 pub mod console;
@@ -2093,54 +2094,6 @@ fn changed_items(
     Ok(files.into_iter().map(item).collect())
 }
 
-/// The conflicts of the repository a listed file is in.
-fn merging_in<'a>(
-    repos: &'a [std::sync::Arc<dyn oxide_vcs::Repository>],
-    file: &conflicts_dialog::Conflicted,
-) -> Result<&'a dyn oxide_vcs::merge::Merging, String> {
-    let repo = repos.iter().find(|r| r.root() == file.root);
-    git::merging(&**repo.ok_or("Its repository is gone")?)
-}
-
-/// Every root's conflicted files (S16), another root's shown with its
-/// folder, and what stopped: the first root with conflicts' heading.
-fn conflicts_everywhere(
-    repos: &[std::sync::Arc<dyn oxide_vcs::Repository>],
-) -> Result<(String, Vec<conflicts_dialog::Conflicted>), String> {
-    let primary = repos.first().ok_or("Not in a Git repository")?;
-    let mut all = Vec::new();
-    let mut heading = None;
-    for repo in repos {
-        // A system without merges has no conflicts.
-        let Some(merging) = repo.merging() else {
-            continue;
-        };
-        let found = merging.conflicted()?;
-        if found.is_empty() {
-            continue;
-        }
-        heading.get_or_insert_with(|| merging.heading());
-        let root = repo.root();
-        let prefix = (root != primary.root()).then(|| {
-            let from = root.strip_prefix(primary.root()).unwrap_or(root);
-            format!("{}/", from.display())
-        });
-        let prefix = prefix.unwrap_or_default();
-        all.extend(found.into_iter().map(|f| conflicts_dialog::Conflicted {
-            shown: format!(
-                "{prefix}{}",
-                f.path.strip_prefix(root).unwrap_or(&f.path).display()
-            ),
-            root: root.to_path_buf(),
-            path: f.path,
-            ours: f.ours,
-            theirs: f.theirs,
-        }));
-    }
-    let heading = heading.or_else(|| primary.merging().map(|m| m.heading()));
-    Ok((heading.unwrap_or_default(), all))
-}
-
 fn first_line(s: &str) -> &str {
     s.lines()
         .find(|l| !l.trim().is_empty())
@@ -2177,6 +2130,8 @@ enum BranchAnswer {
 /// A conflict being asked about (D-310).
 struct Resolution {
     path: PathBuf,
+    /// The change it's in, if not the files on disk.
+    of: Option<conflicts::Kept>,
     overlay: WidgetId,
     choice: Rc<std::cell::Cell<Option<usize>>>,
     how: [Option<oxide_vcs::merge::Resolution>; 3],
@@ -2194,11 +2149,6 @@ type SelectedDestination = (run_configs::Destinations, Vec<(String, String)>, St
 /// what's come back.
 /// Import an LCOV Report's file, as the action the chosen file comes back
 /// as (S14).
-/// What Resolve with an agent asks (the Conflicts dialog, S19).
-const CONFLICT_PROMPT: &str = "These files have merge conflicts. Resolve each conflict \
-(the <<<<<<<, ======= and >>>>>>> markers), keeping what both sides meant to do, then \
-remove the markers. Don't stage or commit anything.";
-
 const IMPORT_COVERAGE_PREFIX: &str = "coverage.import:";
 
 /// Show Coverage Data's rows (S14): a suite (shown alone, or added to
@@ -3198,6 +3148,9 @@ pub struct Workbench {
     /// The focus was in the Terminal last frame (S21: save on switching).
     terminal_focused: bool,
     conflicts_return: bool,
+    /// The change whose conflicts were listed last; `None`: the files on
+    /// disk's.
+    conflicts_of: Option<conflicts::Kept>,
     /// Update Project's dialog (S15), open.
     update_dialog: Option<git_op_dialog::UpdateDialog>,
     /// Each branch's workspace (S15, Restore workspace when switching
@@ -5485,6 +5438,7 @@ impl Workbench {
             batch_exit: None,
             editorconfig: RefCell::default(),
             conflicts_return: false,
+            conflicts_of: None,
             update_infos: Vec::new(),
             deleted_branches: Vec::new(),
             branch_contexts: Default::default(),
@@ -11149,7 +11103,7 @@ impl Workbench {
                         base: read(&files[2]),
                     };
                     self.cli_merges.insert(output.clone());
-                    self.open_merge(tree, output.clone(), sides);
+                    self.open_merge(tree, output.clone(), None, sides, None);
                     if let Some(token) = wait {
                         let title = output.with_file_name(format!("Merge: {}", name(&output)));
                         self.wait_on(vec![title], token);
@@ -27059,6 +27013,19 @@ impl Workbench {
                     }
                 }
                 git::Done::UrlSource(r) => self.url_source_arrived(tree, r),
+                git::Done::MergedOutside(path, r) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    self.notice = Some(match r {
+                        Ok(true) => format!("The merge tool settled {name}"),
+                        Ok(false) => {
+                            format!("The merge tool wrote no result: {name} is still in conflict")
+                        }
+                        Err(e) => format!("Can't settle {name}: {}", first_line(&e)),
+                    });
+                    if self.conflicts_return {
+                        self.list_conflicts();
+                    }
+                }
                 git::Done::ExternalMerge(path, r) => {
                     let name = path
                         .file_name()
@@ -27415,7 +27382,12 @@ impl Workbench {
                     }
                     self.git.refresh();
                 }
-                git::Done::Merge { path, conflict } => match conflict {
+                git::Done::Merge {
+                    path,
+                    of,
+                    names,
+                    conflict,
+                } => match conflict {
                     Ok(oxide_vcs::merge::Conflict::Text(sides)) => {
                         // An external merge tool (S21), waited for on a
                         // worker.
@@ -27424,15 +27396,37 @@ impl Workbench {
                                 "Waiting for the merge tool to finish {}…",
                                 path.file_name().unwrap_or_default().to_string_lossy()
                             ));
+                            if let Some(of) = of {
+                                let root = of.root.clone();
+                                self.git.spawn_repo(&root, move |repo| {
+                                    let r =
+                                        conflicts::merge_outside(repo, &of, &tool, &path, &sides);
+                                    git::Done::MergedOutside(path, r)
+                                });
+                                continue;
+                            }
                             self.git.spawn_free(move || {
                                 let r = external_diff::run_merge(&tool, &path, &sides);
                                 git::Done::ExternalMerge(path, r)
                             });
                         } else {
-                            self.open_merge(tree, path, sides)
+                            self.open_merge(tree, path, of, sides, names)
                         }
                     }
-                    Ok(other) => self.ask_resolution(tree, path, &other),
+                    Ok(oxide_vcs::merge::Conflict::Many(n)) => {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        let sides = format!("{name} has {n} sides, more than can be shown");
+                        self.notice = Some(match of {
+                            Some(_) => format!(
+                                "{sides}: edit the change, then settle it between the file's markers"
+                            ),
+                            None => format!("{sides}: settle it between the file's markers"),
+                        });
+                        if of.is_none() && self.open(tree, &path).is_ok() {
+                            self.focus_editor(tree);
+                        }
+                    }
+                    Ok(other) => self.ask_resolution(tree, path, of, names, &other),
                     Err(e) => {
                         self.notice = Some(format!(
                             "Can't merge {}: {}",
@@ -27914,9 +27908,10 @@ impl Workbench {
                         .as_ref()
                         .err()
                         .is_some_and(|e| self.says_conflicts(e))
-                        || (title == "Resolve Conflict" && self.conflicts_return)
                     {
                         self.open_conflicts();
+                    } else if title == "Resolve Conflict" && self.conflicts_return {
+                        self.list_conflicts();
                     }
                     // Push's Define remote (S15): on to the push.
                     if title == "Define Remote"
@@ -28334,12 +28329,18 @@ impl Workbench {
     /// are read off the UI thread, then the tab opens (or the open one
     /// comes forward).
     pub fn show_merge(&mut self, tree: &mut WidgetTree, path: &Path) {
-        if let Some(m) = self.merges.iter().find(|m| m.path == path) {
+        self.show_merge_of(tree, path, None);
+    }
+
+    /// The same, for a file of the change `of`.
+    fn show_merge_of(&mut self, tree: &mut WidgetTree, path: &Path, of: Option<conflicts::Kept>) {
+        let open = |m: &&merge::MergeTab| m.path == path && m.of == of;
+        if let Some(m) = self.merges.iter().find(open) {
             let c = m.container;
             self.select_tab(tree, c);
             return;
         }
-        self.git.merge_sides(path);
+        self.git.merge_sides(path, of);
     }
 
     /// A conflict with no lines to merge (D-310): one side deleted the
@@ -28348,6 +28349,8 @@ impl Workbench {
         &mut self,
         tree: &mut WidgetTree,
         path: PathBuf,
+        of: Option<conflicts::Kept>,
+        names: Option<[String; 2]>,
         conflict: &oxide_vcs::merge::Conflict,
     ) {
         use oxide_vcs::merge::{Conflict, Resolution as R};
@@ -28357,16 +28360,27 @@ impl Workbench {
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let named = names.is_some();
+        let [ours, theirs] = names.unwrap_or_else(|| ["your branch", "theirs"].map(str::to_string));
+        let at = if named { "in" } else { "on" };
         let (message, buttons, how): (String, [&str; 3], [Option<R>; 3]) = match conflict {
             Conflict::DeletedByUs { .. } => (
-                format!("'{name}' was deleted on your branch and changed on theirs."),
+                format!("'{name}' was deleted {at} {ours} and changed {at} {theirs}."),
                 ["Keep Modified", "Delete", "Cancel"],
                 [Some(R::Theirs), Some(R::Delete), None],
             ),
             Conflict::DeletedByThem { .. } => (
-                format!("'{name}' was changed on your branch and deleted on theirs."),
+                format!("'{name}' was changed {at} {ours} and deleted {at} {theirs}."),
                 ["Keep Modified", "Delete", "Cancel"],
                 [Some(R::Ours), Some(R::Delete), None],
+            ),
+            _ if named => (
+                format!(
+                    "'{name}' is binary: its lines can't be merged. \
+                     On the left is {ours}, on the right {theirs}."
+                ),
+                ["Accept Left", "Accept Right", "Cancel"],
+                [Some(R::Ours), Some(R::Theirs), None],
             ),
             _ => (
                 format!("'{name}' is binary: its lines can't be merged."),
@@ -28384,6 +28398,7 @@ impl Workbench {
         );
         self.resolution = Some(Resolution {
             path,
+            of,
             overlay,
             choice,
             how,
@@ -28401,16 +28416,34 @@ impl Workbench {
             // What's open of it goes with it (kept: reloaded from disk).
             self.save_everything(tree);
             let path = r.path;
-            let file = path.clone();
-            self.git.run_merging(&path, "Resolve Conflict", move |m| {
-                m.settle(&file, how).map(|()| String::new())
-            });
+            self.settle(&path.clone(), r.of, move |m| m.settle(&path, how));
         }
         self.focus_editor(tree);
     }
 
-    fn open_merge(&mut self, tree: &mut WidgetTree, path: PathBuf, sides: oxide_vcs::merge::Sides) {
-        if self.merges.iter().any(|m| m.path == path) {
+    /// Settle a file's conflict, off the UI thread.
+    fn settle(
+        &mut self,
+        path: &Path,
+        of: Option<conflicts::Kept>,
+        op: impl FnOnce(&dyn oxide_vcs::merge::Merging) -> Result<(), String> + Send + 'static,
+    ) {
+        let at = of.as_ref().map_or(path, |of| &of.root).to_path_buf();
+        self.git.run_repo(&at, "Resolve Conflict", move |repo| {
+            conflicts::with(repo, of.as_ref().map(|of| of.id.as_str()), op)?;
+            Ok(String::new())
+        });
+    }
+
+    fn open_merge(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: PathBuf,
+        of: Option<conflicts::Kept>,
+        sides: oxide_vcs::merge::Sides,
+        names: Option<[String; 2]>,
+    ) {
+        if self.merges.iter().any(|m| m.path == path && m.of == of) {
             return;
         }
         let rel = path
@@ -28421,7 +28454,10 @@ impl Workbench {
         let hl = &self.highlighter_for;
         let p = path.clone();
         let auto = self.settings.bool("merge.auto_apply_non_conflicting");
-        let tab = merge::MergeTab::new(tree, path.clone(), &rel, sides, &|| hl(&p), auto);
+        let highlight = || hl(&p);
+        let mut tab =
+            merge::MergeTab::new(tree, path.clone(), &rel, sides, names, &highlight, auto);
+        tab.of = of;
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -28440,6 +28476,16 @@ impl Workbench {
         path: PathBuf,
         text: String,
     ) {
+        let tab = self.merges.iter().find(|m| m.container == container);
+        if let Some(of) = tab.and_then(|m| m.of.clone()) {
+            // The files on disk may be part of what it's put under.
+            self.save_everything(tree);
+            let file = path.clone();
+            self.settle(&path, Some(of), move |m| m.settle_with(&file, &text));
+            self.close_tab(tree, container);
+            self.merges.retain(|m| m.container != container);
+            return;
+        }
         let open = self
             .all_docs()
             .into_iter()
@@ -28462,9 +28508,7 @@ impl Workbench {
         // (git's mergetool does that).
         if !self.cli_merges.remove(&path) {
             let file = path.clone();
-            self.git.run_merging(&path, "Resolve Conflict", move |m| {
-                m.mark_resolved(&file).map(|()| String::new())
-            });
+            self.settle(&path, None, move |m| m.mark_resolved(&file));
         }
         self.close_tab(tree, container);
         self.merges.retain(|m| m.container != container);
@@ -33795,9 +33839,16 @@ impl Workbench {
     /// The Conflicts dialog (S15): the files in conflict read, then shown
     /// (or "No conflicts to resolve").
     fn open_conflicts(&mut self) {
+        self.conflicts_of = None;
+        self.list_conflicts();
+    }
+
+    /// The dialog again, for whose conflicts it was.
+    fn list_conflicts(&mut self) {
         let repos = self.git.repositories();
+        let of = self.conflicts_of.clone();
         self.git.spawn_primary(move |_| git::Done::Conflicts {
-            result: conflicts_everywhere(&repos),
+            result: conflicts::list(&repos, of.as_ref()),
             open: true,
             note: None,
         });
@@ -33888,8 +33939,9 @@ impl Workbench {
         }
         let repos = self.git.repositories();
         let all = repos.clone();
+        let of = self.conflicts_of.clone();
         let relist = move |note: Option<String>| git::Done::Conflicts {
-            result: conflicts_everywhere(&all),
+            result: conflicts::list(&all, of.as_ref()),
             open: false,
             note,
         };
@@ -33907,9 +33959,8 @@ impl Workbench {
                                 (_, true) => Resolution::Ours,
                                 (_, false) => Resolution::Theirs,
                             };
-                            if let Err(e) =
-                                merging_in(&repos, f).and_then(|m| m.settle(&f.path, how))
-                            {
+                            let settled = conflicts::of_file(&repos, f, |m| m.settle(&f.path, how));
+                            if let Err(e) = settled {
                                 errors.push(format!("{}: {}", f.shown, first_line(&e)));
                             }
                         }
@@ -33921,29 +33972,30 @@ impl Workbench {
                 ConflictsAsk::Merge(f) => {
                     self.conflicts_dialog = None;
                     self.conflicts_return = true;
-                    self.show_merge(tree, &f.path);
+                    let of = f.kept.map(|id| conflicts::Kept { root: f.root, id });
+                    self.show_merge_of(tree, &f.path, of);
                 }
                 ConflictsAsk::ResolveSimple => {
                     self.save_everything(tree);
                     let (relist, repos) = (relist.clone(), repos.clone());
+                    let of = self.conflicts_of.clone();
                     self.git.spawn_primary(move |_| {
                         let mut n = 0;
-                        let all = conflicts_everywhere(&repos)
+                        let all = conflicts::list(&repos, of.as_ref())
                             .map(|(_, c)| c)
                             .unwrap_or_default();
                         for f in all {
-                            let Ok(merging) = merging_in(&repos, &f) else {
-                                continue;
-                            };
-                            let Ok(Conflict::Text(sides)) = merging.conflict(&f.path) else {
-                                continue;
-                            };
-                            if let Some(text) = resolve_file(&sides)
-                                && std::fs::write(&f.path, text).is_ok()
-                                && merging.mark_resolved(&f.path).is_ok()
-                            {
-                                n += 1;
-                            }
+                            let settled = conflicts::of_file(&repos, &f, |m| {
+                                let Conflict::Text(sides) = m.conflict(&f.path)? else {
+                                    return Ok(false);
+                                };
+                                let Some(text) = resolve_file(&sides) else {
+                                    return Ok(false);
+                                };
+                                m.settle_with(&f.path, &text)?;
+                                Ok(true)
+                            });
+                            n += usize::from(settled == Ok(true));
                         }
                         let note = match n {
                             0 => "No simple conflicts to resolve".to_string(),
@@ -33961,7 +34013,8 @@ impl Workbench {
                         .iter()
                         .map(|f| agents::Attachment::File(f.path.clone()))
                         .collect();
-                    for e in self.agents.ask_in_chat(tree, all, CONFLICT_PROMPT) {
+                    let prompt = conflicts::prompt(self.conflicts_of.as_ref());
+                    for e in self.agents.ask_in_chat(tree, all, &prompt) {
                         self.agent_effect(tree, e);
                     }
                 }
@@ -34190,7 +34243,7 @@ impl Workbench {
                         .err()
                         .map(|e| format!("Can't mark it resolved: {e}"));
                     git::Done::Conflicts {
-                        result: conflicts_everywhere(&repos),
+                        result: conflicts::list(&repos, None),
                         open: false,
                         note,
                     }

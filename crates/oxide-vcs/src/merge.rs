@@ -237,6 +237,9 @@ pub enum Conflict {
         ours: String,
     },
     Binary,
+    /// More than two sides, this many: only what's in the file itself, with
+    /// markers, shows them all.
+    Many(usize),
 }
 
 /// How a conflict without lines to merge is settled.
@@ -258,6 +261,9 @@ pub struct Conflicted {
     pub path: PathBuf,
     pub ours: StatusKind,
     pub theirs: StatusKind,
+    /// What the sides are called, where "yours" and "theirs" don't say
+    /// ([`Merging::names`]).
+    pub names: Option<[String; 2]>,
 }
 
 /// Operations that stop on conflicts, and what settles them
@@ -268,6 +274,18 @@ pub trait Merging {
     /// The operation stopped part way, if any. Asked on the UI thread too:
     /// from what's on disk, with no process run.
     fn stopped(&self) -> Option<Operation>;
+
+    /// Whether its operations can stop part way at all. Where they can't,
+    /// conflicts are kept in the commits that have them ([`Merging::kept`]).
+    fn stops(&self) -> bool {
+        true
+    }
+
+    /// The conflicts kept in commit `id`, if the system keeps them in
+    /// commits; these are those of the files on disk.
+    fn kept(&self, _id: &str) -> Option<Box<dyn Merging + '_>> {
+        None
+    }
 
     /// What stopped, for a heading: "Merging branch feature into branch
     /// main".
@@ -280,11 +298,23 @@ pub trait Merging {
     /// The files in conflict, sorted by path.
     fn conflicted(&self) -> Result<Vec<Conflicted>, String>;
 
+    /// What a file's two sides are called ("“Sort notes by name”"), where
+    /// neither is simply yours or theirs.
+    fn names(&self, _path: &Path) -> Option<[String; 2]> {
+        None
+    }
+
     /// A file's conflict; an error if it isn't in one.
     fn conflict(&self, path: &Path) -> Result<Conflict, String>;
 
     /// Settle a file's conflict with a whole side, or without the file.
     fn settle(&self, path: &Path, how: Resolution) -> Result<(), String>;
+
+    /// Settle a file's conflict with this text.
+    fn settle_with(&self, path: &Path, text: &str) -> Result<(), String> {
+        std::fs::write(path, text).map_err(|e| format!("Can't write {}: {e}", path.display()))?;
+        self.mark_resolved(path)
+    }
 
     /// A file is resolved as it is on disk.
     fn mark_resolved(&self, path: &Path) -> Result<(), String>;

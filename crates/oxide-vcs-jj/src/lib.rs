@@ -16,6 +16,7 @@ mod blame;
 mod bookmarks;
 mod change;
 mod cli;
+mod merging;
 mod remote;
 mod rewriting;
 
@@ -48,6 +49,10 @@ const BEFORE: &str = "first_parent(@) ~ root()";
 const COMMIT: &str = r#""id"=>commit_id,"parents"=>parents.map(|c| c.commit_id()),"name"=>author.name(),"email"=>author.email(),"time"=>author.timestamp().format("%s %z"),"text"=>description,"now"=>current_working_copy,"change"=>change_id,"fixed"=>immutable,"conflict"=>conflict,"empty"=>if(parents.len()>1,false,empty),"divergent"=>divergent"#;
 /// A changed file, in one.
 const FILE: &str = r#"json({"path"=>path,"from"=>source.path(),"status"=>status,"conflict"=>target.conflict()})++"\n""#;
+
+/// The current change's files: [`FILE`] for each it changes, and those in
+/// conflict, which may have come so from the change before.
+const STATUS: &str = r#"self.diff().files().map(|e| json({"path"=>e.path(),"from"=>e.source().path(),"status"=>e.status(),"conflict"=>e.target().conflict()})++"\n").join("")++conflicted_files.map(|f| json({"path"=>f.path(),"conflict"=>true})++"\n").join("")"#;
 
 /// jj, as one of the workbench's version control systems.
 pub struct JjVcs;
@@ -513,7 +518,7 @@ impl Repository for Jj {
     /// the second only of the change before, which doesn't move as files
     /// are saved.
     fn status(&self, _changed: &Changed) -> Result<Status, String> {
-        let files = self.run(How::Fresh, &["diff", "-T", FILE])?;
+        let files = self.run(How::Fresh, &["log", "--no-graph", "-r", "@", "-T", STATUS])?;
         Ok(Status {
             current: self.before()?,
             files: changes(&self.root, &json(&files)?),
@@ -656,6 +661,10 @@ impl Repository for Jj {
     }
 
     fn working_change(&self) -> Option<&dyn WorkingChange> {
+        Some(self)
+    }
+
+    fn merging(&self) -> Option<&dyn oxide_vcs::merge::Merging> {
         Some(self)
     }
 

@@ -295,6 +295,9 @@ pub enum Done {
     /// The external merge tool ended (S21): the file, and whether it
     /// ended well.
     ExternalMerge(PathBuf, Result<bool, String>),
+    /// It ended for a change's file, which its result settled; `false`: it
+    /// wrote none.
+    MergedOutside(PathBuf, Result<bool, String>),
     /// A share's link, or why it failed (S21: Share in Playground).
     Shared(Result<String, String>),
     /// Check Connection's answer (S21: HTTP Proxy).
@@ -627,6 +630,10 @@ pub enum Done {
     /// no lines to merge (D-310).
     Merge {
         path: PathBuf,
+        /// The change it's in, if not the files on disk.
+        of: Option<crate::conflicts::Kept>,
+        /// Its sides' names ([`Merging::names`]).
+        names: Option<[String; 2]>,
         conflict: Result<oxide_vcs::merge::Conflict, String>,
     },
 }
@@ -1794,13 +1801,24 @@ impl Git {
         self.root_branches.get(root)?.current.clone()
     }
 
-    /// Ask for a conflicted file's three versions (D-308), off the UI
-    /// thread.
-    pub fn merge_sides(&mut self, path: &Path) {
+    /// Ask for a conflicted file's three versions (D-308), on disk or in
+    /// the change `of`, off the UI thread.
+    pub fn merge_sides(&mut self, path: &Path, of: Option<crate::conflicts::Kept>) {
         let file = path.to_path_buf();
-        self.spawn_repo(path, move |repo| Done::Merge {
-            conflict: merging(repo).and_then(|m| m.conflict(&file)),
-            path: file,
+        let at = of.as_ref().map_or(path, |of| &of.root).to_path_buf();
+        self.spawn_repo(&at, move |repo| {
+            let kept = of.as_ref().map(|of| of.id.as_str());
+            let mut names = None;
+            let conflict = crate::conflicts::with(repo, kept, |m| {
+                names = m.names(&file);
+                m.conflict(&file)
+            });
+            Done::Merge {
+                path: file,
+                of,
+                names,
+                conflict,
+            }
         });
     }
 
@@ -2348,6 +2366,9 @@ pub(crate) mod tests {
         pub(crate) files: std::sync::Mutex<Vec<(&'static str, StatusKind)>>,
         /// What was done with the change.
         pub(crate) steps: std::sync::Mutex<Vec<String>>,
+        /// The files change `r2` has in conflict; `None` for a system that
+        /// has none.
+        pub(crate) kept: std::sync::Mutex<Option<Vec<&'static str>>>,
     }
 
     /// A [`Told`] repository at `root`, at its revision `r1`.
@@ -2362,6 +2383,7 @@ pub(crate) mod tests {
             change: Default::default(),
             files: Default::default(),
             steps: Default::default(),
+            kept: Default::default(),
         })
     }
 
@@ -2541,6 +2563,11 @@ pub(crate) mod tests {
             Some(self)
         }
 
+        fn merging(&self) -> Option<&dyn Merging> {
+            let has = self.kept.lock().unwrap().is_some();
+            has.then_some(self as _)
+        }
+
         fn locks(&self) -> Option<&dyn oxide_vcs::locks::Locks> {
             let has = self.locked.lock().unwrap().is_some();
             has.then_some(self as _)
@@ -2569,6 +2596,135 @@ pub(crate) mod tests {
     }
 
     /// Only told.
+    /// None on disk, and `r2`'s: `words.txt`, which merges word by word,
+    /// `bin`, and any other, which doesn't.
+    impl Merging for Told {
+        fn stopped(&self) -> Option<oxide_vcs::Operation> {
+            None
+        }
+
+        fn stops(&self) -> bool {
+            false
+        }
+
+        fn kept(&self, id: &str) -> Option<Box<dyn Merging + '_>> {
+            Some(Box::new(ToldKept(self, id.to_string())))
+        }
+
+        fn heading(&self) -> String {
+            String::new()
+        }
+
+        fn says_conflicts(&self, _said: &str) -> bool {
+            false
+        }
+
+        fn conflicted(&self) -> Result<Vec<oxide_vcs::merge::Conflicted>, String> {
+            Ok(Vec::new())
+        }
+
+        fn conflict(&self, _path: &Path) -> Result<oxide_vcs::merge::Conflict, String> {
+            Err("not in conflict".into())
+        }
+
+        fn settle(&self, _path: &Path, _how: oxide_vcs::merge::Resolution) -> Result<(), String> {
+            Err("not in conflict".into())
+        }
+
+        fn mark_resolved(&self, _path: &Path) -> Result<(), String> {
+            Err("not in conflict".into())
+        }
+
+        fn resume(&self, _operation: oxide_vcs::Operation) -> Result<String, String> {
+            Err("nothing stopped".into())
+        }
+
+        fn abort(&self, _operation: oxide_vcs::Operation) -> Result<String, String> {
+            Err("nothing stopped".into())
+        }
+    }
+
+    struct ToldKept<'a>(&'a Told, String);
+
+    impl ToldKept<'_> {
+        fn settled(&self, path: &Path, how: &str) -> Result<(), String> {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let mut kept = self.0.kept.lock().unwrap();
+            let files = kept.as_mut().unwrap();
+            let at = files.iter().position(|f| **f == name);
+            files.remove(at.ok_or("not in conflict")?);
+            self.0.step(format!("settle {name} of {}: {how}", self.1))?;
+            Ok(())
+        }
+    }
+
+    impl Merging for ToldKept<'_> {
+        fn stopped(&self) -> Option<oxide_vcs::Operation> {
+            None
+        }
+
+        fn stops(&self) -> bool {
+            false
+        }
+
+        fn heading(&self) -> String {
+            format!("Conflicts in {}", self.1)
+        }
+
+        fn says_conflicts(&self, _said: &str) -> bool {
+            false
+        }
+
+        fn conflicted(&self) -> Result<Vec<oxide_vcs::merge::Conflicted>, String> {
+            let files = self.0.kept.lock().unwrap().clone().unwrap();
+            let files = files.into_iter().filter(|_| self.1 == "r2");
+            let each = files.map(|name| oxide_vcs::merge::Conflicted {
+                path: self.0.root.join(name),
+                ours: StatusKind::Modified,
+                theirs: StatusKind::Modified,
+                names: self.names(Path::new(name)),
+            });
+            Ok(each.collect())
+        }
+
+        fn names(&self, _path: &Path) -> Option<[String; 2]> {
+            Some(["\u{201c}One\u{201d}", "\u{201c}Two\u{201d}"].map(str::to_string))
+        }
+
+        fn conflict(&self, path: &Path) -> Result<oxide_vcs::merge::Conflict, String> {
+            use oxide_vcs::merge::{Conflict, Sides};
+            if path.ends_with("bin") {
+                return Ok(Conflict::Binary);
+            }
+            let [base, ours, theirs] = match path.ends_with("words.txt") {
+                true => ["f(a, b)\n", "g(a, b)\n", "f(a, B)\n"],
+                false => ["b\n", "one\n", "two\n"],
+            }
+            .map(str::to_string);
+            Ok(Conflict::Text(Sides { base, ours, theirs }))
+        }
+
+        fn settle(&self, path: &Path, how: oxide_vcs::merge::Resolution) -> Result<(), String> {
+            self.settled(path, &format!("{how:?}"))
+        }
+
+        fn settle_with(&self, path: &Path, text: &str) -> Result<(), String> {
+            self.settled(path, &format!("{text:?}"))
+        }
+
+        fn mark_resolved(&self, _path: &Path) -> Result<(), String> {
+            Err("not on disk".into())
+        }
+
+        fn resume(&self, _operation: oxide_vcs::Operation) -> Result<String, String> {
+            Err("nothing stopped".into())
+        }
+
+        fn abort(&self, _operation: oxide_vcs::Operation) -> Result<String, String> {
+            Err("nothing stopped".into())
+        }
+    }
+
     impl oxide_vcs::Rewriting for Told {
         fn reword(&self, id: &str, description: &str) -> Result<String, String> {
             self.step(format!("reword {id} {description:?}"))
@@ -2743,6 +2899,7 @@ pub(crate) mod tests {
     #[test]
     fn answers_a_system_neednt_give() {
         let told = Told {
+            kept: Default::default(),
             root: "/p".into(),
             told: Default::default(),
             current: std::sync::Mutex::new("r2"),
