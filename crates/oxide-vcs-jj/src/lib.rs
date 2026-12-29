@@ -75,6 +75,10 @@ impl System for JjVcs {
         NAME
     }
 
+    fn about(&self) -> &'static str {
+        "Every edit is in a change, conflicts can wait, and anything can be undone."
+    }
+
     fn folder(&self) -> &'static str {
         FOLDER
     }

@@ -3,6 +3,7 @@
 mod avatar;
 mod basic;
 mod button;
+mod cards;
 mod color_picker;
 pub mod context_menu;
 mod dialog;
@@ -47,9 +48,10 @@ pub use basic::{
     Callback, Hairline, Label, Panel, PanelDrag, PanelDragCallback, Spinner, ui_style,
 };
 pub use button::{Button, ButtonSize};
+pub use cards::{CARD_ROW, Card, CardRow, IconBadge, Lead, Pill, Tag};
 pub use color_picker::{ColorPicker, ColorWell, OnColor};
 pub use context_menu::{ContextMenu, MenuEntry, MenuRow};
-pub use dialog::{Dialog, DialogContent};
+pub use dialog::{Dialog, DialogContent, DialogHeader};
 pub use disclosure::{DISCLOSURE_ROW, Disclosure};
 pub use doc_popup::{
     CodeStyler, DiagramRenderer, DocImage, DocLook, DocPopup, DocRow, DocRowKind, DocSelection,

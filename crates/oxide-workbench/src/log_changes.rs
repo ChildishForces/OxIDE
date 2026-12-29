@@ -4,20 +4,14 @@
 //! rewritten one go along, and what conflicts keeps its conflict, so
 //! nothing stops part way, unlike Git's (`history_op`).
 
-use std::cell::Cell;
 use std::path::PathBuf;
-use std::rc::Rc;
 
-use oxide_ui::hstack;
-use oxide_ui::kit::view::{
-    self, Component, State, View, ViewCx, ViewExt, label, picker, text_field,
-};
-use oxide_ui::kit::widgets::Dialog;
-use oxide_ui::kit::{WidgetId, WidgetTree};
-use oxide_ui::vstack;
-use oxide_vcs::{Commit, Moved, NewBranch, Place, Ref, RefKind, Repository, Rewriting};
+use oxide_ui::kit::WidgetTree;
+use oxide_vcs::{Commit, Moved, NewBranch, Place, Ref, Repository, Rewriting};
 
 use crate::log::CommitOp;
+use crate::place_dialog::{Offered, PlaceDialog};
+use crate::vcs_cards::count;
 use crate::{HistoryDialog, HistoryEdit, HistoryThen, Workbench};
 
 const NONE: &str = "This version control system can't rewrite its history";
@@ -212,252 +206,16 @@ pub(crate) enum Wanted {
 }
 
 impl Wanted {
-    /// The dialog's title and its button.
-    fn title(&self) -> (&'static str, &'static str) {
-        match self {
-            Wanted::Rebase(_) => ("Rebase Changes", "Rebase"),
-            Wanted::Duplicate(_) => ("Duplicate Changes", "Duplicate"),
-            Wanted::SquashInto(_) => ("Squash Into", "Next"),
-            Wanted::MoveFiles(..) => ("Move Selected Changes", "Move"),
-        }
-    }
-
     /// Whether what's chosen is rewritten: only what can be is offered.
-    fn rewrites(&self) -> bool {
+    pub fn rewrites(&self) -> bool {
         matches!(self, Wanted::SquashInto(_) | Wanted::MoveFiles(..))
     }
 
-    fn ids(&self) -> &[String] {
+    pub fn ids(&self) -> &[String] {
         match self {
             Wanted::Rebase(ids) | Wanted::Duplicate(ids) | Wanted::SquashInto(ids) => ids,
             Wanted::MoveFiles(id, _) => std::slice::from_ref(id),
         }
-    }
-}
-
-/// A place offered: the commit's id, and what it's called.
-pub(crate) type Offered = Vec<(String, String)>;
-
-/// The most changes offered: older ones are found through a branch.
-const OFFERED: usize = 500;
-
-/// The places for `wanted`: branches, then changes, newest first.
-fn offered(wanted: &Wanted, commits: &[Commit], refs: &[Ref]) -> Offered {
-    let ok = |c: &Commit| {
-        let change = c.change.as_ref();
-        !wanted.ids().contains(&c.id)
-            && change
-                .is_some_and(|change| !wanted.rewrites() || (!change.fixed && c.parents.len() < 2))
-    };
-    let mut out = Vec::new();
-    if !wanted.rewrites() {
-        for kind in [RefKind::Local, RefKind::Remote] {
-            for r in refs.iter().filter(|r| r.kind == kind) {
-                if let Some(c) = commits.iter().find(|c| c.id == r.commit && ok(c)) {
-                    out.push((c.id.clone(), format!("{}: {}", r.name, c.summary)));
-                }
-            }
-        }
-    }
-    for c in commits.iter().filter(|c| ok(c)).take(OFFERED) {
-        let current = c.change.as_ref().is_some_and(|c| c.current);
-        let mark = if current { " (current)" } else { "" };
-        out.push((
-            c.id.clone(),
-            format!("{} {}{mark}", c.shown_id(), c.summary),
-        ));
-    }
-    out
-}
-
-/// Those whose names have every word of `filter`.
-fn found(offered: &Offered, filter: &str) -> Offered {
-    let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
-    let has = |name: &str| {
-        let name = name.to_lowercase();
-        words.iter().all(|w| name.contains(w))
-    };
-    offered.iter().filter(|(_, n)| has(n)).cloned().collect()
-}
-
-#[derive(Clone, Copy)]
-struct Fields {
-    moved: State<String>,
-    side: State<String>,
-    filter: State<String>,
-    at: State<String>,
-}
-
-#[derive(Clone)]
-struct PlaceForm {
-    /// What's moved, as a line of text.
-    what: String,
-    wanted: Wanted,
-    offered: Rc<Offered>,
-    fields: Rc<Cell<Option<Fields>>>,
-}
-
-impl PartialEq for PlaceForm {
-    fn eq(&self, o: &Self) -> bool {
-        Rc::ptr_eq(&self.fields, &o.fields)
-    }
-}
-
-fn options(of: &[(&str, &str)]) -> Vec<(String, String)> {
-    let pair = |(v, t): &(&str, &str)| (v.to_string(), t.to_string());
-    of.iter().map(pair).collect()
-}
-
-fn explain(side: &str) -> &'static str {
-    match side {
-        "after" => "What's after that change now goes on top of what's put there.",
-        "before" => "That change, and what's after it, goes on top of what's put there.",
-        _ => "This starts a new line there: what's on that change already stays as it is.",
-    }
-}
-
-const WIDE: f32 = 440.0;
-
-impl Component for PlaceForm {
-    fn body(&self, cx: &mut ViewCx) -> impl View {
-        let fields = Fields {
-            moved: cx.state(|| "alone".to_string()),
-            side: cx.state(|| "on".to_string()),
-            filter: cx.state(String::new),
-            at: cx.state(String::new),
-        };
-        self.fields.set(Some(fields));
-        let places = found(&self.offered, &fields.filter.get());
-        let several = self.wanted.ids().len() > 1;
-        let moved = matches!(self.wanted, Wanted::Rebase(_)).then(|| {
-            let of = match several {
-                false => options(&[
-                    ("alone", "Only this change"),
-                    ("later", "It and what's after it"),
-                    ("line", "The whole line it's on"),
-                ]),
-                true => options(&[
-                    ("alone", "Only these changes"),
-                    ("later", "They and what's after them"),
-                    ("line", "The whole lines they're on"),
-                ]),
-            };
-            hstack![
-                label("Move").size(12.0).secondary().frame(Some(60.0), None),
-                picker(of, fields.moved).width(260.0),
-            ]
-            .spacing(8.0)
-        });
-        let side = (!self.wanted.rewrites()).then(|| {
-            let of = options(&[
-                ("on", "On top of"),
-                ("after", "Right after"),
-                ("before", "Right before"),
-            ]);
-            hstack![
-                label("Put").size(12.0).secondary().frame(Some(60.0), None),
-                picker(of, fields.side).width(260.0),
-            ]
-            .spacing(8.0)
-        });
-        let none = places.is_empty();
-        vstack![
-            label(self.what.clone()).wrap(),
-            moved,
-            side,
-            text_field("Filter by branch, ID or description", fields.filter).width(WIDE),
-            (!none).then(|| picker(places, fields.at).width(WIDE)),
-            none.then(|| label("No changes match").size(12.0).secondary()),
-            (!self.wanted.rewrites()).then(|| label(explain(&fields.side.get()))
-                .size(12.0)
-                .secondary()
-                .wrap()),
-        ]
-        .spacing(10.0)
-        .padding(4.0)
-        .frame(Some(WIDE + 8.0), None)
-    }
-}
-
-/// Where changes go: asked for in a dialog.
-pub(crate) struct PlaceDialog {
-    overlay: WidgetId,
-    choice: Rc<Cell<Option<usize>>>,
-    form: PlaceForm,
-}
-
-impl PlaceDialog {
-    fn show(tree: &mut WidgetTree, wanted: Wanted, what: String, offered: Offered) -> Self {
-        let (title, ok) = wanted.title();
-        let form = PlaceForm {
-            what,
-            wanted,
-            offered: Rc::new(offered),
-            fields: Rc::default(),
-        };
-        let f = form.clone();
-        let body = move |tree: &mut WidgetTree, body: WidgetId| {
-            view::hosting(tree, body, f);
-        };
-        let buttons = [ok, "Cancel"];
-        let (overlay, choice) =
-            Dialog::show_with(tree, title, &[], Some(Box::new(body)), &buttons, 0, 1);
-        Self {
-            overlay,
-            choice,
-            form,
-        }
-    }
-
-    /// The place chosen: the picker shows the first of those found until
-    /// another of them is.
-    fn place(&self) -> Option<(Moved, Place)> {
-        let fields = self.form.fields.get()?;
-        let places = found(&self.form.offered, &fields.filter.get());
-        let at = fields.at.get();
-        let at = places
-            .iter()
-            .find(|(id, _)| *id == at)
-            .or(places.first())?
-            .0
-            .clone();
-        let moved = match fields.moved.get().as_str() {
-            "later" => Moved::WithLater,
-            "line" => Moved::Line,
-            _ => Moved::Alone,
-        };
-        Some((
-            moved,
-            match fields.side.get().as_str() {
-                "after" => Place::After(at),
-                "before" => Place::Before(at),
-                _ => Place::On(at),
-            },
-        ))
-    }
-
-    /// Each frame: what was asked for and the answer (`None`: canceled),
-    /// once there's one.
-    #[allow(clippy::type_complexity)]
-    pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<(Wanted, Option<(Moved, Place)>)> {
-        let place = self.place();
-        Dialog::set_default_enabled(tree, self.overlay, place.is_some());
-        let chosen = self.choice.take()?;
-        if chosen == 0 && place.is_none() {
-            return None;
-        }
-        tree.close_overlay(self.overlay);
-        Some((self.form.wanted.clone(), place.filter(|_| chosen == 0)))
-    }
-
-    /// Fields set and the button pressed (tests).
-    #[cfg(test)]
-    pub fn answer_for_tests(&self, moved: &str, side: &str, filter: &str) {
-        let fields = self.form.fields.get().unwrap();
-        fields.moved.set(moved.into());
-        fields.side.set(side.into());
-        fields.filter.set(filter.into());
-        self.choice.set(Some(0));
     }
 }
 
@@ -483,10 +241,6 @@ fn joined(commits: &[Commit], ids: &[String]) -> String {
         }
     }
     out.join("\n\n")
-}
-
-fn count(n: usize, what: &str) -> String {
-    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 impl Workbench {
@@ -683,20 +437,12 @@ impl Workbench {
 
     fn ask_place(&mut self, tree: &mut WidgetTree, wanted: Wanted) {
         let (commits, refs) = self.log_here(tree);
-        let offered = offered(&wanted, &commits, &refs);
+        let offered = Offered::new(&wanted, commits, refs);
         if offered.is_empty() {
             self.notice = Some("There's no other change it could go to".into());
             return;
         }
-        let what = match &wanted {
-            Wanted::MoveFiles(id, files) => format!(
-                "{} of {}",
-                count(files.len(), "file"),
-                named(&commits, std::slice::from_ref(id))
-            ),
-            wanted => named(&commits, wanted.ids()),
-        };
-        let dialog = PlaceDialog::show(tree, wanted, what, offered);
+        let dialog = PlaceDialog::show(tree, wanted, offered);
         self.history_dialog = Some(HistoryDialog::Place(dialog));
     }
 
@@ -913,31 +659,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn where_changes_can_go() {
-        let log = [
-            change("d", &["c"], false),
-            change("c", &["a"], false),
-            change("a", &[], true),
-        ];
-        let named = |name: &str, commit: &str| Ref {
-            name: name.into(),
-            commit: commit.into(),
-            kind: RefKind::Local,
-        };
-        let refs = [named("mine", "c"), named("main", "a")];
-        let rebase = offered(&Wanted::Rebase(vec!["c".into()]), &log, &refs);
-        let names: Vec<&str> = rebase.iter().map(|(_, n)| n.as_str()).collect();
-        assert_eq!(
-            names,
-            ["main: About a", "kd About d (current)", "ka About a"]
-        );
-        assert_eq!(found(&rebase, "A Main").len(), 1);
-        assert_eq!(found(&rebase, "about").len(), 3);
-        let squash = offered(&Wanted::SquashInto(vec!["c".into()]), &log, &refs);
-        assert_eq!(squash.len(), 1, "what's fixed isn't: {squash:?}");
-    }
-
     impl Bench {
         fn ask(&mut self, op: ChangeOp) {
             self.wb.commit_op(&mut self.tree, CommitOp::Change(op));
@@ -966,7 +687,6 @@ mod tests {
 
         #[track_caller]
         fn place(&mut self, moved: &str, side: &str, filter: &str) {
-            view::flush(&mut self.tree);
             let Some(HistoryDialog::Place(d)) = &self.wb.history_dialog else {
                 panic!("no place asked for: {:?}", self.wb.notice);
             };
@@ -1023,8 +743,8 @@ mod tests {
         assert_eq!(b.done(), "squash r2 into r4 \"Both\"");
 
         b.ask(ChangeOp::Rebase(one("r2")));
-        b.place("later", "before", "about r3");
-        assert_eq!(b.done(), "rebase r2 WithLater Before(\"r3\")");
+        b.place("later", "after", "about r1");
+        assert_eq!(b.done(), "rebase r2 WithLater After(\"r1\")");
         b.ask(ChangeOp::Duplicate(one("r1")));
         b.place("alone", "after", "r3");
         assert_eq!(b.done(), "duplicate r1 After(\"r3\")");
@@ -1033,8 +753,8 @@ mod tests {
         b.place("line", "on", "no such change");
         b.wb.run_history_dialog(&mut b.tree);
         assert!(b.wb.history_dialog.is_some());
-        b.place("line", "on", "current");
-        assert_eq!(b.done(), "rebase r2 Line On(\"r4\")");
+        b.place("alone", "on", "current");
+        assert_eq!(b.done(), "rebase r2 Alone On(\"r4\")");
 
         b.ask(ChangeOp::Abandon(one("r3")));
         b.yes();
@@ -1076,7 +796,7 @@ mod tests {
         let text = format!("{:?}", b.tree.accessibility("t"));
         for said in [
             "Conflicts in r2",
-            "Left: \u{201c}One\u{201d}",
+            "\u{201c}One\u{201d}, Left",
             "Accept Right",
             "Right: Modified",
         ] {

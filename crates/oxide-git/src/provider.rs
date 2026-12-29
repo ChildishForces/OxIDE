@@ -42,6 +42,10 @@ impl System for Git {
         NAME
     }
 
+    fn about(&self) -> &'static str {
+        "Branches, a staging area and stashes."
+    }
+
     fn folder(&self) -> &'static str {
         ".git"
     }

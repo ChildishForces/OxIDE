@@ -11,6 +11,7 @@ use taffy::{Dimension, Style};
 
 use crate::anim::Momentum;
 use crate::kit::widgets::basic::ui_style;
+use crate::kit::widgets::cards::{self, CARD_RADIUS, CARD_ROW, CardLines, CardRow};
 use crate::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget};
 use crate::theme;
 
@@ -56,6 +57,9 @@ pub struct ListView {
     /// Each row's second line, and the lines as shaped.
     row_detail: Option<RowText>,
     details: HashMap<usize, ShapedLine>,
+    /// Rows that are cards, and their lines as shaped.
+    card: Option<Box<dyn Fn(usize) -> CardRow>>,
+    card_lines: HashMap<usize, CardLines>,
     /// The two-line row shaped to read on the focused selection.
     on_accent: Option<usize>,
     row_h: f32,
@@ -78,6 +82,12 @@ pub struct ListView {
     labels: HashMap<usize, ShapedLine>,
     label_scale: f32,
     label: String,
+    /// Said in its middle while it has no rows.
+    empty: String,
+    /// Its selection is drawn as if it had the focus.
+    led: bool,
+    /// Scroll to the selected row at the next draw.
+    reveal: bool,
 }
 
 impl ListView {
@@ -88,6 +98,8 @@ impl ListView {
             row_styled: None,
             row_detail: None,
             details: HashMap::new(),
+            card: None,
+            card_lines: HashMap::new(),
             on_accent: None,
             row_h: ROW_HEIGHT,
             cut_w: 0.0,
@@ -103,6 +115,9 @@ impl ListView {
             labels: HashMap::new(),
             label_scale: 0.0,
             label: "List".into(),
+            empty: String::new(),
+            led: false,
+            reveal: false,
         }
     }
 
@@ -125,15 +140,52 @@ impl ListView {
         self
     }
 
+    /// Rows that are cards ([`CardRow`]): an icon, tags, a second line, a
+    /// note. The selection is rounded, so give the list a few pixels of
+    /// room inside a rounded frame.
+    pub fn cards(rows: usize, card: impl Fn(usize) -> CardRow + 'static) -> Self {
+        let card = std::rc::Rc::new(card);
+        let (spoken, check) = (card.clone(), card.clone());
+        let mut list = Self::new(rows, move |i| spoken(i).spoken());
+        list.row_styled = Some(Box::new(move |i| StyledRow {
+            check: check(i).check,
+            ..Default::default()
+        }));
+        list.card = Some(Box::new(move |i| card(i)));
+        list.row_h = CARD_ROW;
+        list
+    }
+
     /// The shaped rows dropped (their text, colors, scale or room changed).
     fn clear_shaped(&mut self) {
         self.labels.clear();
         self.details.clear();
+        self.card_lines.clear();
     }
 
     /// Called with the row on Enter or a double-click.
     pub fn on_activate(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
         self.on_activate = Some(Box::new(f));
+        self
+    }
+
+    /// A field over it leads it (a filter whose arrows move in it): its
+    /// selection is drawn as if it had the focus.
+    pub fn led(mut self) -> Self {
+        self.led = true;
+        self
+    }
+
+    /// Select `row` and scroll to it, without `on_select`. Through
+    /// `tree.get_mut`, which repaints it.
+    pub fn choose(&mut self, row: Option<usize>) {
+        self.selected = row.filter(|r| *r < self.rows);
+        self.reveal = true;
+    }
+
+    /// What it says while it has no rows ("No remotes yet").
+    pub fn empty_text(mut self, text: impl Into<String>) -> Self {
+        self.empty = crate::i18n::tr_owned(text.into());
         self
     }
 
@@ -325,20 +377,45 @@ impl Widget for ListView {
             self.on_accent = on_accent;
         }
         cx.scene.quad(Quad::fill(b, theme::PANEL.get()));
+        if std::mem::take(&mut self.reveal)
+            && let Some(row) = self.selected
+        {
+            let top = row as f32 * self.row_h;
+            let y = self.scroll.min(top).max(top + self.row_h - b.h);
+            self.scroll = (y.clamp(0.0, self.max_scroll(b)) * s).round() / s;
+        }
+        if self.rows == 0 && !self.empty.is_empty() {
+            let (quiet, style) = (theme::UI_TEXT_MUTED.get(), ui_style(theme::UI_FONT_SIZE));
+            let line = cx.text.shape_line(&self.empty, &[], quiet, &style, s);
+            let snap = |v: f32| (v * s).round() / s;
+            let at = (
+                snap(b.x + (b.w - line.width / s) / 2.0),
+                snap(b.y + (b.h - line.height / s) / 2.0),
+            );
+            cx.text.paint_line(cx.scene, &line, at);
+        }
         let first = (self.scroll / self.row_h) as usize;
         let count = (b.h / self.row_h) as usize + 2;
         let style = ui_style(theme::UI_FONT_SIZE);
+        let focused = (cx.is_focused() || self.led) && cx.is_window_focused();
         for row in first..(first + count).min(self.rows) {
             let r = self.row_rect(b, row);
             if self.selected == Some(row) {
-                let color = if cx.is_focused() && cx.is_window_focused() {
+                let color = if focused {
                     theme::SELECTION
                 } else {
                     theme::SELECTION_INACTIVE
                 };
-                cx.scene.quad(Quad::fill(r, color.get()));
+                let (color, round) = match (&self.card, focused) {
+                    (None, _) => (color, 0.0),
+                    (Some(_), true) => (theme::TREE_SELECTION, CARD_RADIUS),
+                    (Some(_), false) => (theme::TREE_SELECTION_INACTIVE, CARD_RADIUS),
+                };
+                cx.scene.quad(Quad::fill(r, color.get()).rounded(round));
             } else if self.hover == Some(row) {
-                cx.scene.quad(Quad::fill(r, theme::LIST_HOVER.get()));
+                let round = self.card.as_ref().map_or(0.0, |_| CARD_RADIUS);
+                let hover = Quad::fill(r, theme::LIST_HOVER.get());
+                cx.scene.quad(hover.rounded(round));
             }
             let check = self.check_rect(b, row);
             let (row_text, row_styled) = (&self.row_text, &self.row_styled);
@@ -373,6 +450,14 @@ impl Widget for ListView {
                     );
                 }
                 indent += super::CHECK_BOX + CHECK_GAP;
+                // A card's icon needs more room beside the box than text.
+                indent += self.card.as_ref().map_or(0.0, |_| 4.0);
+            }
+            if let Some(card) = &self.card {
+                let strong = focused && self.selected == Some(row);
+                let lines = self.card_lines.entry(row).or_default();
+                cards::draw_card(cx, r, indent, &card(row), lines, strong);
+                continue;
             }
             if let Some(detail) = &self.row_detail {
                 let room = (r.w - 2.0 * PAD_X - indent).max(0.0);
@@ -426,6 +511,10 @@ impl Widget for ListView {
                 .paint_line(cx.scene, line, (r.x + PAD_X + indent, y));
             cx.scene.pop_clip();
         }
+        if self.card_lines.len() > 4 * count + 128 {
+            self.card_lines
+                .retain(|&k, _| k + 2 * count >= first && k <= first + 3 * count);
+        }
         if self.labels.len() > 4 * count + 128 {
             self.labels
                 .retain(|&k, _| k + 2 * count >= first && k <= first + 3 * count);
@@ -449,6 +538,7 @@ impl Widget for ListView {
                     {
                         f(cx, row);
                         self.labels.remove(&row);
+                        self.card_lines.remove(&row);
                         cx.set_needs_display_in(self.row_rect(b, row));
                         return true;
                     }
@@ -581,6 +671,9 @@ impl Widget for ListView {
         cx.node.set_role(accesskit::Role::ListBox);
         cx.node.set_label(self.label.as_str());
         cx.node.set_size_of_set(self.rows);
+        if self.rows == 0 && !self.empty.is_empty() {
+            cx.node.set_description(self.empty.as_str());
+        }
         cx.node.add_action(accesskit::Action::Focus);
         // Rows on screen, plus the selection, as virtual children.
         let first = (self.scroll / self.row_h) as usize;
@@ -642,6 +735,35 @@ impl Widget for ListView {
 mod tests {
     use super::*;
     use crate::kit::WidgetTree;
+
+    /// Cards: as tall as they say, read out whole, ticked on their box.
+    #[test]
+    fn cards_are_listed() {
+        use crate::kit::widgets::{Lead, Tag};
+        let mut tree = WidgetTree::new();
+        let ticked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let t = ticked.clone();
+        let card = |i: usize| CardRow {
+            lead: Lead::Tile('G', theme::ACCENT.into()),
+            title: format!("Card {i}"),
+            tags: vec![Tag::new("main", theme::ACCENT)],
+            detail: "a detail".into(),
+            check: Some(i == 1),
+            ..Default::default()
+        };
+        assert_eq!(card(2).spoken(), "Card 2, main, a detail");
+        let id = tree.add(ListView::cards(9, card).on_check(move |_, i| t.set(Some(i))));
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((300.0, 3.0 * CARD_ROW), 1.0, &mut text);
+        for (x, ticks) in [(150.0, None), (17.0, Some(2))] {
+            let at = (x, 2.5 * CARD_ROW);
+            tree.mouse_down(at, crate::kit::MouseButton::Left, 1);
+            tree.mouse_up(at, crate::kit::MouseButton::Left);
+            let list = tree.get_mut_quiet::<ListView>(id).unwrap();
+            assert_eq!((list.selected, ticked.get()), (Some(2), ticks));
+        }
+    }
 
     /// A row with a second line is taller: the row under the mouse, the
     /// paging and the scrolling all go by its height.

@@ -199,6 +199,12 @@ pub trait System: Sync {
     /// Its name, as the user knows it: "Git".
     fn name(&self) -> &'static str;
 
+    /// How working in it differs from the others, in a line, for whoever
+    /// has to choose one.
+    fn about(&self) -> &'static str {
+        ""
+    }
+
     /// The folder a repository keeps itself in (`.git`): never shown,
     /// searched or watched as the project's files.
     fn folder(&self) -> &'static str;

@@ -17,7 +17,7 @@ use taffy::{
     Style,
 };
 
-use crate::kit::widgets::{Button, Label, Panel, Popup, Toggle};
+use crate::kit::widgets::{Button, IconBadge, Label, Panel, Popup, Toggle};
 use crate::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, OverlayOptions, Placement, Widget, WidgetId,
     WidgetTree, actions,
@@ -44,6 +44,15 @@ pub struct Dialog {
     default: usize,
     default_enabled: bool,
     title: String,
+}
+
+/// A dialog's opening: what it's about at a glance, its title, and a line
+/// that says it in full.
+pub struct DialogHeader<'a> {
+    pub icon: &'a oxide_render::Icon,
+    pub color: theme::Paint,
+    pub title: &'a str,
+    pub about: &'a str,
 }
 
 /// What goes between a dialog's message and its buttons (a form).
@@ -77,6 +86,101 @@ impl Dialog {
         default: usize,
         cancel: usize,
     ) -> (WidgetId, Rc<Cell<Option<usize>>>) {
+        let opening = |tree: &mut WidgetTree, body: WidgetId| {
+            tree.add_child(
+                body,
+                Label::new(title)
+                    .size(14.0)
+                    .color(theme::UI_TEXT)
+                    .with_style(Style {
+                        margin: taffy::Rect {
+                            left: LengthPercentageAuto::length(0.0),
+                            right: LengthPercentageAuto::length(0.0),
+                            top: LengthPercentageAuto::length(0.0),
+                            bottom: LengthPercentageAuto::length(10.0),
+                        },
+                        ..Default::default()
+                    })
+                    .wrap(TEXT_WIDTH),
+            );
+            for line in message {
+                tree.add_child(
+                    body,
+                    Label::new(*line)
+                        .color(theme::UI_TEXT_SECONDARY)
+                        .wrap(TEXT_WIDTH),
+                );
+            }
+        };
+        Self::build(tree, title, opening, content, buttons, default, cancel)
+    }
+
+    /// [`show_with`](Self::show_with), opened by a [`DialogHeader`]: for a
+    /// dialog that's a place to work in, not a question.
+    pub fn show_headed(
+        tree: &mut WidgetTree,
+        header: DialogHeader,
+        content: DialogContent,
+        buttons: &[&str],
+        default: usize,
+        cancel: usize,
+    ) -> (WidgetId, Rc<Cell<Option<usize>>>) {
+        let opening = |tree: &mut WidgetTree, body: WidgetId| {
+            let px = LengthPercentage::length;
+            let row = tree.add_child(
+                body,
+                Panel::new(Style {
+                    align_items: AlignItems::CENTER,
+                    gap: taffy::Size {
+                        width: px(12.0),
+                        height: px(0.0),
+                    },
+                    padding: taffy::Rect {
+                        left: px(0.0),
+                        right: px(0.0),
+                        top: px(0.0),
+                        bottom: px(16.0),
+                    },
+                    ..Default::default()
+                }),
+            );
+            tree.add_child(row, IconBadge::new(header.icon, header.color));
+            let words = tree.add_child(
+                row,
+                Panel::new(Style {
+                    flex_direction: FlexDirection::Column,
+                    flex_shrink: 1.0,
+                    gap: taffy::Size {
+                        width: px(0.0),
+                        height: px(3.0),
+                    },
+                    ..Default::default()
+                }),
+            );
+            let title = Label::new(header.title).size(15.0).bold();
+            tree.add_child(words, title.color(theme::UI_TEXT).wrap(TEXT_WIDTH));
+            if !header.about.is_empty() {
+                let about = Label::new(header.about).size(12.0);
+                tree.add_child(
+                    words,
+                    about.color(theme::UI_TEXT_SECONDARY).wrap(TEXT_WIDTH),
+                );
+            }
+        };
+        let content = Some(content);
+        let title = header.title;
+        Self::build(tree, title, opening, content, buttons, default, cancel)
+    }
+
+    fn build(
+        tree: &mut WidgetTree,
+        title: &str,
+        opening: impl FnOnce(&mut WidgetTree, WidgetId),
+        content: Option<DialogContent>,
+        buttons: &[&str],
+        default: usize,
+        cancel: usize,
+    ) -> (WidgetId, Rc<Cell<Option<usize>>>) {
         let choice: Rc<Cell<Option<usize>>> = Rc::default();
         let overlay = tree.show_overlay(
             Dialog {
@@ -101,30 +205,7 @@ impl Dialog {
         );
         let pad = LengthPercentage::length;
         let body = tree.add_child(overlay, Popup { padding: 20.0 });
-        tree.add_child(
-            body,
-            Label::new(title)
-                .size(14.0)
-                .color(theme::UI_TEXT)
-                .with_style(Style {
-                    margin: taffy::Rect {
-                        left: taffy::LengthPercentageAuto::length(0.0),
-                        right: taffy::LengthPercentageAuto::length(0.0),
-                        top: taffy::LengthPercentageAuto::length(0.0),
-                        bottom: taffy::LengthPercentageAuto::length(10.0),
-                    },
-                    ..Default::default()
-                })
-                .wrap(TEXT_WIDTH),
-        );
-        for line in message {
-            tree.add_child(
-                body,
-                Label::new(*line)
-                    .color(theme::UI_TEXT_SECONDARY)
-                    .wrap(TEXT_WIDTH),
-            );
-        }
+        opening(tree, body);
         let focused_before = tree.focused();
         if let Some(c) = content {
             c(tree, body);

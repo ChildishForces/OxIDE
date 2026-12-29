@@ -76,8 +76,12 @@ pub fn info(
     };
     let tracking = format!("refs/remotes/{remote}/{target}");
     out.target_exists = git(root, &["rev-parse", "--verify", "--quiet", &tracking]).is_ok();
-    out.commits = if out.target_exists {
-        crate::cli::log_range(root, &format!("{tracking}..{head}"), 1000)?
+    (out.commits, out.more) = if out.target_exists {
+        // One over what's listed, to know whether there are more.
+        let mut all = crate::cli::log_range(root, &format!("{tracking}..{head}"), LISTED + 1)?;
+        let more = all.len() > LISTED;
+        all.truncate(LISTED);
+        (all, more)
     } else {
         // A new branch: what no remote branch has.
         outgoing_new(root, &head)?
@@ -94,15 +98,21 @@ pub fn info(
     Ok(out)
 }
 
-/// The commits of a branch no remote has (`HEAD --not --remotes`).
-fn outgoing_new(root: &Path, head: &str) -> Result<Vec<crate::Commit>, String> {
-    let all = crate::cli::log_range(root, head, 1000)?;
+/// The most outgoing commits read.
+const LISTED: usize = 1000;
+
+/// The commits of a branch no remote has (`HEAD --not --remotes`), and
+/// whether there are more.
+fn outgoing_new(root: &Path, head: &str) -> Result<(Vec<crate::Commit>, bool), String> {
+    let all = crate::cli::log_range(root, head, LISTED)?;
     let not: std::collections::HashSet<String> =
         git(root, &["rev-list", head, "--not", "--remotes"])?
             .lines()
             .map(str::to_string)
             .collect();
-    Ok(all.into_iter().filter(|c| not.contains(&c.id)).collect())
+    let new: Vec<_> = all.into_iter().filter(|c| not.contains(&c.id)).collect();
+    let more = not.len() > new.len();
+    Ok((new, more))
 }
 
 /// The repository's hooks folder (`core.hooksPath`, else `.git/hooks`).

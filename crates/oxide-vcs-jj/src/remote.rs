@@ -191,6 +191,7 @@ impl Remote for Jj {
             remotes,
             remote,
             commits,
+            more: false,
             diverged,
             pre_push_hook: false,
         })
