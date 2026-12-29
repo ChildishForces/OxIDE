@@ -406,7 +406,7 @@ If the remote has moved on, **Push Rejected** offers **Merge** or **Rebase** (yo
 
 ## Patches
 
-- **Create Patch…** (Git menu): saves your local changes as a patch file, untracked files included. If a file is selected in the Commit window, or files are ticked, only those go in.
+- **Create Patch…** (Git menu): saves your local changes as a patch file, untracked files included. In a system with a [current change](#a-current-change), they're that change's. If a file is selected in the Commit window, or files are ticked, only those go in.
 - **Copy as Patch to Clipboard:** the same, onto the clipboard.
 - **Create Patch… in the log's menu:** a patch of the selected commits' changes.
 - **Apply Patch…** applies a `.patch` or `.diff` file to your working tree, and **Apply Patch from Clipboard** one you've copied. If it doesn't apply cleanly, it's applied three-way and the conflicts are marked in the files.

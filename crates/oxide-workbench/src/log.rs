@@ -588,6 +588,7 @@ pub struct LogView {
     /// The repository has a GitHub remote (S15): Open on GitHub enabled.
     github: Rc<std::cell::Cell<bool>>,
     shared_only: Rc<std::cell::Cell<bool>>,
+    patches: Rc<std::cell::Cell<bool>>,
     /// The signed commits (S24) and each one's `%G?`, shared by the log
     /// and its tabs.
     signed: Signed,
@@ -642,11 +643,13 @@ fn change_notes(change: &oxide_vcs::LogChange) -> String {
     out
 }
 
+const PATCH: &str = "Create Patch\u{2026}";
+
 /// Whether a row of the commits' menu is only Git's: history rewritten,
 /// patches, tags, GitHub.
 fn only_git(title: &str) -> bool {
     const TITLES: &[&str] = &[
-        "Create Patch\u{2026}",
+        PATCH,
         "Cherry-Pick",
         "Reset Current Branch to Here\u{2026}",
         "Revert Commit",
@@ -666,13 +669,14 @@ fn only_git(title: &str) -> bool {
 impl LogView {
     fn new(
         requests: Requests,
-        (github, shared_only): (Rc<std::cell::Cell<bool>>, Rc<std::cell::Cell<bool>>),
+        [github, shared_only, patches]: [Rc<std::cell::Cell<bool>>; 3],
         signed: Signed,
         look: Look,
     ) -> Self {
         LogView {
             github,
             shared_only,
+            patches,
             signed,
             seen: look.options.get(),
             seen_gen: look.generation.get(),
@@ -1005,6 +1009,9 @@ impl LogView {
                 let (title, op) = row?;
                 Some((title, op.map(|op| MenuChoice::Op(CommitOp::Change(op)))))
             }));
+            // After the ids.
+            let patch = CommitOp::CreatePatch(oldest_first.clone());
+            rows.insert(2, Some((PATCH, Some(MenuChoice::Op(patch)))));
             rows.extend([
                 Some(("New Branch\u{2026}", op(CommitOp::NewBranch))),
                 Some(("New Tag\u{2026}", op(CommitOp::NewTag))),
@@ -1016,7 +1023,7 @@ impl LogView {
                 Some(MenuChoice::Op(CommitOp::CopyRevision(oldest_first.clone()))),
             )),
             Some((
-                "Create Patch\u{2026}",
+                PATCH,
                 Some(MenuChoice::Op(CommitOp::CreatePatch(oldest_first))),
             )),
             None,
@@ -1079,7 +1086,9 @@ impl LogView {
         for r in crate::vcs_features::kept(rows, Option::is_none, |r| {
             let open = |title: &str| title == "Open on GitHub";
             let hidden = |title: &str| match rewritten {
-                true => open(title) && !self.github.get(),
+                true => {
+                    (open(title) && !self.github.get()) || (title == PATCH && !self.patches.get())
+                }
                 false => only_git(title),
             };
             git || !r.as_ref().is_some_and(|(title, _)| hidden(title))
@@ -2487,6 +2496,7 @@ pub struct Log {
     /// Another system's repository: what only Git does isn't offered in
     /// the commits' menus.
     shared_only: Rc<std::cell::Cell<bool>>,
+    patches: Rc<std::cell::Cell<bool>>,
     /// The signed commits (S24), for every commit list.
     signed: Signed,
     /// The View Options (S24), for every commit list.
@@ -2552,6 +2562,7 @@ impl Log {
             next_history: Default::default(),
             github: Rc::default(),
             shared_only: Rc::default(),
+            patches: Rc::default(),
             signed: Rc::default(),
             look: Look::default(),
             linker: Rc::default(),
@@ -2566,6 +2577,7 @@ impl Log {
         let (requests, ids) = (self.requests.clone(), self.ids.clone());
         let github = self.github.clone();
         let shared_only = self.shared_only.clone();
+        let patches = self.patches.clone();
         let signed = self.signed.clone();
         let look = self.look.clone();
         let linker = self.linker.clone();
@@ -2868,7 +2880,7 @@ impl Log {
                     doc,
                     LogView::new(
                         requests.clone(),
-                        (github.clone(), shared_only.clone()),
+                        [github.clone(), shared_only.clone(), patches.clone()],
                         signed.clone(),
                         look.clone(),
                     ),
@@ -3649,7 +3661,11 @@ impl Log {
             doc,
             LogView::new(
                 requests.clone(),
-                (github.clone(), self.shared_only.clone()),
+                [
+                    github.clone(),
+                    self.shared_only.clone(),
+                    self.patches.clone(),
+                ],
                 self.signed.clone(),
                 self.look.clone(),
             ),
@@ -3788,6 +3804,7 @@ impl Log {
     pub fn set_offers(&self, can: crate::branches::model::Offers) {
         let git = can.git;
         self.shared_only.set(!git);
+        self.patches.set(can.patches);
         self.pane.borrow_mut().can = can;
         let some_have = [
             (Page::Console, git),

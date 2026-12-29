@@ -26,25 +26,34 @@ fn kept(pr: &PullRequest, which: &str) -> String {
     format!("refs/oxide/pull/{}/{which}", pr.number)
 }
 
+/// What a command printed, or why it failed.
+pub(crate) fn said(command: &mut Command) -> Result<String, String> {
+    let out = command
+        .output()
+        .map_err(|e| format!("Can't run git: {e}"))?;
+    match out.status.success() {
+        true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+        false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+    }
+}
+
 impl Jj {
-    /// `git args…` in the Git repository jj keeps the commits in.
-    pub(crate) fn git(&self, args: &[&str]) -> Result<String, String> {
+    /// `git`, in the Git repository jj keeps the commits in.
+    pub(crate) fn git_command(&self) -> Result<Command, String> {
         let said = self.run(How::Seen, &["git", "root"])?;
         let store = String::from_utf8_lossy(&said.out).trim().to_string();
         let program = self.setting("git.executable-path");
         let mut command = Command::new(program.as_deref().unwrap_or("git"));
         command
             .args(["--no-optional-locks", "--no-pager", "--git-dir", &store])
-            .args(args)
             .current_dir(self.root())
             .env("GIT_TERMINAL_PROMPT", "0");
-        let out = command
-            .output()
-            .map_err(|e| format!("Can't run git: {e}"))?;
-        match out.status.success() {
-            true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
-            false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-        }
+        Ok(command)
+    }
+
+    /// `git args…` there.
+    pub(crate) fn git(&self, args: &[&str]) -> Result<String, String> {
+        said(self.git_command()?.args(args))
     }
 
     /// Fetch these from `remote`, and nothing else: not where jj would

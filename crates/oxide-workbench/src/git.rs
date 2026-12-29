@@ -55,6 +55,7 @@ pub(crate) const NO_TAGS: &str = "This version control system has no tags";
 
 /// Said when something needs a server, and the system has none.
 pub(crate) const NO_REMOTE: &str = "This version control system has no remotes";
+pub(crate) const NO_PATCHES: &str = "This version control system has no patches";
 
 /// What GitHub's and GitLab's features ask of `repo`.
 pub(crate) fn hosting(repo: &dyn Repository) -> Result<&dyn oxide_vcs::Hosting, String> {
@@ -1358,6 +1359,7 @@ impl Git {
             git: is_git(&**repo),
             renames: repo.branches().is_some_and(|b| b.renames()),
             tags: repo.tags().is_some(),
+            patches: repo.patches().is_some(),
             operations: repo.operations().is_some(),
         })
     }
@@ -2649,6 +2651,11 @@ pub(crate) mod tests {
             has.then_some(self as _)
         }
 
+        fn patches(&self) -> Option<&dyn oxide_vcs::Patches> {
+            let has = self.hosted.load(std::sync::atomic::Ordering::Relaxed);
+            has.then_some(self as _)
+        }
+
         fn hosting(&self) -> Option<&dyn oxide_vcs::Hosting> {
             let has = self.hosted.load(std::sync::atomic::Ordering::Relaxed);
             has.then_some(self as _)
@@ -2752,6 +2759,21 @@ pub(crate) mod tests {
 
         fn share(&self, name: &str, url: &str) -> Result<(), String> {
             self.step(format!("share {name} {url}")).map(drop)
+        }
+    }
+
+    /// They say what they're of.
+    impl oxide_vcs::Patches for Told {
+        fn of_commits(&self, ids: &[String]) -> Result<String, String> {
+            Ok(format!("diff --git of {}", ids.join(" ")))
+        }
+
+        fn of_changes(&self, files: &[PathBuf]) -> Result<String, String> {
+            Ok(format!("diff --git of {} files", files.len()))
+        }
+
+        fn apply(&self, patch: &str) -> Result<String, String> {
+            self.step(format!("apply {patch}"))
         }
     }
 

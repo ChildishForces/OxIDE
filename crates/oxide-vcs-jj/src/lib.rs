@@ -19,6 +19,7 @@ mod cli;
 mod hosting;
 mod merging;
 mod operations;
+mod patches;
 mod remote;
 mod remotes;
 mod rewriting;
@@ -675,6 +676,10 @@ impl Repository for Jj {
     }
 
     fn rewriting(&self) -> Option<&dyn Rewriting> {
+        Some(self)
+    }
+
+    fn patches(&self) -> Option<&dyn oxide_vcs::Patches> {
         Some(self)
     }
 

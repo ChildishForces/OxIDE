@@ -1194,6 +1194,8 @@ pub struct Offers {
     pub git: bool,
     pub renames: bool,
     pub tags: bool,
+    /// Its changes can be made patches.
+    pub patches: bool,
     /// It records what's done, to take it back.
     pub operations: bool,
 }
@@ -1203,6 +1205,7 @@ impl Offers {
         git: true,
         renames: true,
         tags: true,
+        patches: true,
         operations: false,
     };
 }
@@ -1528,6 +1531,7 @@ mod menu_tests {
             git: false,
             renames: false,
             tags: false,
+            patches: false,
             operations: false,
         };
         let renames = Offers {
