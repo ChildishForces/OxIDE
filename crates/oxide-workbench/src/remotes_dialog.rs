@@ -1,16 +1,16 @@
 //! Git ▸ Manage Remotes… (S15), IntelliJ's Git Remotes dialog: the
 //! repository's remotes (name and URL), with Add (+), Remove (−) and Edit
 //! above them; Add and Edit open Define Remote (Name, URL), which the
-//! workbench checks (the URL tried with `git ls-remote`) before saving, and
+//! repository checks (the URL tried) before saving, and
 //! opens again with the error if it fails. Remove asks first.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use oxide_git::remotes::Remote;
 use oxide_ui::kit::taffy::{Dimension, Style};
 use oxide_ui::kit::widgets::{Dialog, IconBar, Label, ListView, Panel, StyledRow, TextField};
 use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_vcs::RemoteAddress as Remote;
 
 /// What the dialog asks of the workbench.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,7 +76,8 @@ fn row(r: &Remote) -> StyledRow {
 }
 
 impl RemotesDialog {
-    pub fn show(tree: &mut WidgetTree, remotes: Vec<Remote>) -> Self {
+    /// `system`'s name is the title's.
+    pub fn show(tree: &mut WidgetTree, system: &str, remotes: Vec<Remote>) -> Self {
         let shared = Rc::new(RefCell::new(Shared {
             selected: (!remotes.is_empty()).then_some(0),
             remotes,
@@ -86,7 +87,7 @@ impl RemotesDialog {
         let (sh, l) = (shared.clone(), list.clone());
         let (overlay, choice) = Dialog::show_with(
             tree,
-            "Git Remotes",
+            &format!("{system} Remotes"),
             &[],
             Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
                 let frame = tree.add_child(

@@ -236,6 +236,10 @@ impl Repository for Repo {
         Some(self)
     }
 
+    fn remotes(&self) -> Option<&dyn oxide_vcs::Remotes> {
+        Some(self)
+    }
+
     fn hosting(&self) -> Option<&dyn oxide_vcs::Hosting> {
         Some(self)
     }
@@ -369,6 +373,24 @@ impl Merging for Repo {
 
     fn abort(&self, operation: Operation) -> Result<String, String> {
         branch_ops::abort_op(&self.root, operation)
+    }
+}
+
+impl oxide_vcs::Remotes for Repo {
+    fn list(&self) -> Result<Vec<oxide_vcs::RemoteAddress>, String> {
+        remotes::list(&self.root)
+    }
+
+    fn add(&self, name: &str, url: &str) -> Result<(), String> {
+        remotes::add(&self.root, name, url).map(drop)
+    }
+
+    fn edit(&self, old: &oxide_vcs::RemoteAddress, name: &str, url: &str) -> Result<(), String> {
+        remotes::edit(&self.root, old, name, url).map(drop)
+    }
+
+    fn remove(&self, name: &str) -> Result<(), String> {
+        remotes::remove(&self.root, name).map(drop)
     }
 }
 

@@ -60,6 +60,13 @@ The branch widget and the log show jj's bookmarks as branches, and a server's as
 - {{action:git.updateProject}} fetches, then puts your changes on top of the server's: those of the current bookmark, or of the main one. It always rebases, and never makes a merge. If that causes conflicts, they stay in the changes, for you to [settle](doc:jj#conflicts).
 - {{action:git.push}} sends a bookmark. Every change it sends needs a description. If the server has commits yours hasn't, OxIDE offers to update first. That's also what you see after rewriting a change you've already pushed: choose **Force Push** then. A push never replaces commits you haven't fetched.
 
+## Remotes
+
+{{action:git.manageRemotes}} adds, renames, moves and removes [remotes](doc:git#remotes), as for Git, and so does **Define remote** in the Push dialog.
+
+- **They can't be undone:** jj doesn't record a remote's address. The Operations tab lists what you did, but undoing goes past it and leaves the remotes as they are.
+- **Renaming** fails for a remote you've given settings of its own, such as a separate push URL. jj says so; remove it and add it again.
+
 ## GitHub and GitLab
 
 [GitHub's](doc:git#github) and [GitLab's](doc:git#gitlab) features work as they do for Git, in any jj repository with a remote there. What differs:

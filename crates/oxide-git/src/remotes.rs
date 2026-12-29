@@ -5,15 +5,9 @@
 
 use std::path::Path;
 
-use crate::cli::git;
+use oxide_vcs::{RemoteAddress as Remote, check_remote, unreachable_remote};
 
-/// A remote: its name and fetch URL, and its push URL when that differs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Remote {
-    pub name: String,
-    pub url: String,
-    pub push_url: Option<String>,
-}
+use crate::cli::git;
 
 /// The repository's remotes, in git's order (`git remote -v`).
 pub fn list(root: &Path) -> Result<Vec<Remote>, String> {
@@ -61,36 +55,12 @@ fn parse(out: &str) -> Vec<Remote> {
 pub fn check_url(root: &Path, url: &str) -> Result<(), String> {
     git(root, &["ls-remote", "--heads", "--", url])
         .map(|_| ())
-        .map_err(|e| {
-            let first = e
-                .lines()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("")
-                .trim()
-                .trim_start_matches("fatal: ");
-            format!("Remote URL test failed: {first}")
-        })
-}
-
-fn check_name(name: &str) -> Result<(), String> {
-    if name.is_empty() {
-        return Err("Enter the remote's name".into());
-    }
-    if name.contains(char::is_whitespace) {
-        return Err(format!("'{name}' isn't a valid remote name"));
-    }
-    Ok(())
+        .map_err(|e| unreachable_remote(&e))
 }
 
 /// Define Remote: `name` at `url`, once the URL answers.
 pub fn add(root: &Path, name: &str, url: &str) -> Result<String, String> {
-    check_name(name)?;
-    if url.is_empty() {
-        return Err("Enter the remote's URL".into());
-    }
-    if list(root)?.iter().any(|r| r.name == name) {
-        return Err(format!("Remote '{name}' already exists"));
-    }
+    check_remote(&list(root)?, None, name, url)?;
     check_url(root, url)?;
     git(root, &["remote", "add", "--", name, url])
 }
@@ -99,17 +69,11 @@ pub fn add(root: &Path, name: &str, url: &str) -> Result<String, String> {
 /// branches tracking them follow, git's `remote rename`) and its URL set
 /// to `url` (tried first) when they changed.
 pub fn edit(root: &Path, old: &Remote, name: &str, url: &str) -> Result<String, String> {
-    check_name(name)?;
-    if url.is_empty() {
-        return Err("Enter the remote's URL".into());
-    }
+    check_remote(&list(root)?, Some(&old.name), name, url)?;
     if url != old.url {
         check_url(root, url)?;
     }
     if name != old.name {
-        if list(root)?.iter().any(|r| r.name == name) {
-            return Err(format!("Remote '{name}' already exists"));
-        }
         git(root, &["remote", "rename", "--", &old.name, name])?;
     }
     if url != old.url {

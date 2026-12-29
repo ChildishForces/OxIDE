@@ -24,7 +24,6 @@ const ONLY_GIT: &[Action] = &[
     GIT_PULL,
     GIT_MERGE,
     GIT_REBASE,
-    GIT_MANAGE_REMOTES,
     GIT_UNSHALLOW,
     GIT_INIT,
     GIT_SHOW_CONSOLE,
@@ -60,6 +59,8 @@ fn offers(repo: &dyn Repository, action: &Action) -> bool {
         repo.branches().is_some()
     } else if is(&[GIT_FETCH, GIT_UPDATE_PROJECT, GIT_PUSH]) {
         repo.remote().is_some()
+    } else if is(&[GIT_MANAGE_REMOTES]) {
+        repo.remotes().is_some()
     } else if is(&[GIT_RESOLVE]) {
         repo.merging().is_some()
     } else if is(&[GIT_ANNOTATE]) {
@@ -389,6 +390,43 @@ mod tests {
         assert_eq!(wb.git_log.open_pages_for_tests().len(), 3);
         assert!(!tree.is_hidden(button));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Manage Remotes in a system that isn't Git: its name on the dialog,
+    /// and each change asked of it. Push's Define Remote too.
+    #[test]
+    fn a_systems_own_remotes_are_managed() {
+        let mut b = crate::change_view::tests::bench("own-remotes");
+        assert!(!b.wb.vcs_offers(&GIT_MANAGE_REMOTES));
+        let on = std::sync::atomic::Ordering::Relaxed;
+        b.told.hosted.store(true, on);
+        assert!(b.wb.vcs_offers(&GIT_MANAGE_REMOTES));
+        b.wb.perform_action_without_cx(&mut b.tree, &GIT_MANAGE_REMOTES);
+        b.until("the dialog", |b| b.wb.remotes_dialog.is_some());
+        let text = format!("{:?}", b.tree.accessibility("t"));
+        assert!(text.contains("Told Remotes"), "{text}");
+
+        let step = |b: &mut crate::change_view::tests::Bench,
+                    press: usize,
+                    answer: &dyn Fn(&remotes_dialog::RemotesDialog)| {
+            b.wb.remotes_dialog.as_ref().unwrap().press_for_tests(press);
+            b.wb.run_remotes_dialog(&mut b.tree);
+            answer(b.wb.remotes_dialog.as_ref().unwrap());
+            let told = b.told.clone();
+            b.until("the change", |b| {
+                b.wb.run_remotes_dialog(&mut b.tree);
+                !told.steps.lock().unwrap().is_empty()
+                    && !b.wb.remotes_dialog.as_ref().unwrap().is_checking()
+            });
+            b.steps()
+        };
+        let added = step(&mut b, 0, &|d| d.define_for_tests("fork", "u"));
+        assert_eq!(added, ["add remote fork u"]);
+        b.wb.remotes_dialog.as_ref().unwrap().select_for_tests(0);
+        let edited = step(&mut b, 2, &|d| d.define_for_tests("ours", "v"));
+        assert_eq!(edited, ["edit remote mine ours v"]);
+        let removed = step(&mut b, 1, &|d| d.confirm_for_tests());
+        assert_eq!(removed, ["remove remote mine"]);
     }
 
     /// A system that isn't Git but keeps Git's commits has GitHub's and

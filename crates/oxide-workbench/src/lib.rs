@@ -27779,12 +27779,13 @@ impl Workbench {
                 }
                 git::Done::Remotes { result, open } => {
                     if open {
+                        let system = self.git.vcs().map_or("Git", |r| r.system()).to_string();
                         match result {
                             Ok(list) => {
                                 self.remotes_dialog =
-                                    Some(remotes_dialog::RemotesDialog::show(tree, list));
+                                    Some(remotes_dialog::RemotesDialog::show(tree, &system, list));
                             }
-                            Err(e) => self.notice = Some(format!("Git remotes: {e}")),
+                            Err(e) => self.notice = Some(format!("{system} remotes: {e}")),
                         }
                     } else {
                         if result.is_ok() {
@@ -29407,8 +29408,9 @@ impl Workbench {
                         .push_root
                         .clone()
                         .unwrap_or_else(|| self.root_dir.clone());
-                    self.git.run_at(&at, "Define Remote", move |root| {
-                        oxide_git::remotes::add(root, &n, &u)
+                    self.git.run_repo(&at, "Define Remote", move |repo| {
+                        let remotes = repo.remotes().ok_or(git::NO_REMOTE)?;
+                        remotes.add(&n, &u).map(|()| String::new())
                     });
                 }
             }
@@ -34549,22 +34551,24 @@ impl Workbench {
             return;
         };
         for ask in d.sync(tree) {
-            use oxide_git::remotes as r;
+            use oxide_vcs::Remotes;
             use remotes_dialog::RemotesAsk;
-            let after = |change: Result<String, String>, root: &Path| git::Done::Remotes {
-                result: change.and_then(|_| r::list(root)),
-                open: false,
+            type Change = dyn FnOnce(&dyn Remotes) -> Result<(), String> + Send;
+            let mut change = |f: Box<Change>| {
+                self.git.spawn_primary(move |repo| {
+                    let remotes = repo.remotes().ok_or(git::NO_REMOTE.to_string());
+                    git::Done::Remotes {
+                        result: remotes.and_then(|r| f(r).and_then(|()| r.list())),
+                        open: false,
+                    }
+                })
             };
             match ask {
-                RemotesAsk::Add { name, url } => self
-                    .git
-                    .spawn(move |root| after(r::add(root, &name, &url), root)),
-                RemotesAsk::Edit { old, name, url } => self
-                    .git
-                    .spawn(move |root| after(r::edit(root, &old, &name, &url), root)),
-                RemotesAsk::Remove(name) => self
-                    .git
-                    .spawn(move |root| after(r::remove(root, &name), root)),
+                RemotesAsk::Add { name, url } => change(Box::new(move |r| r.add(&name, &url))),
+                RemotesAsk::Edit { old, name, url } => {
+                    change(Box::new(move |r| r.edit(&old, &name, &url)))
+                }
+                RemotesAsk::Remove(name) => change(Box::new(move |r| r.remove(&name))),
                 RemotesAsk::Close => self.remotes_dialog = None,
             }
         }
@@ -36975,9 +36979,12 @@ impl Workbench {
             self.start_push(None, None, false);
         } else if *action == GIT_MANAGE_REMOTES {
             if self.remotes_dialog.is_none() {
-                self.git.spawn(|root| git::Done::Remotes {
-                    result: oxide_git::remotes::list(root),
-                    open: true,
+                self.git.spawn_primary(|repo| {
+                    let remotes = repo.remotes().ok_or(git::NO_REMOTE.to_string());
+                    git::Done::Remotes {
+                        result: remotes.and_then(|r| r.list()),
+                        open: true,
+                    }
                 });
             }
         } else if *action == GOTO_LINE {

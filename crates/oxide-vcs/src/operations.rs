@@ -15,7 +15,8 @@ pub struct Logged {
     pub undo: bool,
     /// It can't be taken back: there was nothing before it.
     pub first: bool,
-    /// It can't be taken back, as what it did isn't only here (a push).
+    /// It can't be taken back, as what it did isn't only here (a push) or
+    /// isn't all on record (a remote's address).
     /// Taking back what came before leaves it as it is.
     pub stays: bool,
 }

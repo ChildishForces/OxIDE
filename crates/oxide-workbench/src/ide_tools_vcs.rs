@@ -379,7 +379,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "vcs_remote",
-            "Add or remove a remote (Git). The user is asked first.",
+            "Add or remove a remote. The user is asked first.",
             json!({
                 "action": one_of(&["add", "remove"], "What to do."),
                 "name": s("The remote's name."),
@@ -413,7 +413,8 @@ fn offers(repo: &dyn Repository, name: &str) -> bool {
         }
         "vcs_tag" => repo.tags().is_some(),
         "vcs_merge" | "vcs_reset" | "vcs_stash" | "vcs_stashes" | "vcs_worktree"
-        | "vcs_worktrees" | "vcs_remote" => git::is_git(repo),
+        | "vcs_worktrees" => git::is_git(repo),
+        "vcs_remote" => repo.remotes().is_some(),
         "create_pull_request" | "list_pull_requests" => repo.hosting().is_some(),
         // For a folder that has none.
         "vcs_init" => false,
@@ -1781,7 +1782,7 @@ impl Ask {
                 let after = all[..at].iter().filter(|o| !o.stays).count();
                 if after > 0 && !wanted.is_empty() && !self.on("later", false) {
                     return Err(format!(
-                        "There have been {} since: give `later` to undo those too.",
+                        "It isn't the newest, with {} since: give `later` to undo those too.",
                         count(after, "operation")
                     ));
                 }
@@ -2119,7 +2120,11 @@ impl Act {
         let index = || repo.index().ok_or("It has no staging area.".to_string());
         let locks = || repo.locks().ok_or("It has no locks.".to_string());
         let tags = || repo.tags().ok_or("It has no tags.".to_string());
-        use oxide_git::{branch_ops, remotes, rewrite, shelf, stash, worktree};
+        let remotes = || {
+            repo.remotes()
+                .ok_or("Its remotes can't be changed.".to_string())
+        };
+        use oxide_git::{branch_ops, rewrite, shelf, stash, worktree};
         match self {
             Act::Init => Err("It's under version control already.".into()),
             Act::Commit {
@@ -2264,8 +2269,14 @@ impl Act {
                 from,
             } => worktree::add_at(root, &folder, &branch, from.as_deref()),
             Act::RemoveWorktree(folder) => worktree::remove_at(root, &folder),
-            Act::AddRemote(name, url) => remotes::add(root, &name, &url),
-            Act::RemoveRemote(name) => remotes::remove(root, &name),
+            Act::AddRemote(name, url) => {
+                remotes()?.add(&name, &url)?;
+                Ok(format!("Added {name}."))
+            }
+            Act::RemoveRemote(name) => {
+                remotes()?.remove(&name)?;
+                Ok(format!("Removed {name}."))
+            }
         }
     }
 }
@@ -3081,6 +3092,16 @@ mod tests {
         assert_eq!(done(&told).unwrap(), "undo o3 false");
         b.ok("vcs_undo", json!({ "operation": "o2", "later": true }));
         assert_eq!(done(&told).unwrap(), "undo o2 true");
+
+        let remove = json!({ "action": "remove", "name": "mine" });
+        b.fails("vcs_remote", remove.clone(), "doesn't do that here");
+        let on = std::sync::atomic::Ordering::Relaxed;
+        told.hosted.store(true, on);
+        let add = json!({ "action": "add", "name": "two", "url": "u" });
+        b.ok("vcs_remote", add);
+        assert_eq!(done(&told).unwrap(), "add remote two u");
+        b.ok("vcs_remote", remove);
+        assert_eq!(done(&told).unwrap(), "remove remote mine");
     }
 
     #[test]

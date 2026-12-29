@@ -71,10 +71,11 @@ impl Remote for Jj {
     }
 
     fn addresses(&self) -> Result<Vec<(String, String)>, String> {
-        let said = self.run(How::Seen, &["git", "remote", "list"])?;
-        let text = String::from_utf8_lossy(&said.out).into_owned();
-        let each = text.lines().filter_map(|l| l.split_once(' '));
-        Ok(each.map(|(n, u)| (n.to_string(), u.to_string())).collect())
+        let each = oxide_vcs::Remotes::list(self)?.into_iter().flat_map(|r| {
+            let push = r.push_url.map(|url| (r.name.clone(), url));
+            std::iter::once((r.name, r.url)).chain(push)
+        });
+        Ok(each.collect())
     }
 
     fn fetch(&self) -> Result<String, String> {
@@ -144,7 +145,7 @@ impl Remote for Jj {
         target: Option<&str>,
     ) -> Result<PushInfo, String> {
         let all = self.bookmarks()?;
-        let remotes: Vec<String> = self.addresses()?.into_iter().map(|(n, _)| n).collect();
+        let remotes = self.remote_names()?;
         let branch = match branch {
             Some(b) => Some(b.to_string()),
             None => self.current_bookmark(&all)?,

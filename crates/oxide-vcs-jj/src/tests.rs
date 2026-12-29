@@ -1487,3 +1487,87 @@ fn a_repository_is_shared() {
         assert_eq!(b.jj.newest_pushed(), Some(b.id("First")));
     }
 }
+
+#[test]
+#[ignore = "needs jj"]
+fn remotes_are_added_changed_and_removed() {
+    use oxide_vcs::{Operations, RemoteAddress, Remotes};
+    for how in ["--colocate", "--no-colocate"] {
+        let b = Bench::cloned(&format!("remotes{how}"), how);
+        let jj = &b.jj;
+        let set: &dyn Remotes = &**jj;
+        let named = |name: &str| set.list().unwrap().into_iter().find(|r| r.name == name);
+        let place = |name: &str| b.dir.join(name).to_str().unwrap().to_string();
+        git(&b.dir, &["clone", "-q", "--bare", "up.git", "copy.git"]);
+        let (up, copy, nowhere) = (place("up.git"), place("copy.git"), place("nowhere"));
+
+        // Nothing's saved until the address answers.
+        for (name, url, why) in [
+            ("fork", nowhere.as_str(), "Remote URL test failed"),
+            ("origin", copy.as_str(), "already exists"),
+            ("-f", copy.as_str(), "isn't a valid"),
+            ("git", copy.as_str(), "reserved"),
+        ] {
+            let e = set.add(name, url).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
+        assert_eq!(set.list().unwrap().len(), 1);
+
+        b.write("a.txt", "mine\n");
+        jj.start_new("Mine").unwrap();
+        set.add("fork", &copy).unwrap();
+        assert_eq!(named("fork").unwrap().url, copy);
+        jj.fetch().unwrap();
+        // Pushed to elsewhere: that isn't part of the address.
+        let to = ["git", "remote", "set-url", "fork", "--push", &up];
+        jj.run(How::Write, &to).unwrap();
+        let fork = RemoteAddress {
+            name: "fork".into(),
+            url: copy.clone(),
+            push_url: Some(up.clone()),
+        };
+        assert_eq!(named("fork"), Some(fork));
+        let all = jj.addresses().unwrap();
+        assert!(all.contains(&("fork".into(), copy.clone())), "{all:?}");
+        assert!(all.contains(&("fork".into(), up.clone())), "{all:?}");
+        assert_eq!(jj.outgoing(None, None, None).unwrap().remotes.len(), 2);
+
+        // Renamed and moved: `main` follows it still.
+        let origin = named("origin").unwrap();
+        assert!(set.edit(&origin, "mine", &nowhere).is_err());
+        assert!(set.edit(&origin, "fork", &up).is_err());
+        assert_eq!(named("origin"), Some(origin.clone()));
+        set.edit(&origin, "mine", &copy).unwrap();
+        assert_eq!(named("mine").unwrap().url, copy);
+        assert_eq!(named("origin"), None);
+        let follows = |remote: &str| {
+            let all = jj.bookmarks().unwrap();
+            let of = |b: &&crate::bookmarks::Bookmark| b.remote.as_deref() == Some(remote);
+            all.iter().find(of).map(|b| (b.name.clone(), b.tracked))
+        };
+        assert_eq!(follows("mine"), Some(("main".into(), true)));
+
+        // On record, but not undone: what came before it is, and the
+        // server's bookmarks are the remotes' there are.
+        let all = Operations::list(&**jj, 20).unwrap();
+        let renamed = all.iter().find(|o| o.what.starts_with("Rename git remote"));
+        let renamed = renamed.unwrap();
+        assert!(renamed.stays && !renamed.undoable());
+        let e = jj.undo(&renamed.id, true).unwrap_err();
+        assert!(e.contains("Manage Remotes"), "{e}");
+        // Past the fetch too, which only told of the server's.
+        let last = jj.last().unwrap().unwrap();
+        assert!(last.what.starts_with("Commit "), "{last:?}");
+        jj.undo(&last.id, true).unwrap();
+        assert!(!b.summaries().contains(&"Mine".to_string()));
+        assert_eq!(std::fs::read_to_string(b.path("a.txt")).unwrap(), "mine\n");
+        assert_eq!(follows("mine"), Some(("main".into(), true)));
+        assert_eq!(follows("origin"), None);
+        assert_eq!(jj.ids("trunk()").unwrap(), [b.id("Start")]);
+        jj.fetch().unwrap();
+
+        set.remove("mine").unwrap();
+        assert_eq!((named("mine"), follows("mine")), (None, None));
+        assert!(set.remove("mine").is_err());
+    }
+}

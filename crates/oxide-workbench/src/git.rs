@@ -527,7 +527,7 @@ pub enum Done {
     /// (`open`), or after a change it asked for (the change's error, if
     /// it failed).
     Remotes {
-        result: Result<Vec<oxide_git::remotes::Remote>, String>,
+        result: Result<Vec<oxide_vcs::RemoteAddress>, String>,
         open: bool,
     },
     /// A stash's files (D-666).
@@ -2644,6 +2644,11 @@ pub(crate) mod tests {
             Some(self)
         }
 
+        fn remotes(&self) -> Option<&dyn oxide_vcs::Remotes> {
+            let has = self.hosted.load(std::sync::atomic::Ordering::Relaxed);
+            has.then_some(self as _)
+        }
+
         fn hosting(&self) -> Option<&dyn oxide_vcs::Hosting> {
             let has = self.hosted.load(std::sync::atomic::Ordering::Relaxed);
             has.then_some(self as _)
@@ -2747,6 +2752,36 @@ pub(crate) mod tests {
 
         fn share(&self, name: &str, url: &str) -> Result<(), String> {
             self.step(format!("share {name} {url}")).map(drop)
+        }
+    }
+
+    /// One, `mine`; what's asked is only told.
+    impl oxide_vcs::Remotes for Told {
+        fn list(&self) -> Result<Vec<oxide_vcs::RemoteAddress>, String> {
+            Ok(vec![oxide_vcs::RemoteAddress {
+                name: "mine".into(),
+                url: "https://told.example/mine".into(),
+                push_url: None,
+            }])
+        }
+
+        fn add(&self, name: &str, url: &str) -> Result<(), String> {
+            self.step(format!("add remote {name} {url}")).map(drop)
+        }
+
+        fn edit(
+            &self,
+            old: &oxide_vcs::RemoteAddress,
+            name: &str,
+            url: &str,
+        ) -> Result<(), String> {
+            let old = &old.name;
+            self.step(format!("edit remote {old} {name} {url}"))
+                .map(drop)
+        }
+
+        fn remove(&self, name: &str) -> Result<(), String> {
+            self.step(format!("remove remote {name}")).map(drop)
         }
     }
 
