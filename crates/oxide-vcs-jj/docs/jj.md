@@ -67,6 +67,13 @@ The branch widget and the log show jj's bookmarks as branches, and a server's as
 - **They can't be undone:** jj doesn't record a remote's address. The Operations tab lists what you did, but undoing goes past it and leaves the remotes as they are.
 - **Renaming** fails for a remote you've given settings of its own, such as a separate push URL. jj says so; remove it and add it again.
 
+## Patches
+
+[Patches](doc:git#patches) of the current change, or of changes in the log, are in Git's format, binary files included. Two things differ:
+
+- **What doesn't merge** when you apply one is marked in the files with `<<<<<<<` and `>>>>>>>`. jj sees that as your text, not as a conflict of its own, so edit the files to settle it.
+- **A change with files in conflict** can't be made a patch, or have one applied to it. [Settle](doc:jj#conflicts) it first.
+
 ## GitHub and GitLab
 
 [GitHub's](doc:git#github) and [GitLab's](doc:git#gitlab) features work as they do for Git, in any jj repository with a remote there. What differs:

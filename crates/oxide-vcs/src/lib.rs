@@ -16,6 +16,7 @@ mod hosting;
 pub mod locks;
 pub mod merge;
 mod operations;
+mod patches;
 mod remote;
 mod remotes;
 mod rewriting;
@@ -39,6 +40,7 @@ pub use history::{
 };
 pub use hosting::{Hosting, PullRequest, describe_pull_request};
 pub use operations::{Logged, Operations};
+pub use patches::Patches;
 pub use remote::{
     PushError, PushInfo, PushRequest, Remote, TagMode, UpdateMethod, UpdateOptions, Updated,
 };
@@ -374,6 +376,11 @@ pub trait Repository: Send + Sync {
 
     /// Setting up those servers, if there can be several, by name.
     fn remotes(&self) -> Option<&dyn Remotes> {
+        None
+    }
+
+    /// Making patches of its changes and applying them, if the system can.
+    fn patches(&self) -> Option<&dyn Patches> {
         None
     }
 

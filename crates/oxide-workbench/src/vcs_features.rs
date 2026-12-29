@@ -17,10 +17,6 @@ const ONLY_GIT: &[Action] = &[
     GIT_UNSTASH,
     GIT_SHELVE,
     GIT_UNSHELVE,
-    GIT_CREATE_PATCH,
-    GIT_COPY_PATCH,
-    GIT_APPLY_PATCH,
-    GIT_APPLY_PATCH_CLIPBOARD,
     GIT_PULL,
     GIT_MERGE,
     GIT_REBASE,
@@ -59,6 +55,13 @@ fn offers(repo: &dyn Repository, action: &Action) -> bool {
         repo.branches().is_some()
     } else if is(&[GIT_FETCH, GIT_UPDATE_PROJECT, GIT_PUSH]) {
         repo.remote().is_some()
+    } else if is(&[
+        GIT_CREATE_PATCH,
+        GIT_COPY_PATCH,
+        GIT_APPLY_PATCH,
+        GIT_APPLY_PATCH_CLIPBOARD,
+    ]) {
+        repo.patches().is_some()
     } else if is(&[GIT_MANAGE_REMOTES]) {
         repo.remotes().is_some()
     } else if is(&[GIT_RESOLVE]) {
@@ -390,6 +393,49 @@ mod tests {
         assert_eq!(wb.git_log.open_pages_for_tests().len(), 3);
         assert!(!tree.is_hidden(button));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Patches in a system that isn't Git: of its changes and commits, and
+    /// applied.
+    #[test]
+    fn a_systems_own_patches_are_made_and_applied() {
+        let mut b = crate::change_view::tests::bench("own-patches");
+        let actions = [
+            GIT_CREATE_PATCH,
+            GIT_COPY_PATCH,
+            GIT_APPLY_PATCH,
+            GIT_APPLY_PATCH_CLIPBOARD,
+        ];
+        assert!(!actions.iter().any(|a| b.wb.vcs_offers(a)));
+        assert!(!b.wb.git.branches_offer().patches);
+        let on = std::sync::atomic::Ordering::Relaxed;
+        b.told.hosted.store(true, on);
+        assert!(actions.iter().all(|a| b.wb.vcs_offers(a)));
+        assert!(b.wb.git.branches_offer().patches);
+
+        oxide_ui::clipboard::stand_in_for_tests();
+        b.wb.perform_action_without_cx(&mut b.tree, &GIT_COPY_PATCH);
+        b.until("the patch", |b| {
+            b.wb.notice.as_deref() == Some("Patch copied")
+        });
+        let copied = oxide_ui::clipboard::get().unwrap();
+        assert!(copied.starts_with("diff --git of "), "{copied}");
+        b.wb.perform_action_without_cx(&mut b.tree, &GIT_APPLY_PATCH_CLIPBOARD);
+        let told = b.told.clone();
+        b.until("it applied", move |_| {
+            !told.steps.lock().unwrap().is_empty()
+        });
+        assert_eq!(b.steps(), [format!("apply {copied}")]);
+
+        let of = vec!["r2".to_string(), "r3".into()];
+        let op = crate::log::CommitOp::CreatePatch(of);
+        b.wb.commit_op(&mut b.tree, op);
+        b.until("the commits' patch", |b| b.wb.save_patch.is_some());
+        let (text, name) = b.wb.save_patch.take().unwrap();
+        assert_eq!(
+            (text.as_str(), name.as_str()),
+            ("diff --git of r2 r3", "r3.patch")
+        );
     }
 
     /// Manage Remotes in a system that isn't Git: its name on the dialog,

@@ -32008,8 +32008,11 @@ impl Workbench {
                     .last()
                     .map(|i| i[..i.len().min(8)].to_string())
                     .unwrap_or_default();
-                self.git.spawn_at(&hr, move |root| git::Done::PatchText {
-                    result: oxide_git::patch::commits_patch(root, &ids),
+                self.git.spawn_repo(&hr, move |repo| git::Done::PatchText {
+                    result: match repo.patches() {
+                        Some(p) => p.of_commits(&ids),
+                        None => Err(git::NO_PATCHES.into()),
+                    },
                     name: format!("{short}.patch"),
                     clipboard: false,
                 });
@@ -32021,6 +32024,16 @@ impl Workbench {
             }
             _ => {}
         }
+    }
+
+    fn apply_patch(&mut self, tree: &mut WidgetTree, text: String) {
+        self.save_everything(tree);
+        let Some(root) = self.git.primary_root() else {
+            return;
+        };
+        self.git.run_repo(&root, "Applied the patch", move |repo| {
+            repo.patches().ok_or(git::NO_PATCHES)?.apply(&text)
+        });
     }
 
     /// A patch's file chosen (D-667): written, or read and applied.
@@ -32127,10 +32140,7 @@ impl Workbench {
             },
             PatchAnswer::Apply(path) => match std::fs::read_to_string(&path) {
                 Ok(text) => {
-                    self.save_everything(tree);
-                    self.git.run("Applied the patch", move |root| {
-                        oxide_git::patch::apply(root, &text)
-                    });
+                    self.apply_patch(tree, text);
                 }
                 Err(e) => self.notice = Some(format!("Can't read the patch: {e}")),
             },
@@ -36868,19 +36878,23 @@ impl Workbench {
             }
         } else if *action == GIT_CREATE_PATCH || *action == GIT_COPY_PATCH {
             // The Commit window's selected file, or its ticked ones.
-            let files: Vec<String> = self
-                .commit
-                .for_rollback(tree)
-                .iter()
-                .filter_map(|f| self.repo_rel(&f.path))
-                .collect();
+            let files = self.commit.for_rollback(tree).into_iter();
+            let files: Vec<PathBuf> = match self.git.primary_root() {
+                Some(root) => files
+                    .filter_map(|f| Some(root.join(self.repo_rel(&f.path)?)))
+                    .collect(),
+                None => Vec::new(),
+            };
             let clipboard = *action == GIT_COPY_PATCH;
             let name = self
                 .root_dir
                 .file_name()
                 .map_or_else(|| "changes".into(), |n| n.to_string_lossy().into_owned());
-            self.git.spawn(move |root| git::Done::PatchText {
-                result: oxide_git::patch::local_patch(root, &files),
+            self.git.spawn_primary(move |repo| git::Done::PatchText {
+                result: match repo.patches() {
+                    Some(p) => p.of_changes(&files),
+                    None => Err(git::NO_PATCHES.into()),
+                },
                 name: format!("{name}.patch"),
                 clipboard,
             });
@@ -36889,10 +36903,7 @@ impl Workbench {
         } else if *action == GIT_APPLY_PATCH_CLIPBOARD {
             match oxide_ui::clipboard::get() {
                 Some(text) if text.contains("@@") || text.contains("diff --git") => {
-                    self.save_everything(tree);
-                    self.git.run("Applied the patch", move |root| {
-                        oxide_git::patch::apply(root, &text)
-                    });
+                    self.apply_patch(tree, text);
                 }
                 _ => self.notice = Some("The clipboard holds no patch".into()),
             }

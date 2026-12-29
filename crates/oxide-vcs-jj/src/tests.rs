@@ -1571,3 +1571,98 @@ fn remotes_are_added_changed_and_removed() {
         assert!(set.remove("mine").is_err());
     }
 }
+
+#[test]
+#[ignore = "needs jj"]
+fn patches_are_made_and_applied() {
+    use oxide_vcs::Patches;
+    for how in ["--colocate", "--no-colocate"] {
+        let b = Bench::cloned(&format!("patches{how}"), how);
+        let jj = &b.jj;
+        let set: &dyn Patches = &**jj;
+        let read = |name: &str| std::fs::read(b.path(name)).ok();
+        let logged = || {
+            let said = jj.run(How::Seen, &["op", "log", "--no-graph", "-T", "\"x\""]);
+            said.unwrap().out.len()
+        };
+        // Settings that make patches nobody else can apply.
+        let store = jj.run(How::Seen, &["git", "root"]).unwrap().out;
+        let store = String::from_utf8(store).unwrap();
+        let config = ["--git-dir", store.trim(), "config", "diff.noprefix", "true"];
+        git(&b.dir, &config);
+
+        // The change as it is on disk: a binary file, a new one and one gone.
+        assert_eq!(set.of_changes(&[]).unwrap(), "");
+        b.write("a.txt", "1\ntwo\n3\n4\n5\n");
+        std::fs::write(b.path("data.bin"), [0u8, 1, 2, 255]).unwrap();
+        b.write("new [1].txt", "new\n");
+        std::fs::remove_file(b.path("src/b c.txt")).unwrap();
+        let before = logged();
+        let all = set.of_changes(&[]).unwrap();
+        let one = set.of_changes(&[b.path("new [1].txt")]).unwrap();
+        assert_eq!(logged(), before, "making one isn't an operation");
+        assert!(one.contains("+new") && !one.contains("two"), "{one}");
+        assert!(all.contains("GIT binary patch"), "{all}");
+
+        jj.start_new("First").unwrap();
+        b.write("a.txt", "1\ntwo\n3\nfour\n5\n");
+        jj.start_new("Second").unwrap();
+        let (first, second) = (b.id("First"), b.id("Second"));
+        assert_eq!(set.of_commits(std::slice::from_ref(&first)).unwrap(), all);
+        let both = set.of_commits(&[first.clone(), second.clone()]).unwrap();
+        assert!(both.contains("+two") && both.contains("+four"), "{both}");
+        let start = set.of_commits(&[b.id("Start")]).unwrap();
+        assert!(start.contains("+++ b/a.txt"), "{start}");
+
+        // Onto the start: all of it's there again.
+        jj.start_on(&[b.id("Start")]).unwrap();
+        assert_eq!(read("data.bin"), None);
+        assert_eq!(set.apply(&both).unwrap(), "");
+        assert_eq!(read("a.txt").unwrap(), b"1\ntwo\n3\nfour\n5\n");
+        assert_eq!(read("data.bin").unwrap(), [0, 1, 2, 255]);
+        assert_eq!(read("new [1].txt").unwrap(), b"new\n");
+        assert_eq!(read("src/b c.txt"), None);
+
+        // Where it doesn't fit: merged, and what isn't is marked.
+        jj.start_on(&[b.id("Start")]).unwrap();
+        b.write("a.txt", "0\n1\n2\n3\n4\n5\n");
+        let only = set.of_commits(std::slice::from_ref(&second)).unwrap();
+        assert_eq!(set.apply(&only).unwrap(), "");
+        assert_eq!(read("a.txt").unwrap(), b"0\n1\n2\n3\nfour\n5\n");
+        b.write("a.txt", "1\n2\n3\nvier\n5\n");
+        let said = set.apply(&only).unwrap();
+        assert_eq!(said, "with conflicts, marked in a.txt");
+        let marked = String::from_utf8(read("a.txt").unwrap()).unwrap();
+        assert!(marked.contains("vier\n=======\nfour\n"), "{marked}");
+
+        // Nothing's done of one that can't be, or that isn't one, or that
+        // changes jj's own.
+        b.write("a.txt", "else\n");
+        let own = "diff --git a/.jj/x b/.jj/x\nnew file mode 100644\n--- /dev/null\n\
+                   +++ b/.jj/x\n@@ -0,0 +1 @@\n+x\n";
+        let moved = "diff --git a/.jj/repo/store/type b/type\nsimilarity index 100%\n\
+                     rename from .jj/repo/store/type\nrename to type\n";
+        let odd = only.replace("a.txt", "none.txt");
+        for (patch, why) in [
+            ("", "empty"),
+            ("words", "No valid patches"),
+            (own, "isn't yours"),
+            (moved, "does not exist in index"),
+            (odd.as_str(), "none.txt"),
+        ] {
+            let e = set.apply(patch).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
+        assert_eq!(read(".jj/x"), None);
+        assert!(b.path(".jj/repo/store/type").exists());
+        assert_eq!(read("a.txt").unwrap(), b"else\n");
+
+        // A merge's own changes, not all that either side made.
+        jj.start_on(&[first, b.id("Start")]).unwrap();
+        b.write("merge.txt", "merged\n");
+        let own = set.of_changes(&[]).unwrap();
+        assert!(own.contains("+merged") && !own.contains("two"), "{own}");
+        jj.start_new("Merge").unwrap();
+        assert_eq!(set.of_commits(&[b.id("Merge")]).unwrap(), own);
+    }
+}

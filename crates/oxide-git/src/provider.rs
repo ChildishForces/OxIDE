@@ -16,8 +16,8 @@ use oxide_vcs::{
 use oxide_vcs::merge::{Conflict, Conflicted, Merging, Resolution};
 
 use crate::{
-    Repo, blame, branch_ops, cli, err, files, history, ignore, merge, push, refs, remotes, roots,
-    stage,
+    Repo, blame, branch_ops, cli, err, files, history, ignore, merge, patch, push, refs, remotes,
+    roots, stage,
 };
 
 /// Said for a file outside the repository.
@@ -236,6 +236,10 @@ impl Repository for Repo {
         Some(self)
     }
 
+    fn patches(&self) -> Option<&dyn oxide_vcs::Patches> {
+        Some(self)
+    }
+
     fn remotes(&self) -> Option<&dyn oxide_vcs::Remotes> {
         Some(self)
     }
@@ -373,6 +377,28 @@ impl Merging for Repo {
 
     fn abort(&self, operation: Operation) -> Result<String, String> {
         branch_ops::abort_op(&self.root, operation)
+    }
+}
+
+impl oxide_vcs::Patches for Repo {
+    fn of_commits(&self, ids: &[String]) -> Result<String, String> {
+        patch::commits_patch(&self.root, ids)
+    }
+
+    fn of_changes(&self, files: &[PathBuf]) -> Result<String, String> {
+        let rel = |f: &PathBuf| {
+            let rel = f.strip_prefix(&self.root).ok()?;
+            Some(rel.to_string_lossy().into_owned())
+        };
+        let rels = files.iter().map(|f| {
+            let outside = || format!("{} isn't in the repository", f.display());
+            rel(f).ok_or_else(outside)
+        });
+        patch::local_patch(&self.root, &rels.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    fn apply(&self, patch: &str) -> Result<String, String> {
+        patch::apply(&self.root, patch)
     }
 }
 
