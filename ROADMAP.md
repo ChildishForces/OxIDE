@@ -134,10 +134,6 @@ OxIDE has to support version control systems other than Git (maintainer, D-17984
 
 - [ ] **Lore beyond one machine:** test `oxide-vcs-lore` with a server on another machine, signing in (people's names on locks, an administrator unlocking another's file), and large files fetched on demand, and time its status in a large repository.
 
-**jj** (maintainer, D-1798494839): [ADR 0028](docs/adr/0028-jj.md) has the design and the rules. In order:
-
-- [ ] GitHub's and GitLab's features in a jj repository that's also Git's: they ask for `Git::git_root` and a current branch today.
-
 The plugin interface comes after this, in [`docs/plugin-roadmap.md`](docs/plugin-roadmap.md).
 
 ## Languages and editors

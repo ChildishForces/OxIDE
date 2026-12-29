@@ -74,8 +74,9 @@ impl Workbench {
             self.notice = Some("The repository has no GitLab remote".into());
             return;
         };
-        self.git.spawn(move |root| {
-            let commit = commit.or_else(|| oxide_git::hosting::newest_pushed(root));
+        self.git.spawn_primary(move |vcs| {
+            let root = vcs.root();
+            let commit = commit.or_else(|| vcs.hosting()?.newest_pushed());
             let done = move |r: Result<String, String>| {
                 if copy {
                     git::Done::CopyUrl(r)
@@ -111,14 +112,10 @@ impl Workbench {
             .iter()
             .map(|a| a.server.clone())
             .collect();
-        self.git.spawn(move |root| {
-            let remotes = oxide_git::remotes::list(root).unwrap_or_default();
-            let mut order: Vec<&oxide_git::remotes::Remote> =
-                remotes.iter().filter(|r| r.name == "origin").collect();
-            order.extend(remotes.iter());
-            let project = order.into_iter().find_map(|r| {
-                let mut p = gitlab::project_of(&r.url)?;
-                p.remote = r.name.clone();
+        self.git.spawn_primary(move |vcs| {
+            let project = git::hosted_at(vcs).into_iter().find_map(|(name, url)| {
+                let mut p = gitlab::project_of(&url)?;
+                p.remote = name;
                 (p.server == "gitlab.com"
                     || p.server.contains("gitlab")
                     || servers.contains(&p.server))

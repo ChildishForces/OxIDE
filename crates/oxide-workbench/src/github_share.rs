@@ -117,10 +117,16 @@ fn field(text: &str, into: &Rc<RefCell<String>>, placeholder: &str) -> TextField
     f
 }
 
+/// Whether they're the same folder, links followed.
+fn same(a: &Path, b: &Path) -> bool {
+    a == b
+        || a.canonicalize()
+            .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+}
+
 /// Off the UI thread: the repository made, then (when it has commits) the
 /// remote added and pushed; else its files, for the first commit.
 pub(crate) fn create(root: &Path, s: &Share, token: &str) -> git::Done {
-    use oxide_git::hosting;
     let made = s
         .host
         .create(
@@ -135,32 +141,38 @@ pub(crate) fn create(root: &Path, s: &Share, token: &str) -> git::Done {
         Ok(m) => m,
         Err(e) => return git::Done::GitHubShared(Err(e)),
     };
-    if !root.join(".git").exists()
-        && let Err(e) = oxide_git::cli::init(root)
-    {
-        return git::Done::GitHubShared(Err(e));
-    }
-    // An `origin` there already: the new remote is `github`.
-    let remotes = oxide_git::remotes::list(root).unwrap_or_default();
-    let remote = if s.remote == "origin" && remotes.iter().any(|r| r.name == "origin") {
-        s.host.name().to_lowercase()
-    } else {
-        s.remote.clone()
+    let shared = || -> Result<git::Done, String> {
+        let vcs = match git::find(root).filter(|r| same(r.root(), root)) {
+            Some(vcs) => vcs,
+            None => {
+                oxide_git::cli::init(root)?;
+                git::find(root).ok_or("The project's folder couldn't be made a repository")?
+            }
+        };
+        let hosting = git::hosting(&*vcs)?;
+        // An `origin` there already: the new remote is `github`.
+        let taken = |name: &str| git::hosted_at(&*vcs).iter().any(|(n, _)| n == name);
+        let remote = match s.remote == "origin" && taken("origin") {
+            true => s.host.name().to_lowercase(),
+            false => s.remote.clone(),
+        };
+        let made = Made {
+            remote,
+            clone,
+            page,
+        };
+        Ok(match hosting.uncommitted() {
+            Some(files) => git::Done::ShareFiles(made, files),
+            None => git::Done::GitHubShared(push(root, &made)),
+        })
     };
-    let made = Made {
-        remote,
-        clone,
-        page,
-    };
-    if !hosting::has_commits(root) {
-        return git::Done::ShareFiles(made, hosting::files_to_share(root));
-    }
-    git::Done::GitHubShared(push(root, &made))
+    shared().unwrap_or_else(|e| git::Done::GitHubShared(Err(e)))
 }
 
 /// The remote added and the current branch pushed to it; the page.
 pub(crate) fn push(root: &Path, m: &Made) -> Result<String, String> {
-    oxide_git::hosting::share(root, &m.remote, &m.clone)?;
+    let vcs = git::find(root).ok_or("The project isn't in a repository")?;
+    git::hosting(&*vcs)?.share(&m.remote, &m.clone)?;
     Ok(m.page.clone())
 }
 
@@ -171,7 +183,8 @@ pub(crate) fn first_commit(
     files: &[String],
     message: &str,
 ) -> Result<String, String> {
-    oxide_git::hosting::first_commit(root, files, message)?;
+    let vcs = git::find(root).ok_or("The project isn't in a repository")?;
+    git::hosting(&*vcs)?.first_commit(files, message)?;
     push(root, m)
 }
 

@@ -60,8 +60,18 @@ The branch widget and the log show jj's bookmarks as branches, and a server's as
 - {{action:git.updateProject}} fetches, then puts your changes on top of the server's: those of the current bookmark, or of the main one. It always rebases, and never makes a merge. If that causes conflicts, they stay in the changes, for you to [settle](doc:jj#conflicts).
 - {{action:git.push}} sends a bookmark. Every change it sends needs a description. If the server has commits yours hasn't, OxIDE offers to update first. That's also what you see after rewriting a change you've already pushed: choose **Force Push** then. A push never replaces commits you haven't fetched.
 
+## GitHub and GitLab
+
+[GitHub's](doc:git#github) and [GitLab's](doc:git#gitlab) features work as they do for Git, in any jj repository with a remote there. What differs:
+
+- **Creating a pull request** is for the current bookmark, so put one on your changes first with **New Branch…**. Each change in it needs a description.
+- **Checking one out** starts a new change on it. A fork's gets a bookmark of its own, such as `pr/12-fix-typo`. If you've added changes to that bookmark and the pull request was rewritten since, OxIDE won't check it out again: rename or delete the bookmark first.
+- **Checking one out in a worktree** makes a jj workspace beside the project.
+- **Looking at one's changes** adds nothing to the operation log.
+- **Sync Fork** puts your changes on top of the original's. If you've made no commits on your fork's main bookmark, that moves too.
+- **Sharing a project** sends the current bookmark. If there's none, it makes `main` on the newest change with a description.
+
 ## What differs from Git
 
-- **Not there yet:** GitHub's and GitLab's features. For those, use `jj` in the Terminal, or choose Git for the folder.
 - **No equivalent in jj:** the staging area, amending, stashes, sign-off and committing as another author.
 - **Not shown:** new files that your settings tell jj not to track by itself (`snapshot.auto-track`), and Git's worktrees.

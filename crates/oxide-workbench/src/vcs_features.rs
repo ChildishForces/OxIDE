@@ -30,6 +30,10 @@ const ONLY_GIT: &[Action] = &[
     GIT_SHOW_CONSOLE,
     GIT_SHOW_WORKTREES,
     gpg::CONFIGURE,
+];
+
+/// GitHub's and GitLab's.
+const HOSTED: &[Action] = &[
     GITHUB_OPEN,
     GITHUB_SYNC_FORK,
     GITHUB_ACCOUNTS,
@@ -48,8 +52,10 @@ fn offers(repo: &dyn Repository, action: &Action) -> bool {
         return true;
     }
     let is = |actions: &[Action]| actions.contains(action);
-    if is(ONLY_GIT) || *action == pull_requests::PullRequests::action() {
+    if is(ONLY_GIT) {
         false
+    } else if is(HOSTED) || *action == pull_requests::PullRequests::action() {
+        repo.hosting().is_some()
     } else if is(&[GIT_BRANCHES]) {
         repo.branches().is_some()
     } else if is(&[GIT_FETCH, GIT_UPDATE_PROJECT, GIT_PUSH]) {
@@ -383,5 +389,58 @@ mod tests {
         assert_eq!(wb.git_log.open_pages_for_tests().len(), 3);
         assert!(!tree.is_hidden(button));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A system that isn't Git but keeps Git's commits has GitHub's and
+    /// GitLab's features, through what it says itself.
+    #[test]
+    fn a_system_that_hosts_has_githubs_features() {
+        github::use_mock_store();
+        let mut b = crate::change_view::tests::bench("hosted");
+        let requests = pull_requests::PullRequests::action();
+        for action in HOSTED.iter().chain([&requests]) {
+            assert!(!b.wb.vcs_offers(action), "{action:?}");
+        }
+        let on = std::sync::atomic::Ordering::Relaxed;
+        b.told.hosted.store(true, on);
+        for action in HOSTED.iter().chain([&requests]) {
+            assert!(b.wb.vcs_offers(action), "{action:?}");
+        }
+        assert!(!b.wb.vcs_offers(&GIT_STASH));
+
+        let account = github::Account {
+            server: "github.example".into(),
+            login: "me".into(),
+        };
+        github::store_token(&account, "t").unwrap();
+        b.wb.github_accounts = vec![account];
+        let repo = github::Repo {
+            server: "github.example".into(),
+            owner: "octo".into(),
+            name: "hello".into(),
+            remote: "mine".into(),
+        };
+        b.wb.github_repo = Some(repo.clone());
+        let pr = github::Pr {
+            number: 7,
+            head_ref: "feat".into(),
+            head_repo: "octo/hello".into(),
+            base_ref: "main".into(),
+            ..Default::default()
+        };
+        b.wb.pr_ask(&mut b.tree, pull_requests::PrAsk::Checkout(pr.clone()));
+        b.until("the checkout", |b| {
+            let said = b.wb.notice.as_deref().unwrap_or("");
+            said == "Checked out pull request #7 as feat"
+        });
+        assert_eq!(b.steps(), ["check out 7 of mine false"]);
+        let texts = crate::review_texts(&*b.told, &repo, &pr, "a.txt").unwrap();
+        assert_eq!(texts, (String::new(), "a.txt".to_string()));
+
+        // Nothing current to make one of: it says what to do.
+        b.wb.git.branches.current = None;
+        b.wb.pr_ask(&mut b.tree, pull_requests::PrAsk::Create);
+        let said = b.wb.notice.clone().unwrap();
+        assert!(said.contains("Put a branch on your changes"), "{said}");
     }
 }
