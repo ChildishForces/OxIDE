@@ -20,10 +20,17 @@ final class TileImageView: UIImageView {
     var mediaID: UInt64 = 0
 }
 
+/// A tile's picture view, for the tile's button to say which was tapped.
+@MainActor
+final class TileRef {
+    weak var view: TileImageView?
+}
+
 struct TileImage: UIViewRepresentable {
     let image: UIImage
     let id: UInt64
     let size: CGSize
+    let tile: TileRef
 
     func makeUIView(context: Context) -> TileImageView {
         let view = TileImageView()
@@ -39,7 +46,8 @@ struct TileImage: UIViewRepresentable {
     func updateUIView(_ view: TileImageView, context: Context) {
         view.image = image
         view.mediaID = id
-        MediaSources.shared.register(view, for: id)
+        MediaSources.shared.register(view)
+        tile.view = view
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: TileImageView, context: Context) -> CGSize? {
@@ -47,22 +55,23 @@ struct TileImage: UIViewRepresentable {
     }
 }
 
-/// The tiles on screen, by media id, for the zoom transition. A cell that's
-/// reused shows another picture, so a view counts only while it still
-/// shows the one it was registered for.
+/// The tiles on screen, for the zoom transition. A picture may be in
+/// several messages, a tile in each; and a cell that's reused shows another
+/// picture, so a view counts for the one it shows now.
 @MainActor
 final class MediaSources {
     static let shared = MediaSources()
-    private let views = NSMapTable<NSNumber, TileImageView>(
-        keyOptions: .strongMemory, valueOptions: .weakMemory)
+    private let tiles = NSHashTable<TileImageView>.weakObjects()
+    /// The tile last tapped: the gallery grows out of it, and shrinks back
+    /// into it rather than another message's tile of the same picture.
+    weak var tapped: TileImageView?
 
-    func register(_ view: TileImageView, for id: UInt64) {
-        views.setObject(view, forKey: NSNumber(value: id))
+    func register(_ view: TileImageView) {
+        tiles.add(view)
     }
 
-    func view(for id: UInt64) -> TileImageView? {
-        guard let view = views.object(forKey: NSNumber(value: id)), view.mediaID == id else { return nil }
-        return view
+    func views(for id: UInt64) -> [TileImageView] {
+        tiles.allObjects.filter { $0.mediaID == id }
     }
 }
 

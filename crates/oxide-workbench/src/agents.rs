@@ -2963,6 +2963,7 @@ impl Agents {
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
             })
             .collect();
+        media::shown_again(&shown);
         self.chats[i].log.show_media(shown);
         self.panel_dirty = true;
         Ok(format!(
@@ -5567,13 +5568,15 @@ impl Agents {
             shown = oxide_companion_proto::msg::with_attached(&shown, &names);
         }
         if !media.is_empty() {
-            let links: Vec<String> = media
+            let files: Vec<PathBuf> = media
                 .iter()
                 .filter_map(|a| match a {
-                    Attachment::File(p) => Some(media::link(p)),
+                    Attachment::File(p) => Some(p.clone()),
                     _ => None,
                 })
                 .collect();
+            media::shown_again(&files);
+            let links: Vec<String> = files.iter().map(|p| media::link(p)).collect();
             shown.push_str(&format!("\n\n{}", links.join(" ")));
         }
         // A turn the agent began on its own ends as yours starts (D-1114).
@@ -5628,6 +5631,11 @@ impl Agents {
                 0
             }
         };
+        // The gallery reads the files as they are now: so do the thumbnails
+        // it opens out of, and the phones.
+        if media::shown_again(&items) {
+            self.chats[i].log.dirty = true;
+        }
         let clicks = self.chats[i].clicks.clone();
         let back = tree.focused();
         gallery::Gallery::show(tree, items, at, back, move |act| {

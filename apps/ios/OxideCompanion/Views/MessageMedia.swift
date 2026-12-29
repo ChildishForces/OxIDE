@@ -41,11 +41,17 @@ private struct MediaTile: View {
     let session: SessionRef
     let alone: Bool
     @Environment(AppModel.self) private var app
+    @State private var tile = TileRef()
 
     var body: some View {
         Group {
             if case .image(let image) = app.thumbnails[media.id] {
-                Button { app.viewedMedia = media } label: { picture(image) }
+                Button {
+                    MediaSources.shared.tapped = tile.view
+                    app.viewedMedia = media
+                } label: {
+                    picture(image)
+                }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(media.video ? "Video" : "Picture") \(media.name)")
                     .accessibilityHint(media.video ? "Plays it" : "Shows it larger")
@@ -60,7 +66,7 @@ private struct MediaTile: View {
     private func picture(_ image: UIImage) -> some View {
         let size = Self.size(image.size, alone: alone)
         // A UIKit view, which the gallery's zoom transition grows out of.
-        return TileImage(image: image, id: media.id, size: size)
+        return TileImage(image: image, id: media.id, size: size, tile: tile)
             .frame(width: size.width, height: size.height)
             .overlay {
                 if media.video {
