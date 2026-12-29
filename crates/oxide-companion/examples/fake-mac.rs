@@ -27,7 +27,8 @@
 //! the third session, `s 3 long` a reply of several paragraphs, taller than
 //! the phone's screen), `m` has the agent show the first of `--pictures`
 //! and a video in it, then say so (as `show_media` does; `m 2` in the
-//! second; the video plays on the phone from `--video`'s file), `r` revokes
+//! second; the video plays on the phone from `--video`'s file; `m 1 again`
+//! shows the last ones again, in another message), `r` revokes
 //! every device, `u` queues three prompts in the first session (one with
 //! files attached, one long; `u 12` twelve), `n` sends the next of them as
 //! a turn's end does, `f` forgets them, `l` lists them, `q` quits.
@@ -934,14 +935,16 @@ fn main() {
                         println!("no picture: start with --pictures");
                         continue;
                     };
-                    sent.push(picture.clone());
-                    let shot = sent.len() as u64;
-                    sent.push(
-                        o.video
-                            .clone()
-                            .unwrap_or_else(|| picture.with_extension("mov")),
-                    );
+                    if cmd.split(' ').nth(2) != Some("again") || sent.len() < 2 {
+                        sent.push(picture.clone());
+                        sent.push(
+                            o.video
+                                .clone()
+                                .unwrap_or_else(|| picture.with_extension("mov")),
+                        );
+                    }
                     let clip = sent.len() as u64;
+                    let shot = clip - 1;
                     for body in [
                         EntryBody::Agent {
                             markdown: String::new(),

@@ -405,9 +405,9 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         return items.contains(media) ? items : [media]
     }
 
-    /// The entry whose message lists `media`.
+    /// The latest entry whose message lists `media`.
     private func entry(showing media: UInt64) -> UInt64? {
-        ordered.first { entry in
+        ordered.last { entry in
             switch entry.body {
             case .user(_, let m, _), .agent(_, let m): m.contains { $0.id == media }
             default: false
@@ -415,14 +415,16 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         }?.id
     }
 
-    /// The tile of `media` while it's in sight, for the zoom transition.
+    /// The tile of `media` while it's in sight, for the zoom transition: the
+    /// one tapped, else the latest message's.
     private func tile(of media: UInt64) -> UIView? {
-        guard let view = MediaSources.shared.view(for: media), view.isDescendant(of: list) else {
-            return nil
-        }
-        let frame = view.convert(view.bounds, to: list)
         let seen = list.bounds.inset(by: list.adjustedContentInset)
-        return seen.intersects(frame) ? view : nil
+        let tiles = MediaSources.shared.views(for: media)
+            .filter { $0.isDescendant(of: list) }
+            .map { (view: $0, frame: $0.convert($0.bounds, to: list)) }
+            .filter { seen.intersects($0.frame) }
+        let tapped = tiles.first { $0.view === MediaSources.shared.tapped }
+        return (tapped ?? tiles.max { $0.frame.minY < $1.frame.minY })?.view
     }
 
     /// Scrolls the chat, under the gallery, to the message of the picture

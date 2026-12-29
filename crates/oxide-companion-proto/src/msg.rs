@@ -659,7 +659,8 @@ pub fn split_attached(text: &str) -> (&str, Vec<String>) {
 
 /// A picture or video in a message, to ask for with
 /// [`ToMac::GetThumbnail`]. The id is the same each time the Mac gives the
-/// transcript, so the phone can keep what it got.
+/// transcript, so the phone can keep what it got, until the file is shown
+/// again changed: that's another picture, with another id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntryMedia {
     pub id: u64,

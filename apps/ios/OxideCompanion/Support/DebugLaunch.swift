@@ -46,7 +46,8 @@
 //   the Mac may share), through the edit menu's own Paste.
 // - `-composerSend YES`: taps Send 4 s after the composer appears.
 // - `-openMedia YES`: opens the open session's first picture, 4 s after it
-//   comes; `-openMedia video`, its first video.
+//   comes; `-openMedia video`, its first video. `-openMediaFrom first|last`
+//   taps its tile in the first or last message in sight that shows it.
 // - `-galleryStep SECS`: in the gallery, turns to the next picture that
 //   long after it opens; `-galleryBack YES`, then back to the first after
 //   as long again.
@@ -258,6 +259,14 @@ enum DebugLaunch {
             mediaOpened = true
             Task {
                 try? await Task.sleep(for: .seconds(4))
+                let tiles = MediaSources.shared.views(for: first.id)
+                    .filter { $0.window != nil }
+                    .sorted { $0.convert($0.bounds, to: nil).minY < $1.convert($1.bounds, to: nil).minY }
+                switch UserDefaults.standard.string(forKey: "openMediaFrom") {
+                case "first": MediaSources.shared.tapped = tiles.first
+                case "last": MediaSources.shared.tapped = tiles.last
+                default: break
+                }
                 app.viewedMedia = first
             }
             return

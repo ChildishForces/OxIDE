@@ -1617,6 +1617,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A file written over and shown again in one chat has another id in
+    /// every chat that has it, so each is given to phones again.
+    #[test]
+    fn a_changed_picture_is_told_of_in_every_chat() {
+        let (mut tree, mut agents) = agents_with_chat(&["default"]);
+        for id in ["s2", "s3"] {
+            agents.new_session(&mut tree, Some(0));
+            agents.chats.last_mut().unwrap().record.id = id.into();
+        }
+        let dir = std::env::temp_dir().join(format!("oxide-phone-again-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = dir.join("shot.png");
+        let save = |w| image::RgbaImage::new(w, 20).save(&shot).unwrap();
+        save(30);
+        let arg = [shot.to_string_lossy().into_owned()];
+        agents.show_media("s1", &arg).unwrap();
+        agents.show_media("s2", &arg).unwrap();
+        let was = super::super::media::phone_id(&shot);
+        for c in &mut agents.chats {
+            c.log.dirty = false;
+        }
+        save(300);
+        agents.show_media("s1", &arg).unwrap();
+        let dirty: Vec<bool> = agents.chats.iter().map(|c| c.log.dirty).collect();
+        assert_eq!(dirty, [true, true, false]);
+        let id = super::super::media::phone_id(&shot);
+        assert_ne!(id, was);
+        assert!(agents.remote_thumbnail("s2", id, Box::new(|_| ())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A phone can't have a picture on the Mac sent to it by writing a link
     /// to it in a prompt.
     #[test]

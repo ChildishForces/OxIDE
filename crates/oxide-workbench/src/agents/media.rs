@@ -10,7 +10,8 @@
 //! platform's (ImageIO on macOS: HEIC, TIFF), SVGs rasterized, and a
 //! video's frame a second in from the platform (AVFoundation on macOS; a
 //! tile with its name elsewhere). They're kept for the session, shared by
-//! every chat.
+//! every chat, and made again when a file that has changed is shown again
+//! ([`shown_again`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -290,6 +291,8 @@ type Done = Arc<Mutex<Vec<(PathBuf, bool, Option<(Frame, (u32, u32))>)>>>;
 /// The session's thumbnails (the UI thread's).
 #[derive(Default)]
 struct Thumbs {
+    /// What each file was when it was last shown.
+    stamps: RefCell<HashMap<PathBuf, Option<Stamp>>>,
     shown: RefCell<HashMap<PathBuf, Thumb>>,
     /// Pictures decoded for the gallery, the most recently asked for last.
     full: RefCell<Vec<(PathBuf, Thumb)>>,
@@ -304,6 +307,15 @@ struct Thumbs {
     done: Done,
     worker: RefCell<Option<mpsc::Sender<Job>>>,
     wake: Wake,
+}
+
+/// What tells a file from the one that was there before: when it was
+/// written, and its size.
+type Stamp = (std::time::SystemTime, u64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 /// Where the worker wakes the UI thread (set by the first poll).
@@ -356,10 +368,21 @@ impl Thumbs {
             return;
         }
         let Some(kind) = kind(path) else { return };
+        self.stamp(path);
         self.shown
             .borrow_mut()
             .insert(path.to_path_buf(), Thumb::Loading);
         self.send(Job::Decode(path.to_path_buf(), kind, false));
+    }
+
+    /// What `path` was when it was last shown (now, the first time).
+    fn stamp(&self, path: &Path) -> Option<Stamp> {
+        if let Some(s) = self.stamps.borrow().get(path) {
+            return *s;
+        }
+        let s = stamp(path);
+        self.stamps.borrow_mut().insert(path.to_path_buf(), s);
+        s
     }
 
     /// `path` decoded for the gallery, asked for once while it's kept.
@@ -380,6 +403,33 @@ impl Thumbs {
         drop(full);
         self.send(Job::Decode(path.to_path_buf(), Kind::Picture, true));
     }
+}
+
+/// `paths` are being shown, perhaps not for the first time: the thumbnails
+/// of those whose files have changed since are made again, the old ones
+/// staying until then, and so are the gallery's large pictures of them.
+/// Those that had changed. A file that's gone keeps the picture it had.
+pub(super) fn shown_again(paths: &[PathBuf]) -> Vec<PathBuf> {
+    THUMBS.with(|t| {
+        let mut changed = Vec::new();
+        for path in paths {
+            let was = t.stamp(path);
+            let now = stamp(path);
+            if now.is_none() || now == was {
+                continue;
+            }
+            changed.push(path.clone());
+            t.stamps.borrow_mut().insert(path.clone(), now);
+            let Some(kind) = kind(path) else { continue };
+            if t.shown.borrow().contains_key(path) {
+                t.send(Job::Decode(path.clone(), kind, false));
+            }
+            if t.full.borrow().iter().any(|(p, _)| p == path) {
+                t.send(Job::Decode(path.clone(), kind, true));
+            }
+        }
+        changed
+    })
 }
 
 /// What the gallery has of `path` to show: its picture decoded large
@@ -522,11 +572,20 @@ pub(super) fn take_pressed() -> Option<WidgetId> {
     THUMBS.with(|t| t.pressed.take())
 }
 
-/// What a phone calls a file in a message: the same each time, and not
-/// saying where it is.
+/// What a phone calls a file in a message: the same each time while the
+/// file is (it keeps the picture by it), and not saying where it is.
 pub(super) fn phone_id(path: &Path) -> u64 {
     use sha2::Digest;
-    let hash = sha2::Sha256::digest(path.to_string_lossy().as_bytes());
+    let mut hash = sha2::Sha256::new_with_prefix(path.to_string_lossy().as_bytes());
+    if let Some((written, size)) = THUMBS.with(|t| t.stamp(path)) {
+        let written = written
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        hash.update([0]);
+        hash.update(written.to_be_bytes());
+        hash.update(size.to_be_bytes());
+    }
+    let hash = hash.finalize();
     u64::from_be_bytes(hash[..8].try_into().expect("a hash is 32 bytes"))
 }
 
@@ -645,6 +704,8 @@ pub(super) fn arrived(tree: &mut WidgetTree, wake: Option<&Arc<dyn Fn() + Send +
             return;
         }
         let mut gallery = false;
+        // A thumbnail made again: any strip may show it.
+        let mut again = false;
         {
             let mut shown = t.shown.borrow_mut();
             let mut full = t.full.borrow_mut();
@@ -667,7 +728,8 @@ pub(super) fn arrived(tree: &mut WidgetTree, wake: Option<&Arc<dyn Fn() + Send +
                         slot.1 = thumb;
                     }
                 } else {
-                    shown.insert(path, thumb);
+                    let old = shown.insert(path, thumb);
+                    again |= !matches!(old, None | Some(Thumb::Loading));
                 }
             }
         }
@@ -682,7 +744,10 @@ pub(super) fn arrived(tree: &mut WidgetTree, wake: Option<&Arc<dyn Fn() + Send +
                 None => *t.gallery.borrow_mut() = None,
             }
         }
-        let waiting: Vec<WidgetId> = t.waiting.borrow_mut().drain(..).collect();
+        let mut waiting: Vec<WidgetId> = t.waiting.borrow_mut().drain(..).collect();
+        if again {
+            waiting = t.strips.borrow().clone();
+        }
         let mut still = Vec::new();
         for id in waiting {
             // Reached through `get_mut`: measured again (its size comes
@@ -1154,6 +1219,81 @@ mod tests {
         std::fs::write(&broken, b"not a picture").unwrap();
         assert!(decode(&broken, Kind::Picture, MAX_PX).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file written over and shown again is a new picture, in every strip
+    /// that has it and on the phone; shown again as it was, or gone, it's
+    /// the same one.
+    #[test]
+    fn a_changed_file_shown_again_is_read_again() {
+        let dir = std::env::temp_dir().join(format!("oxide-media-again-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = dir.join("shot.png");
+        let save = |w, h| {
+            image::RgbaImage::from_pixel(w, h, image::Rgba([10, 200, 30, 255]))
+                .save(&shot)
+                .unwrap()
+        };
+        save(100, 50);
+        let mut tree = WidgetTree::new();
+        let root = tree.add(oxide_ui::kit::widgets::Panel::new(Default::default()));
+        tree.set_root(root);
+        let wait_for = |tree: &mut WidgetTree, strip: WidgetId, size: (f32, f32)| {
+            let start = std::time::Instant::now();
+            loop {
+                arrived(tree, None);
+                let s = tree.get_mut_quiet::<MediaStrip>(strip).unwrap();
+                if !s.loading() && s.sizes() == [size] {
+                    return;
+                }
+                assert!(start.elapsed().as_secs() < 10, "{:?}", s.sizes());
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let items = vec![shot.clone()];
+        assert!(shown_again(&items).is_empty(), "the first time");
+        let first = MediaStrip::add(&mut tree, root, items.clone(), |_| {});
+        wait_for(&mut tree, first, (100.0, 50.0));
+        let id = phone_id(&shot);
+        let surface = thumbnail_of(&shot);
+        assert!(shown_again(&items).is_empty(), "as it was");
+        // Written over: nothing changes until it's shown again.
+        save(60, 90);
+        assert_eq!(phone_id(&shot), id);
+        assert_eq!(shown_again(&items), items);
+        assert_ne!(phone_id(&shot), id);
+        assert_eq!(thumbnail_of(&shot), surface, "the old one until then");
+        let second = MediaStrip::add(&mut tree, root, items.clone(), |_| {});
+        for strip in [second, first] {
+            wait_for(&mut tree, strip, (60.0, 90.0));
+        }
+        assert_ne!(thumbnail_of(&shot), surface);
+        // Written over while the gallery shows it: read again there too.
+        let large = |tree: &mut WidgetTree, size: (f32, f32)| {
+            let start = std::time::Instant::now();
+            loop {
+                arrived(tree, None);
+                let mut now = None;
+                picture_of(&shot, |p| now = p.map(|(full, size, _)| (full, size)));
+                if now == Some((true, size)) {
+                    return;
+                }
+                assert!(start.elapsed().as_secs() < 10, "{now:?}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        gallery_wants(Some(root), &items, 0);
+        large(&mut tree, (60.0, 90.0));
+        save(80, 40);
+        assert_eq!(shown_again(&items), items);
+        large(&mut tree, (80.0, 40.0));
+        gallery_wants(None, &[], 0);
+        // Gone: what it showed stays.
+        let id = phone_id(&shot);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(shown_again(&items).is_empty());
+        assert_eq!(phone_id(&shot), id);
+        assert!(thumbnail_of(&shot).is_some());
     }
 
     /// A phone gets a JPEG, or a PNG for a picture with clear pixels, that
