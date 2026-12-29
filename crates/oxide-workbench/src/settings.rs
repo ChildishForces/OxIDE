@@ -895,6 +895,26 @@ pub fn write_shared(root: &Path, values: &BTreeMap<String, Value>) -> std::io::R
     std::fs::write(file, text)
 }
 
+/// `values` with what changed from `before` to `now`.
+pub fn with_changes(
+    mut values: BTreeMap<String, Value>,
+    before: &BTreeMap<String, Value>,
+    now: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
+    for key in before.keys().chain(now.keys()) {
+        match now.get(key) {
+            same if same == before.get(key) => {}
+            Some(value) => {
+                values.insert(key.clone(), value.clone());
+            }
+            None => {
+                values.remove(key);
+            }
+        }
+    }
+    values
+}
+
 /// Put what changed from `before` to `now` in a project's shared settings,
 /// if it shares them. The rest of the file stays as it is on the disk: a
 /// pull may have changed it since, and it may have settings of a newer
@@ -911,18 +931,7 @@ pub fn update_shared(
         };
     };
     let on_disk = read?;
-    let mut values = on_disk.clone();
-    for key in before.keys().chain(now.keys()) {
-        match now.get(key) {
-            same if same == before.get(key) => {}
-            Some(value) => {
-                values.insert(key.clone(), value.clone());
-            }
-            None => {
-                values.remove(key);
-            }
-        }
-    }
+    let values = with_changes(on_disk.clone(), before, now);
     if values == on_disk {
         return Ok(());
     }
@@ -3013,6 +3022,51 @@ mod tests {
             assert_eq!(read["editor.indent.size"], Value::from(5));
             assert_eq!(read["x.y"], Value::from(1));
             assert_eq!(open().1.settings.int("editor.indent.size"), 5);
+        });
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    /// A setting changed while the shared file can't be read: said once,
+    /// and shared once the file is mended, by a later window too.
+    #[test]
+    fn a_change_waits_for_a_shared_file_that_cant_be_read() {
+        let root = dir().join("broken");
+        std::fs::create_dir_all(root.join(".oxide")).unwrap();
+        let write = |text: &str| std::fs::write(shared_file(&root), text).unwrap();
+        let size = "editor.indent.size";
+        write("[editor.indent]\nsize = 3\n");
+        crate::state::with_test_data_dir(&root.with_extension("state"), || {
+            let open = || {
+                let mut tree = oxide_ui::kit::WidgetTree::new();
+                let mut wb = crate::Workbench::build(
+                    &mut tree,
+                    root.clone(),
+                    Vec::new(),
+                    Box::new(|_| Box::new(|_| Vec::new())),
+                );
+                wb.restore_state(&mut tree);
+                (tree, wb)
+            };
+            let (mut tree, mut wb) = open();
+            write("<<<<<<<\n");
+            wb.settings.set(size, Some(Value::from(5)), Scope::Project);
+            wb.save_state(&mut tree);
+            assert!(wb.notice.take().unwrap().contains("Can't share"));
+            wb.save_state(&mut tree);
+            assert_eq!(wb.notice, None, "said once");
+            // Still broken as it's opened again.
+            let (mut tree, mut wb) = open();
+            assert_eq!(wb.settings.int(size), 5);
+            wb.save_state(&mut tree);
+            write("[editor.indent]\nsize = 3\n\n[x]\ny = 1\n");
+            let (mut tree, mut wb) = open();
+            assert_eq!(wb.settings.int(size), 5);
+            wb.save_state(&mut tree);
+            let read = read_shared(&root).unwrap().unwrap();
+            assert_eq!((&read[size], &read["x.y"]), (&5.into(), &1.into()));
+            // Shared now: the file wins again.
+            write("[editor.indent]\nsize = 2\n");
+            assert_eq!(open().1.settings.int(size), 2);
         });
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }

@@ -3471,6 +3471,8 @@ pub struct Workbench {
     /// The project's settings as last read or shared: what differs from
     /// them was changed here ([`settings::update_shared`]).
     shared_from: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Why they couldn't be shared, once it's been said.
+    share_error: Option<String>,
     /// Editors show a minimap (D-147).
     minimap: bool,
     /// Settings (ADR 0008, D-160), the version last applied, the global
@@ -5585,6 +5587,7 @@ impl Workbench {
             index: None,
             persist: true,
             shared_from: Default::default(),
+            share_error: None,
             minimap: true,
             settings: {
                 let mut s = settings::Settings::default();
@@ -22887,6 +22890,7 @@ impl Workbench {
             ws.window_sizes.entry(id.clone()).or_insert(*size);
         }
         ws.settings = self.settings.project_values();
+        ws.settings_shared = (ws.settings != self.shared_from).then(|| self.shared_from.clone());
         // Tool windows moved (D-241).
         ws.anchors = self
             .moved
@@ -23046,12 +23050,26 @@ impl Workbench {
         }
         // Shared through version control (S21): the project's file wins,
         // for a project never opened here too.
-        match settings::read_shared(&self.root_dir) {
-            Some(Ok(v)) => self.settings.set_project_values(v),
+        // What was changed here and couldn't be written to it still counts.
+        let unshared = ws.as_ref().and_then(|ws| ws.settings_shared.clone());
+        let mine = self.settings.project_values();
+        let shared = settings::read_shared(&self.root_dir);
+        self.shared_from = match (&shared, &unshared) {
+            (Some(Err(_)), Some(before)) => before.clone(),
+            _ => mine.clone(),
+        };
+        match shared {
+            Some(Ok(v)) => {
+                self.settings.set_project_values(v);
+                self.shared_from = self.settings.project_values();
+                if let Some(before) = &unshared {
+                    let all = settings::with_changes(self.shared_from.clone(), before, &mine);
+                    self.settings.set_project_values(all);
+                }
+            }
             Some(Err(e)) => self.notice = Some(format!("Can't read the project's settings: {e}")),
             None => {}
         }
-        self.shared_from = self.settings.project_values();
         let Some(ws) = ws else {
             return;
         };
@@ -23324,8 +23342,16 @@ impl Workbench {
             return;
         }
         match settings::update_shared(&self.root_dir, &self.shared_from, &now) {
-            Ok(()) => self.shared_from = now,
-            Err(e) => eprintln!("can't share the project's settings: {e}"),
+            Ok(()) => {
+                self.shared_from = now;
+                self.share_error = None;
+            }
+            // Tried again at each save: said once.
+            Err(e) if self.share_error.as_ref() != Some(&e) => {
+                self.notice = Some(format!("Can't share the project's settings: {e}"));
+                self.share_error = Some(e);
+            }
+            Err(_) => {}
         }
     }
 
