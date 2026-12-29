@@ -260,14 +260,29 @@ Where your files are part of a current change, the log can rewrite any change, n
 - **Rebase…** moves it: only that change, it and what's after it, or the whole line it's on. Put it on top of another change, right after it, or right before it. Type part of a branch's name, an ID or a description to find where.
 - **Duplicate…** puts a copy somewhere, as a cherry-pick does.
 - **Revert with a New Change** adds a change, before the current one, that undoes it.
-- **Abandon…** takes it out of the history.
+- **Abandon** takes it out of the history.
 - **Move a Branch Here…** puts one of your branches on it.
 
 Right-click a file in a change's details to move its changes to the current change (**Move Selected Changes to the Current Change**) or to another (**Move Selected Changes Into…**), to make them a change of their own (**Extract Selected Changes to a New Change…**), or to drop them.
 
+When it's done, a notification says what happened. If your version control system records its operations, it has an **Undo** link, and nothing asks you first: see [Undoing operations](#undoing-operations).
+
 None of these stops part way. If something conflicts, the conflict stays in the change it's in, the status bar says how many changes have one, and you can settle it when you like.
 
 To settle it, right-click the change with the red mark and choose **Resolve Conflicts…**. The [Conflicts dialog](doc:git#resolving-merge-conflicts) lists that change's files. What you settle goes into that change, and the changes after it are put on the result, so your own files don't have to go back to it first. Start with the earliest change that has conflicts: that often settles the later ones too, and the dialog names it. If it's your files that have the conflicts, {{action:git.resolveConflicts}} works as well.
+
+### Undoing operations
+
+Some version control systems record everything done to a repository, by OxIDE or in a terminal. There, {{action:vcs.undoOperation}} takes back the last thing done: a rebase, a new change, a branch deleted. Choose it again to go one further back.
+
+Undoing puts the repository and your files back as they were before the operation. Files you've edited since keep your edits. If one of them was changed by the operation too, nothing is undone, and the message names the file.
+
+{{action:vcs.showOperations}} opens the **Operations** tab, with the newest first: what was done, the command, and when. Your edits to files aren't listed. In its toolbar:
+
+- **Undo Last Operation** does the same as the menu.
+- **Go Back to Before the Selected Operation…** also undoes everything after it. It says how much that is first.
+
+Right-click an operation for the same, or to copy its command or ID. Undoing is an operation too, so you can undo it in the list. What you've pushed stays on the server.
 
 ### Rolling back changes
 

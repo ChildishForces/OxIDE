@@ -558,6 +558,11 @@ pub enum Done {
     TodoChecked(u64, crate::commit_checks::TodoFound),
     /// A push's result (D-650), and what it was.
     Pushed(Result<String, oxide_vcs::PushError>, oxide_vcs::PushRequest),
+    /// What the operation of this title did, to take back, and what to say
+    /// of it; before its `Op`.
+    Did(String, String, crate::operations::Did),
+    /// The operations, newest first, for the nth ask.
+    Operations(u64, Result<Vec<oxide_vcs::Logged>, String>),
     /// The repository's worktrees (D-428).
     Worktrees(Result<Vec<oxide_git::worktree::Listed>, String>),
     /// `HEAD` moved (a commit, a checkout, a pull): what was worked out
@@ -826,6 +831,8 @@ pub struct Git {
     root_ignored: HashMap<PathBuf, Vec<PathBuf>>,
     root_stage: HashMap<PathBuf, Vec<oxide_vcs::StageEntry>>,
     root_branches: HashMap<PathBuf, Branches>,
+    /// How many times the operations were asked for.
+    operations_asks: u64,
     detected: Vec<PathBuf>,
     mapping: Option<Vec<PathBuf>>,
     /// Each root's log as last read, and which root each commit is in
@@ -871,6 +878,7 @@ impl Git {
             root_ignored: HashMap::new(),
             root_stage: HashMap::new(),
             root_branches: HashMap::new(),
+            operations_asks: 0,
             detected: Vec::new(),
             mapping: None,
             root_logs: HashMap::new(),
@@ -1325,7 +1333,23 @@ impl Git {
             git: is_git(&**repo),
             renames: repo.branches().is_some_and(|b| b.renames()),
             tags: repo.tags().is_some(),
+            operations: repo.operations().is_some(),
         })
+    }
+
+    /// Read the project's own repository's operations.
+    pub(crate) fn list_operations(&mut self, limit: usize) {
+        self.operations_asks += 1;
+        let n = self.operations_asks;
+        self.spawn_primary(move |repo| {
+            let list = repo.operations().map(|o| o.list(limit));
+            Done::Operations(n, list.unwrap_or_else(|| Ok(Vec::new())))
+        });
+    }
+
+    /// Whether the `n`th ask is the last: a later one's answer is newer.
+    pub(crate) fn operations_asked(&self, n: u64) -> bool {
+        self.operations_asks == n
     }
 
     /// Whether a push can replace the server's commits. Without a
@@ -2369,6 +2393,9 @@ pub(crate) mod tests {
         /// The files change `r2` has in conflict; `None` for a system that
         /// has none.
         pub(crate) kept: std::sync::Mutex<Option<Vec<&'static str>>>,
+        /// What was done, newest first; `None` for a system that doesn't
+        /// record it.
+        pub(crate) recorded: std::sync::Mutex<Option<Vec<oxide_vcs::Logged>>>,
     }
 
     /// A [`Told`] repository at `root`, at its revision `r1`.
@@ -2384,6 +2411,7 @@ pub(crate) mod tests {
             files: Default::default(),
             steps: Default::default(),
             kept: Default::default(),
+            recorded: Default::default(),
         })
     }
 
@@ -2582,6 +2610,11 @@ pub(crate) mod tests {
             Some(self)
         }
 
+        fn operations(&self) -> Option<&dyn oxide_vcs::Operations> {
+            let has = self.recorded.lock().unwrap().is_some();
+            has.then_some(self as _)
+        }
+
         fn rewriting(&self) -> Option<&dyn oxide_vcs::Rewriting> {
             let has = self.change.lock().unwrap().is_some();
             has.then_some(self as _)
@@ -2590,8 +2623,47 @@ pub(crate) mod tests {
 
     impl Told {
         fn step(&self, step: String) -> Result<String, String> {
+            self.record(&step, false);
             self.steps.lock().unwrap().push(step);
             Ok(String::new())
+        }
+
+        /// An operation made: `o1`, `o2` and so on.
+        pub(crate) fn record(&self, what: &str, undo: bool) {
+            if let Some(all) = &mut *self.recorded.lock().unwrap() {
+                let made = oxide_vcs::Logged {
+                    id: format!("o{}", all.len() + 1),
+                    what: what.into(),
+                    command: format!("told {what}"),
+                    undo,
+                    first: all.is_empty(),
+                    ..Default::default()
+                };
+                all.insert(0, made);
+            }
+        }
+    }
+
+    impl oxide_vcs::Operations for Told {
+        fn list(&self, limit: usize) -> Result<Vec<oxide_vcs::Logged>, String> {
+            let mut all = self.recorded.lock().unwrap().clone().unwrap();
+            all.truncate(limit);
+            Ok(all)
+        }
+
+        fn last(&self) -> Result<Option<oxide_vcs::Logged>, String> {
+            Ok(oxide_vcs::Operations::list(self, 1)?
+                .pop()
+                .filter(|o| !o.first))
+        }
+
+        fn undo(&self, id: &str, later: bool) -> Result<(), String> {
+            self.steps
+                .lock()
+                .unwrap()
+                .push(format!("undo {id} {later}"));
+            self.record(&format!("Undo: {id}"), true);
+            Ok(())
         }
     }
 
@@ -2900,6 +2972,7 @@ pub(crate) mod tests {
     fn answers_a_system_neednt_give() {
         let told = Told {
             kept: Default::default(),
+            recorded: Default::default(),
             root: "/p".into(),
             told: Default::default(),
             current: std::sync::Mutex::new("r2"),

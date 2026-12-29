@@ -123,6 +123,7 @@ pub(crate) fn menu() -> Menu {
             GIT_PUSH,
         ],
         &[GIT_MANAGE_REMOTES, GIT_UNSHALLOW, GIT_INIT],
+        &[operations::UNDO, operations::SHOW],
         &[vcs_choice::CHOOSE],
         &[
             github_share::SHARE,
@@ -166,6 +167,9 @@ impl Workbench {
             return self.can_choose_system();
         }
         // Any repository in the project may have them; Git has none.
+        if [operations::UNDO, operations::SHOW].contains(action) {
+            return self.has_operations();
+        }
         if [vcs_locks::LOCK, vcs_locks::UNLOCK].contains(action) {
             return self.git.has_locks();
         }
@@ -194,11 +198,11 @@ impl Workbench {
         let change = self.change_root().is_some();
         let now = (self.git.system(), self.git.has_locks(), choose, change);
         let shown = self.vcs_shown.menu.replace(now);
-        let shown = shown.unwrap_or((oxide_git::provider::NAME, false, true, false));
-        if shown == now {
+        if shown == Some(now) {
             return false;
         }
-        let ((before, ..), (system, locks, ..)) = (shown, now);
+        let before = shown.map_or(oxide_git::provider::NAME, |s| s.0);
+        let (system, locks, ..) = now;
         for entry in &mut registry.entries {
             if entry.action == GIT_ANNOTATE {
                 entry.title = self.annotate_title().into();
@@ -316,7 +320,8 @@ mod tests {
         assert!(!wb.sync_vcs_menu(&mut registry, &mut bar), "once");
         let whole = shown(&bar, "Git").unwrap();
         let mut all = titles(&menu());
-        all.retain(|a| *a != vcs_choice::CHOOSE);
+        let not = [vcs_choice::CHOOSE, operations::UNDO, operations::SHOW];
+        all.retain(|a| !not.contains(a));
         assert_eq!(titles(&whole), all);
         assert!(wb.vcs_offers(&GIT_STASH));
 

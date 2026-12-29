@@ -155,6 +155,7 @@ mod mnemonic_popup;
 mod move_dialog;
 mod navigation;
 mod notifications;
+pub mod operations;
 mod outline_pane;
 mod pair_dialog;
 mod params;
@@ -1024,6 +1025,8 @@ enum HistoryThen {
     /// On to the message dialog (pushed commits, asked first).
     Message(String, String, HistoryEdit),
     Change(log_changes::Then),
+    /// Before this operation, the nth newest.
+    Back(String, usize),
 }
 
 /// A changelists menu row (D-669).
@@ -1122,6 +1125,7 @@ pub(crate) enum CtxAct {
     StatusWidget(&'static str),
     /// A worktree row's menu's (S19).
     Worktree(git_worktrees::Request),
+    Operation(operations::Request),
     /// The sticky lines' menu (S19): Settings at them, or off (for a
     /// language, or everywhere).
     StickyConfigure,
@@ -3160,6 +3164,10 @@ pub struct Workbench {
     context_branch: Option<String>,
     /// Deleted branches (S15), for their notifications' links, by key.
     deleted_branches: Vec<(String, oxide_vcs::DeletedBranch)>,
+    /// What the notifications' Undo links take back, by their keys' number,
+    /// and one just done: its title, and what to say.
+    undoable: Vec<operations::Did>,
+    did: Option<(String, String, operations::Did)>,
     /// Each update's commits, for its notification's View Commits (the
     /// Update Info tab), by the key it was posted with.
     update_infos: Vec<(String, String, Vec<oxide_vcs::Commit>)>,
@@ -4171,6 +4179,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (PROJECT_NEW, "New…"),
         (GIT_SHOW_CONSOLE, "Show Git Console"),
         (GIT_SHOW_WORKTREES, "Show Git Worktrees"),
+        (operations::UNDO, "Undo Last Operation"),
+        (operations::SHOW, "Show Operations"),
         (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
         (LOCAL_HISTORY_LABEL, "Put Label…"),
         (copyright::UPDATE, "Update Copyright…"),
@@ -5441,6 +5451,8 @@ impl Workbench {
             conflicts_of: None,
             update_infos: Vec::new(),
             deleted_branches: Vec::new(),
+            undoable: Vec::new(),
+            did: None,
             branch_contexts: Default::default(),
             context_branch: None,
             push_define: None,
@@ -9749,6 +9761,7 @@ impl Workbench {
                 self.toolbar_choose(tree, &path, &option, item);
             }
             CtxAct::Worktree(r) => self.run_worktree_request(tree, r),
+            CtxAct::Operation(r) => self.run_operations_request(tree, r),
             CtxAct::CoverMarker(m) => {
                 let name = self.marker_configuration(&m);
                 self.run_with_coverage(tree, &name);
@@ -27186,6 +27199,9 @@ impl Workbench {
                     self.git_log.set_log(tree, commits, refs, head);
                     let id = self.git.branches.head_commit.clone();
                     self.git_log.set_head_commit(tree, id);
+                    if self.git_log.lists_operations() {
+                        self.run_operations_request(tree, operations::Request::Refresh);
+                    }
                 }
                 git::Done::Log(Err(e)) => {
                     self.notice = Some(format!("{} log: {e}", self.git.system()))
@@ -27202,6 +27218,14 @@ impl Workbench {
                 git::Done::Signature { commit, result } => {
                     if let Ok(sig) = result {
                         self.git_log.set_signature(tree, &commit, sig);
+                    }
+                }
+                git::Done::Did(title, said, did) => self.did = Some((title, said, did)),
+                git::Done::Operations(n, l) => {
+                    if self.git.operations_asked(n)
+                        && let Some(list) = self.git_log.operation_list()
+                    {
+                        operations::show(tree, list, l);
                     }
                 }
                 git::Done::Worktrees(l) => {
@@ -27942,7 +27966,9 @@ impl Workbench {
                     if title.ends_with("Worktree") {
                         self.git.worktrees();
                     }
+                    let undoable = self.undoable_done(&title, &result);
                     self.notice = Some(match result {
+                        _ if undoable.is_some() => undoable.unwrap_or_default(),
                         Ok(out) => {
                             let last = out.lines().last().unwrap_or("").trim().to_string();
                             if last.is_empty() {
@@ -28024,6 +28050,7 @@ impl Workbench {
                         .set_branches(tree, &self.git.branches, &self.branch_memory);
                 }
                 log::Request::Worktree(w) => self.run_worktree_request(tree, w),
+                log::Request::Operation(r) => self.run_operations_request(tree, r),
                 log::Request::Diff {
                     commit,
                     parent,
@@ -34292,6 +34319,10 @@ impl Workbench {
                 }
                 continue;
             }
+            if key.starts_with(operations::KEY) {
+                self.undo_link(tree, &key);
+                continue;
+            }
             // A deleted branch's (S15).
             if key.starts_with("deleted:") {
                 let title = self
@@ -34907,6 +34938,7 @@ impl Workbench {
                         self.history_message(tree, &title, &message, edit);
                     }
                     HistoryThen::Change(then) => self.change_confirmed(tree, then),
+                    HistoryThen::Back(..) => self.go_back(tree, then),
                 }
             }
         }
@@ -37158,9 +37190,14 @@ impl Workbench {
             return self.hide_active_tool_window(tree);
         } else if *action == SELECT_OPENED_FILE {
             return self.select_opened_file(tree);
-        } else if *action == GIT_SHOW_CONSOLE || *action == GIT_SHOW_WORKTREES {
+        } else if *action == operations::UNDO {
+            self.run_operations_request(tree, operations::Request::UndoLast);
+            return true;
+        } else if [GIT_SHOW_CONSOLE, GIT_SHOW_WORKTREES, operations::SHOW].contains(action) {
             let page = if *action == GIT_SHOW_CONSOLE {
                 log::Page::Console
+            } else if *action == operations::SHOW {
+                log::Page::Operations
             } else {
                 log::Page::Worktrees
             };
@@ -38134,6 +38171,7 @@ impl WindowDelegate for Workbench {
             || *action == PROJECT_NEW
             || ((*action == GIT_SHOW_CONSOLE || *action == GIT_SHOW_WORKTREES)
                 && self.git.git_root().is_some())
+            || ([operations::UNDO, operations::SHOW].contains(action) && self.has_operations())
             || *action == HIDE_ACTIVE_TOOL_WINDOW
             || ((*action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT)
                 && self.editors.active().is_some())

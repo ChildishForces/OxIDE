@@ -140,10 +140,7 @@ pub(crate) fn rows(selected: &[&Commit], loaded: &[Commit]) -> Vec<Row> {
             "Revert with a New Change",
             when(!merges && !current, ChangeOp::Reverse(ids.clone())),
         )),
-        Some((
-            "Abandon\u{2026}",
-            when(free, ChangeOp::Abandon(oldest_first)),
-        )),
+        Some(("Abandon", when(free, ChangeOp::Abandon(oldest_first)))),
         None,
         Some((
             "Move a Branch Here\u{2026}",
@@ -508,12 +505,41 @@ impl Workbench {
         title: &str,
         op: impl FnOnce(&dyn Rewriting) -> Result<String, String> + Send + 'static,
     ) {
-        let root = self.history_root.clone();
-        let root = root.unwrap_or_else(|| self.root_dir.clone());
-        // What's typed is in the current change first.
-        self.save_everything(tree);
+        let root = self.rewrites_in(tree);
         self.git
             .run_repo(&root, title, move |repo| op(rewriting(repo)?));
+    }
+
+    /// [`rewrite`](Self::rewrite), and once it's done, `said` in a
+    /// notification with Undo.
+    fn rewrite_undoably(
+        &mut self,
+        tree: &mut WidgetTree,
+        title: &str,
+        said: String,
+        op: impl FnOnce(&dyn Rewriting) -> Result<String, String> + Send + 'static,
+    ) {
+        let root = self.rewrites_in(tree);
+        self.run_undoable(&root, title, said, move |repo| op(rewriting(repo)?));
+    }
+
+    /// The repository to rewrite, with what's typed in the current change.
+    fn rewrites_in(&mut self, tree: &mut WidgetTree) -> PathBuf {
+        self.save_everything(tree);
+        let root = self.history_root.clone();
+        root.unwrap_or_else(|| self.root_dir.clone())
+    }
+
+    /// Do what takes something out of the history: at once if it can be
+    /// undone, else once the question is answered.
+    fn ask_or_do(&mut self, tree: &mut WidgetTree, [title, ask, ok]: [&str; 3], then: Then) {
+        let root = self.history_root.clone();
+        let root = root.unwrap_or_else(|| self.root_dir.clone());
+        let repo = self.git.repository(&root);
+        if repo.is_some_and(|r| r.operations().is_some()) {
+            return self.change_confirmed(tree, then);
+        }
+        self.history_ask(tree, title, ask, ok, HistoryThen::Change(then));
     }
 
     /// A row of a change's menu.
@@ -574,8 +600,11 @@ impl Workbench {
                     "Take {} out of the history? What's after goes on what's before.",
                     named(&commits, &ids)
                 );
-                let then = HistoryThen::Change(Then::Abandon(ids));
-                self.history_ask(tree, "Abandon Changes", &ask, "Abandon", then);
+                self.ask_or_do(
+                    tree,
+                    ["Abandon Changes", &ask, "Abandon"],
+                    Then::Abandon(ids),
+                );
             }
             ChangeOp::MoveBranch(id) => self.ask_branch_here(tree, id),
         }
@@ -619,6 +648,17 @@ impl Workbench {
             });
             made.map(|_| String::new())
         });
+    }
+
+    /// "Abandoned “About it”".
+    fn said(&mut self, tree: &mut WidgetTree, done: &str, ids: &[String]) -> String {
+        let (commits, _) = self.log_here(tree);
+        format!("{done} {}", named(&commits, ids))
+    }
+
+    fn said_of_files(&mut self, tree: &mut WidgetTree, done: &str, id: &str, n: usize) -> String {
+        let of = self.said(tree, "of", &[id.to_string()]);
+        format!("{done} the changes to {} {of}", count(n, "file"))
     }
 
     fn squash_into(
@@ -670,7 +710,8 @@ impl Workbench {
     ) {
         match wanted {
             Wanted::Rebase(ids) => {
-                self.rewrite(tree, "Rebase", move |r| r.rebase(&ids, moved, &to));
+                let said = self.said(tree, "Rebased", &ids);
+                self.rewrite_undoably(tree, "Rebase", said, move |r| r.rebase(&ids, moved, &to));
             }
             Wanted::Duplicate(ids) => {
                 self.rewrite(tree, "Duplicate", move |r| r.duplicate(&ids, &to));
@@ -680,7 +721,8 @@ impl Workbench {
                 self.squash_into(tree, &commits, ids, to.at().to_string());
             }
             Wanted::MoveFiles(id, files) => {
-                self.rewrite(tree, "Move Changes", move |r| {
+                let said = self.said_of_files(tree, "Moved", &id, files.len());
+                self.rewrite_undoably(tree, "Move Changes", said, move |r| {
                     r.move_files(&id, &files, to.at())
                 });
             }
@@ -694,10 +736,14 @@ impl Workbench {
                 self.rewrite(tree, "Describe", move |r| r.reword(&id, &text));
             }
             Edit::Squash(ids, into) => {
-                self.rewrite(tree, "Squash", move |r| r.squash_into(&ids, &into, &text));
+                let said = self.said(tree, "Squashed", &ids);
+                self.rewrite_undoably(tree, "Squash", said, move |r| {
+                    r.squash_into(&ids, &into, &text)
+                });
             }
             Edit::Extract(id, files) => {
-                self.rewrite(tree, "Extract Changes", move |r| {
+                let said = self.said_of_files(tree, "Extracted", &id, files.len());
+                self.rewrite_undoably(tree, "Extract Changes", said, move |r| {
                     r.extract_files(&id, &files, &text)
                 });
             }
@@ -707,9 +753,15 @@ impl Workbench {
     /// A question answered with yes.
     pub(crate) fn change_confirmed(&mut self, tree: &mut WidgetTree, then: Then) {
         match then {
-            Then::Abandon(ids) => self.rewrite(tree, "Abandon", move |r| r.drop(&ids)),
+            Then::Abandon(ids) => {
+                let said = self.said(tree, "Abandoned", &ids);
+                self.rewrite_undoably(tree, "Abandon", said, move |r| r.drop(&ids));
+            }
             Then::DropFiles(id, files) => {
-                self.rewrite(tree, "Drop Changes", move |r| r.drop_files(&id, &files));
+                let said = self.said_of_files(tree, "Dropped", &id, files.len());
+                self.rewrite_undoably(tree, "Drop Changes", said, move |r| {
+                    r.drop_files(&id, &files)
+                });
             }
         }
     }
@@ -731,7 +783,8 @@ impl Workbench {
                     self.notice = Some("The log doesn't show the current change".into());
                     return;
                 };
-                self.rewrite(tree, "Move Changes", move |r| {
+                let said = self.said_of_files(tree, "Moved", &id, files.len());
+                self.rewrite_undoably(tree, "Move Changes", said, move |r| {
                     r.move_files(&id, &files, &into)
                 });
             }
@@ -748,8 +801,11 @@ impl Workbench {
                     count(files.len(), "file"),
                     named(&commits, std::slice::from_ref(&id))
                 );
-                let then = HistoryThen::Change(Then::DropFiles(id, files));
-                self.history_ask(tree, "Drop Selected Changes", &ask, "Drop", then);
+                self.ask_or_do(
+                    tree,
+                    ["Drop Selected Changes", &ask, "Drop"],
+                    Then::DropFiles(id, files),
+                );
             }
         }
     }

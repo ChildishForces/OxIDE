@@ -17,6 +17,7 @@ mod bookmarks;
 mod change;
 mod cli;
 mod merging;
+mod operations;
 mod remote;
 mod rewriting;
 
@@ -669,6 +670,10 @@ impl Repository for Jj {
     }
 
     fn rewriting(&self) -> Option<&dyn Rewriting> {
+        Some(self)
+    }
+
+    fn operations(&self) -> Option<&dyn oxide_vcs::Operations> {
         Some(self)
     }
 

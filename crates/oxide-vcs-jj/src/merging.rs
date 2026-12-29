@@ -51,7 +51,7 @@ fn names(text: &str) -> Option<[String; 2]> {
 }
 
 /// A folder of its own, gone with this.
-struct Folder(PathBuf);
+pub(crate) struct Folder(PathBuf);
 
 impl Drop for Folder {
     fn drop(&mut self) {
@@ -60,12 +60,16 @@ impl Drop for Folder {
 }
 
 impl Folder {
-    fn new() -> Result<Folder, String> {
+    pub fn new() -> Result<Folder, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("oxide-jj-sides-{}-{n}", std::process::id()));
         std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
         Ok(Folder(dir))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
     }
 
     /// The file whose name starts so.
