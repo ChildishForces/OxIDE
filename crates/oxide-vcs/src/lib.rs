@@ -15,6 +15,7 @@ mod history;
 pub mod locks;
 pub mod merge;
 mod remote;
+mod rewriting;
 mod working;
 
 use std::ops::Range;
@@ -36,6 +37,7 @@ pub use history::{
 pub use remote::{
     PushError, PushInfo, PushRequest, Remote, TagMode, UpdateMethod, UpdateOptions, Updated,
 };
+pub use rewriting::{LogChange, Moved, Place, Rewriting, Tags};
 pub use working::{Change, Parent, Part, WorkingChange};
 
 /// A changed file.
@@ -392,6 +394,17 @@ pub trait Repository: Send + Sync {
     /// The change the working files are part of, if the system works that
     /// way.
     fn working_change(&self) -> Option<&dyn WorkingChange> {
+        None
+    }
+
+    /// Rewriting any change of the history, if the system works that way.
+    /// Its commits say what they are as changes ([`Commit::change`]).
+    fn rewriting(&self) -> Option<&dyn Rewriting> {
+        None
+    }
+
+    /// Making and deleting tags, if the system can.
+    fn tags(&self) -> Option<&dyn Tags> {
         None
     }
 }

@@ -56,8 +56,8 @@ pub enum PaneRow {
 /// rounded selection).
 #[derive(Default)]
 pub struct BranchPane {
-    /// Another system's branches: what only Git does isn't offered.
-    pub shared_only: bool,
+    /// What the system can do with them.
+    pub can: model::Offers,
     branches: Branches,
     memory: Memory,
     query: String,
@@ -255,7 +255,7 @@ impl BranchPane {
         if !matches!(r.kind, RowKind::Branch { .. }) {
             return;
         }
-        let items = model::menu_for(!self.shared_only, &r.kind, &self.branches, &self.memory);
+        let items = model::menu_for(self.can, &r.kind, &self.branches, &self.memory);
         let mut ops = Vec::new();
         let entries: Vec<MenuEntry> = items
             .into_iter()

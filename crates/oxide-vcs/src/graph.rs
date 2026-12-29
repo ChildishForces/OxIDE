@@ -119,6 +119,7 @@ mod tests {
             time: 0,
             offset: 0,
             summary: String::new(),
+            change: None,
             message: String::new(),
         }
     }

@@ -590,6 +590,7 @@ mod tests {
             offset: 0,
             summary: subject.into(),
             message: subject.into(),
+            change: None,
         }
     }
 

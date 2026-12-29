@@ -249,6 +249,24 @@ If the window is too narrow for all four buttons, the others are still in the ve
 
 What you type isn't lost. If the description changes elsewhere, your text stays in the box. If another change becomes current, your text goes to **Commit Message History**.
 
+### Changes in the log
+
+Where your files are part of a current change, the log can rewrite any change, not only the current one. The current change has a ring in the graph, and one with files in conflict has a red mark. The details give a change's own ID, which stays the same when it's rewritten, and say if it can't be rewritten because others may have it. Right-click a change:
+
+- **Edit Change** goes back to it: your files become the change's, and what you do to them is part of it. The changes after it follow.
+- **New Change on This** starts a new, empty change there. With several selected, **New Merge of These** starts one on all of them.
+- **Describe…** changes its description.
+- **Squash into the Change Before…** joins it with the one it's on. **Squash Into…** joins it with any other. With several selected, **Squash Changes…** joins them into the oldest. Each lets you edit the description first.
+- **Rebase…** moves it: only that change, it and what's after it, or the whole line it's on. Put it on top of another change, right after it, or right before it. Type part of a branch's name, an ID or a description to find where.
+- **Duplicate…** puts a copy somewhere, as a cherry-pick does.
+- **Revert with a New Change** adds a change, before the current one, that undoes it.
+- **Abandon…** takes it out of the history.
+- **Move a Branch Here…** puts one of your branches on it.
+
+Right-click a file in a change's details to move its changes to the current change (**Move Selected Changes to the Current Change**) or to another (**Move Selected Changes Into…**), to make them a change of their own (**Extract Selected Changes to a New Change…**), or to drop them.
+
+None of these stops part way. If something conflicts, the conflict stays in the change it's in, the status bar says how many changes have one, and you can settle it when you like.
+
 ### Rolling back changes
 
 Select a file and click **Rollback** to undo its changes and put it back as it was in the last commit. With no file selected, Rollback undoes the ticked files. A dialog lists the files first; **Delete local copies of added files** also deletes the files you'd added (rather than only unstaging them).

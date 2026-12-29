@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use oxide_vcs::{Change, CommitOptions, Committed, Parent, Part, PartialCommits, WorkingChange};
 
-use crate::cli::{How, file, json};
+use crate::cli::{How, Said, file, json};
 use crate::{BEFORE, Jj, cant};
 
 /// The change's id and description, and what it's on.
@@ -86,12 +86,12 @@ mod platform {
 
 impl Jj {
     /// Run `jj args…` on these files, and these with only the text given.
-    fn take(
+    pub(crate) fn take(
         &self,
         args: &[&str],
         whole: &[PathBuf],
         parts: &[(PathBuf, Vec<u8>)],
-    ) -> Result<(), String> {
+    ) -> Result<Said, String> {
         let mut sets = Vec::new();
         for path in whole {
             sets.push(file(&self.rel(path)?));
@@ -108,8 +108,7 @@ impl Jj {
         line.extend(tool.map(String::as_str));
         line.push("--");
         line.extend(sets.iter().map(String::as_str));
-        self.run(How::Write, &line)?;
-        Ok(())
+        Ok(self.run(How::Write, &line)?)
     }
 
     /// What's given becomes a change before the current one, which stays
@@ -200,7 +199,10 @@ impl WorkingChange for Jj {
             Some(part) if part.whole.is_empty() && part.texts.is_empty() => {
                 Err("There's nothing to squash".into())
             }
-            Some(part) => self.take(&["squash", &message], &part.whole, &part.texts),
+            Some(part) => {
+                self.take(&["squash", &message], &part.whole, &part.texts)?;
+                Ok(())
+            }
         }
     }
 }

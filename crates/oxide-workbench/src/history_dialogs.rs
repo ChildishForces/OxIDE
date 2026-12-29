@@ -18,6 +18,8 @@ pub struct MessageDialog {
     pub overlay: WidgetId,
     choice: Rc<Cell<Option<usize>>>,
     editor: Rc<Cell<Option<WidgetId>>>,
+    /// OK without a message too.
+    pub may_be_empty: bool,
 }
 
 impl MessageDialog {
@@ -55,6 +57,7 @@ impl MessageDialog {
             overlay,
             choice,
             editor,
+            may_be_empty: false,
         }
     }
 
@@ -69,7 +72,7 @@ impl MessageDialog {
     /// Each frame: the message once accepted (`Some(None)`: cancelled). OK
     /// only while there's a message.
     pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<Option<String>> {
-        let empty = self.text(tree).trim().is_empty();
+        let empty = !self.may_be_empty && self.text(tree).trim().is_empty();
         Dialog::set_default_enabled(tree, self.overlay, !empty);
         let c = self.choice.take()?;
         if c == 0 && empty {
@@ -79,6 +82,11 @@ impl MessageDialog {
         let text = self.text(tree).trim_end().to_string();
         tree.close_overlay(self.overlay);
         Some((c == 0).then_some(text))
+    }
+
+    #[cfg(test)]
+    pub fn text_for_tests(&self, tree: &mut WidgetTree) -> String {
+        self.text(tree)
     }
 
     /// `text` typed and the button pressed (tests).

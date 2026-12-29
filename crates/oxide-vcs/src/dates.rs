@@ -182,6 +182,7 @@ mod tests {
             time: 1_795_828_920, // 2026-11-28 01:22 UTC
             offset: 3600,
             summary: String::new(),
+            change: None,
             message: String::new(),
         };
         assert_eq!(c.when(1_795_840_000), "Today 02:22");

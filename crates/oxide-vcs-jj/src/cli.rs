@@ -111,13 +111,14 @@ pub fn run(root: &Path, how: How, args: &[&str]) -> Result<Said, Failure> {
 /// What went wrong, from what jj printed: the hints are for its command
 /// line.
 fn why(err: &str) -> String {
+    // A hint goes on, further in.
+    let mut hint = false;
     let lines = err.lines().filter(|l| {
-        let other = [
-            "Hint: ",
-            "Snapshot operation left",
-            "Changes to push",
-            "See ",
-        ];
+        hint = l.starts_with("Hint: ") || (hint && l.starts_with("  "));
+        if hint {
+            return false;
+        }
+        let other = ["Snapshot operation left", "Changes to push", "See "];
         !l.trim().is_empty() && !other.iter().any(|o| l.starts_with(o)) && !l.starts_with("  book")
     });
     let mut said = lines.collect::<Vec<_>>().join("\n");
@@ -214,6 +215,8 @@ mod tests {
         assert!(!failed.0.contains("Hint") && failed.0.contains("stale info"));
         let old = why("error: unexpected argument '--no-integrate-operation' found\n");
         assert!(old.contains("0.48"), "{old}");
+        let fixed = "Error: Commit 9f2a is immutable\nHint: More:\n      - https://x\nHint: y\n";
+        assert_eq!(why(fixed), "Commit 9f2a is immutable");
         assert_eq!(why(""), "jj failed and didn't say why");
         let stale = why("Error: The working copy is stale (not updated since operation 1).\n");
         assert!(Failure(stale).stale());

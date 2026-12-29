@@ -1187,26 +1187,53 @@ pub fn remotes(b: &Branches) -> Vec<String> {
     r
 }
 
-/// [`menu`], without what only Git does in another system's repository
-/// (`git` false).
-pub fn menu_for(git: bool, row: &RowKind, b: &Branches, memory: &Memory) -> Vec<MenuItem> {
-    let only_git = |item: &MenuItem| match item {
-        MenuItem::Item { op, .. } => matches!(
+/// What a repository's system can do with its branches and tags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Offers {
+    /// What only Git does.
+    pub git: bool,
+    pub renames: bool,
+    pub tags: bool,
+}
+
+impl Offers {
+    pub const ALL: Offers = Offers {
+        git: true,
+        renames: true,
+        tags: true,
+    };
+}
+
+impl Default for Offers {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// [`menu`], without what the system can't do.
+pub fn menu_for(can: Offers, row: &RowKind, b: &Branches, memory: &Memory) -> Vec<MenuItem> {
+    let hidden = |item: &MenuItem| match item {
+        MenuItem::Item {
+            op: Op::Rename(_), ..
+        } => !can.renames,
+        MenuItem::Item {
+            op: Op::DeleteTag(_),
+            ..
+        } => !can.tags,
+        MenuItem::Item { op, .. } if !can.git => matches!(
             op,
             Op::CheckoutAndRebase { .. }
                 | Op::RebaseOnto(_)
                 | Op::Merge(_)
                 | Op::Pull { .. }
                 | Op::PushTag { .. }
-                | Op::DeleteTag(_)
                 | Op::NewWorktree(_)
-                | Op::Rename(_)
         ),
-        MenuItem::Separator => false,
+        _ => false,
     };
     let separator = |item: &MenuItem| *item == MenuItem::Separator;
     let items = menu(row, b, memory);
-    crate::vcs_features::kept(items, separator, |i| git || !only_git(i))
+    crate::vcs_features::kept(items, separator, |i| !hidden(i))
 }
 
 /// A branch row's or tag row's submenu (OpenIDEA's `branchMenu` and
@@ -1494,9 +1521,20 @@ mod menu_tests {
             ..Default::default()
         };
         let m = Memory::default();
-        assert_eq!(menu_for(true, &row, &b, &m), menu(&row, &b, &m));
+        let none = Offers {
+            git: false,
+            renames: false,
+            tags: false,
+        };
+        let renames = Offers {
+            renames: true,
+            ..none
+        };
+        let more = titles(&menu_for(renames, &row, &b, &m));
+        assert!(more.contains(&"Rename…".to_string()), "{more:?}");
+        assert_eq!(menu_for(Offers::ALL, &row, &b, &m), menu(&row, &b, &m));
         assert_eq!(
-            titles(&menu_for(false, &row, &b, &m)),
+            titles(&menu_for(none, &row, &b, &m)),
             [
                 "Checkout",
                 "Checkout and Update",

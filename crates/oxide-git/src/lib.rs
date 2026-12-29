@@ -284,6 +284,7 @@ impl Repo {
                 time: author.time().map(|t| t.seconds).unwrap_or(0),
                 offset: author.time().map(|t| t.offset).unwrap_or(0),
                 summary: message.lines().next().unwrap_or("").to_string(),
+                change: None,
                 message: message.trim_end().to_string(),
             });
         }
@@ -305,6 +306,7 @@ impl Repo {
             time: author.time().map(|t| t.seconds).unwrap_or(0),
             offset: author.time().map(|t| t.offset).unwrap_or(0),
             summary: message.lines().next().unwrap_or("").to_string(),
+            change: None,
             message: message.trim_end().to_string(),
         })
     }

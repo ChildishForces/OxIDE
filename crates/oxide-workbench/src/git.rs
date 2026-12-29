@@ -50,6 +50,9 @@ pub(crate) const NO_LINE_HISTORY: &str =
 /// Said when a branch is asked for, and the system has none.
 pub(crate) const NO_BRANCHES: &str = "This version control system has no branches";
 
+/// Said when a tag is made or deleted, and the system has none.
+pub(crate) const NO_TAGS: &str = "This version control system has no tags";
+
 /// Said when something needs a server, and the system has none.
 pub(crate) const NO_REMOTE: &str = "This version control system has no remotes";
 
@@ -1307,6 +1310,17 @@ impl Git {
         self.vcs.as_ref()?.remote()?.only_method()
     }
 
+    /// What can be done with the branches in the project's own repository.
+    /// Without one, as Git.
+    pub(crate) fn branches_offer(&self) -> crate::branches::model::Offers {
+        use crate::branches::model::Offers;
+        self.vcs.as_ref().map_or(Offers::ALL, |repo| Offers {
+            git: is_git(&**repo),
+            renames: repo.branches().is_some_and(|b| b.renames()),
+            tags: repo.tags().is_some(),
+        })
+    }
+
     /// Whether a push can replace the server's commits. Without a
     /// repository, as Git.
     pub(crate) fn forces(&self) -> bool {
@@ -2421,14 +2435,35 @@ pub(crate) mod tests {
             Err("can't".into())
         }
 
-        /// `r1`, then `r2` on it.
+        /// `r1`, then `r2` on it. With a current change, that's `r4`, on
+        /// `r3`, and `r1` can't be rewritten.
         fn log(&self, limit: usize) -> Result<Vec<oxide_vcs::Commit>, String> {
+            let changes = self.change.lock().unwrap().is_some();
             let commit = |id: &str, parents: &[&str]| oxide_vcs::Commit {
                 id: id.into(),
                 parents: parents.iter().map(|p| p.to_string()).collect(),
+                summary: if changes {
+                    format!("About {id}")
+                } else {
+                    String::new()
+                },
+                message: if changes {
+                    format!("About {id}")
+                } else {
+                    String::new()
+                },
+                change: changes.then(|| oxide_vcs::LogChange {
+                    id: format!("change-{id}"),
+                    current: id == "r4",
+                    fixed: id == "r1",
+                    ..Default::default()
+                }),
                 ..Default::default()
             };
             let mut log = vec![commit("r2", &["r1"]), commit("r1", &[])];
+            if changes {
+                log.splice(0..0, [commit("r4", &["r3"]), commit("r3", &["r2"])]);
+            }
             log.truncate(limit);
             Ok(log)
         }
@@ -2472,11 +2507,16 @@ pub(crate) mod tests {
 
         fn log_of(
             &self,
-            _to: &Revision,
+            to: &Revision,
             without: Option<&Revision>,
             limit: usize,
         ) -> Result<Vec<oxide_vcs::Commit>, String> {
-            let mut log = self.log(limit)?;
+            let mut log = self.log(usize::MAX)?;
+            if let Revision::Id(to) = to {
+                let at = log.iter().position(|c| c.id == *to);
+                log.drain(..at.unwrap_or(0));
+            }
+            log.truncate(limit);
             log.retain(|c| without != Some(&Revision::Id(c.id.clone())));
             Ok(log)
         }
@@ -2513,6 +2553,82 @@ pub(crate) mod tests {
 
         fn partial(&self) -> Option<&dyn oxide_vcs::PartialCommits> {
             Some(self)
+        }
+
+        fn rewriting(&self) -> Option<&dyn oxide_vcs::Rewriting> {
+            let has = self.change.lock().unwrap().is_some();
+            has.then_some(self as _)
+        }
+    }
+
+    impl Told {
+        fn step(&self, step: String) -> Result<String, String> {
+            self.steps.lock().unwrap().push(step);
+            Ok(String::new())
+        }
+    }
+
+    /// Only told.
+    impl oxide_vcs::Rewriting for Told {
+        fn reword(&self, id: &str, description: &str) -> Result<String, String> {
+            self.step(format!("reword {id} {description:?}"))
+        }
+
+        fn edit(&self, id: &str) -> Result<String, String> {
+            self.step(format!("edit {id}"))
+        }
+
+        fn start_on(&self, ids: &[String]) -> Result<String, String> {
+            self.step(format!("new on {}", ids.join(" ")))
+        }
+
+        fn squash_into(
+            &self,
+            ids: &[String],
+            into: &str,
+            description: &str,
+        ) -> Result<String, String> {
+            let ids = ids.join(" ");
+            self.step(format!("squash {ids} into {into} {description:?}"))
+        }
+
+        fn rebase(
+            &self,
+            ids: &[String],
+            moved: oxide_vcs::Moved,
+            to: &oxide_vcs::Place,
+        ) -> Result<String, String> {
+            self.step(format!("rebase {} {moved:?} {to:?}", ids.join(" ")))
+        }
+
+        fn duplicate(&self, ids: &[String], to: &oxide_vcs::Place) -> Result<String, String> {
+            self.step(format!("duplicate {} {to:?}", ids.join(" ")))
+        }
+
+        fn reverse(&self, ids: &[String]) -> Result<String, String> {
+            self.step(format!("reverse {}", ids.join(" ")))
+        }
+
+        fn drop(&self, ids: &[String]) -> Result<String, String> {
+            self.step(format!("drop {}", ids.join(" ")))
+        }
+
+        fn drop_files(&self, id: &str, files: &[PathBuf]) -> Result<String, String> {
+            self.step(format!("drop {} files of {id}", files.len()))
+        }
+
+        fn extract_files(
+            &self,
+            id: &str,
+            files: &[PathBuf],
+            description: &str,
+        ) -> Result<String, String> {
+            let n = files.len();
+            self.step(format!("extract {n} files of {id} {description:?}"))
+        }
+
+        fn move_files(&self, id: &str, files: &[PathBuf], into: &str) -> Result<String, String> {
+            self.step(format!("move {} files of {id} into {into}", files.len()))
         }
     }
 

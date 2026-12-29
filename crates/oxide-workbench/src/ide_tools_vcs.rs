@@ -19,8 +19,8 @@ use oxide_vcs::locks::Owner;
 use oxide_vcs::merge::{Conflict, Resolution};
 use oxide_vcs::{
     BlameOptions, BranchOps, Changed, Commit, CommitOptions, Content, FileStatus, LocalChanges,
-    LogQuery, NewBranch, Operation, Part, Repository, Revision, StatusKind, Target, UpdateMethod,
-    UpdateOptions, When,
+    LogQuery, Moved, NewBranch, Operation, Part, Place as To, Repository, Revision, Rewriting,
+    StatusKind, Target, UpdateMethod, UpdateOptions, When,
 };
 use serde_json::{Value, json};
 
@@ -191,9 +191,11 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "vcs_change",
-            "In a system whose files are always part of a current change (get_repositories gives it as `change`; there, vcs_commit splits files off it): describe it, start a new one on it, or squash it into the one before. The user is asked first.",
+            "In a system whose files are always part of a current change (get_repositories gives it as `change`; there, vcs_commit splits files off it): describe it, start a new one, squash it into the one before, or go back to another. The user is asked first.",
             json!({
-                "action": one_of(&["describe", "new", "squash"], "Give the current change a description; describe it and start a new, empty one; or move its files into the change before it."),
+                "action": one_of(&["describe", "new", "squash", "edit"], "Give the current change a description; describe it and start a new, empty one (or, with `on`, leave it as it is and start one there); move its files into the change before it; or go back to `change`, whose files the project's become."),
+                "on": list("new: the changes to start it on, several for a merge (default: the current one)."),
+                "change": s("edit: the change's id."),
                 "description": s("describe: required. new: the finished change's (default: the one it has). squash: the change before's, after (default: its own, and the current one's when all of it goes)."),
                 "files": list("squash: only these files (default: all)."),
             }),
@@ -256,13 +258,18 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "vcs_rebase",
-            "Put the current branch's own commits on top of another branch or commit (Git). If it stops on conflicts: vcs_conflicts, vcs_resolve_conflict, then vcs_operation. The user is asked first.",
-            json!({ "onto": s("The branch, tag or commit to put them on.") }),
+            "Put the current branch's own commits on top of another branch or commit. If it stops on conflicts: vcs_conflicts, vcs_resolve_conflict, then vcs_operation. In a system with a current change it can move any changes, and never stops: conflicts stay in them. The user is asked first.",
+            json!({
+                "onto": s("The branch, tag or commit to put them on."),
+                "commits": list("Only with a current change: the changes to move (default: all of the current one's line that `onto` hasn't)."),
+                "withLater": b("With `commits`: those after them too (default false: those are put on what was before them)."),
+                "place": one_of(&["on", "after", "before"], "Only with a current change: on `onto`, beside what's there (default); between it and what's after it; or between it and what's before it."),
+            }),
             &["onto"],
         ),
         tool(
             "vcs_apply_commits",
-            "Cherry-pick commits onto the current branch, or revert them with new commits (Git). The user is asked first.",
+            "Cherry-pick commits onto the current branch, or revert them with new commits. In a system with a current change, the new ones go right before it. The user is asked first.",
             json!({
                 "action": one_of(&["cherry_pick", "revert"], "What to do."),
                 "commits": commits(),
@@ -271,7 +278,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "vcs_rewrite_commits",
-            "Change commits already on the current branch (Git): one's message, several squashed into the oldest, or some dropped. Those after them get new ids. The user is asked first.",
+            "Change commits already on the current branch (any changes, in a system with a current change): one's message, several squashed into the oldest, or some dropped. Those after them get new ids. The user is asked first.",
             json!({
                 "action": one_of(&["reword", "squash", "drop"], "What to do."),
                 "commits": commits(),
@@ -314,7 +321,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "vcs_tag",
-            "Create, delete or push a tag (Git). The user is asked first.",
+            "Create, delete or push a tag. The user is asked first.",
             json!({
                 "action": one_of(&["create", "delete", "push"], "What to do."),
                 "name": s("The tag."),
@@ -376,12 +383,12 @@ fn offers(repo: &dyn Repository, name: &str) -> bool {
         "vcs_stage" => repo.index().is_some(),
         "vcs_locks" | "vcs_lock" => repo.locks().is_some(),
         "vcs_change" => repo.working_change().is_some(),
+        "vcs_rebase" | "vcs_apply_commits" | "vcs_rewrite_commits" => {
+            git::is_git(repo) || repo.rewriting().is_some()
+        }
+        "vcs_tag" => repo.tags().is_some(),
         "vcs_merge"
-        | "vcs_rebase"
-        | "vcs_apply_commits"
-        | "vcs_rewrite_commits"
         | "vcs_reset"
-        | "vcs_tag"
         | "vcs_stash"
         | "vcs_stashes"
         | "vcs_worktree"
@@ -530,6 +537,7 @@ pub(crate) enum Act {
         options: CommitOptions,
     },
     Stage(Vec<PathBuf>, bool),
+    Rewrite(Rewrite),
     /// The current change: described, finished, or some of it (`None`: all)
     /// moved into the one before, which gets the text.
     Describe(String),
@@ -575,6 +583,48 @@ pub(crate) enum Act {
     RemoveWorktree(PathBuf),
     AddRemote(String, String),
     RemoveRemote(String),
+}
+
+/// What a confirmed call does with changes ([`Rewriting`]).
+#[derive(Clone, Debug)]
+pub(crate) enum Rewrite {
+    Edit(String),
+    StartOn(Vec<String>),
+    Rebase(Vec<String>, Moved, To),
+    Duplicate(Vec<String>, To),
+    Reverse(Vec<String>),
+    Reword(String, String),
+    /// These into that one, with the text.
+    Squash(Vec<String>, String, String),
+    Drop(Vec<String>),
+}
+
+impl Rewrite {
+    fn button(&self) -> &'static str {
+        match self {
+            Rewrite::Edit(_) => "Edit",
+            Rewrite::StartOn(_) => "New Change",
+            Rewrite::Rebase(..) => "Rebase",
+            Rewrite::Duplicate(..) => "Cherry-Pick",
+            Rewrite::Reverse(_) => "Revert",
+            Rewrite::Reword(..) => "Reword",
+            Rewrite::Squash(..) => "Squash",
+            Rewrite::Drop(_) => "Drop",
+        }
+    }
+
+    fn run(self, r: &dyn Rewriting) -> Result<String, String> {
+        match self {
+            Rewrite::Edit(id) => r.edit(&id),
+            Rewrite::StartOn(ids) => r.start_on(&ids),
+            Rewrite::Rebase(ids, moved, to) => r.rebase(&ids, moved, &to),
+            Rewrite::Duplicate(ids, to) => r.duplicate(&ids, &to),
+            Rewrite::Reverse(ids) => r.reverse(&ids),
+            Rewrite::Reword(id, text) => r.reword(&id, &text),
+            Rewrite::Squash(ids, into, text) => r.squash_into(&ids, &into, &text),
+            Rewrite::Drop(ids) => r.drop(&ids),
+        }
+    }
 }
 
 /// What to check out ([`Target`]).
@@ -739,13 +789,17 @@ impl Ask {
     }
 
     fn commits(&self) -> Result<Vec<Commit>, String> {
-        let given = self.a["commits"].as_array().into_iter().flatten();
+        self.named_commits("commits")
+    }
+
+    fn named_commits(&self, key: &str) -> Result<Vec<Commit>, String> {
+        let given = self.a[key].as_array().into_iter().flatten();
         let all: Vec<Commit> = given
             .filter_map(Value::as_str)
             .map(|c| self.commit(c))
             .collect::<Result<_, _>>()?;
         match all.is_empty() {
-            true => Err("Name the commits (`commits`).".into()),
+            true => Err(format!("Name the commits (`{key}`).")),
             false => Ok(all),
         }
     }
@@ -769,13 +823,23 @@ impl Ask {
 }
 
 fn commit_json(c: &Commit) -> Value {
-    json!({
+    let mut v = json!({
         "id": c.id,
         "author": format!("{} <{}>", c.author, c.email),
         "date": oxide_vcs::time_as("yyyy-MM-dd HH:mm:ss", c.time, c.offset),
         "message": c.message.trim_end(),
         "parents": c.parents,
-    })
+    });
+    if let Some(change) = &c.change {
+        v["change"] = json!({
+            "id": change.id,
+            "current": change.current,
+            "canBeRewritten": !change.fixed,
+            "inConflict": change.conflict,
+            "empty": change.empty,
+        });
+    }
+    v
 }
 
 /// Commits a line each, for a question: at most 20.
@@ -783,7 +847,7 @@ fn lines(commits: &[Commit]) -> String {
     let mut s: Vec<String> = commits
         .iter()
         .take(20)
-        .map(|c| format!("{} {}", c.short(), c.summary))
+        .map(|c| format!("{} {}", c.shown_id(), c.summary))
         .collect();
     if commits.len() > 20 {
         s.push(format!("… and {} more", commits.len() - 20));
@@ -793,8 +857,21 @@ fn lines(commits: &[Commit]) -> String {
 
 /// Commits a line each, all of them: those a call acts on.
 fn every(commits: &[Commit]) -> String {
-    let line = |c: &Commit| format!("{} {}", c.short(), c.summary);
+    let line = |c: &Commit| format!("{} {}", c.shown_id(), c.summary);
     commits.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// Whether the system rewrites them all.
+fn rewritable(commits: &[Commit]) -> Result<(), String> {
+    let fixed = |c: &&Commit| c.change.as_ref().is_some_and(|c| c.fixed);
+    match commits.iter().find(fixed) {
+        Some(c) => Err(format!(
+            "{} {} can't be rewritten: others may have it.",
+            c.shown_id(),
+            c.summary
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Commits a question looks through, to say how many there are.
@@ -1236,6 +1313,9 @@ impl Ask {
                 let working = change_view::working(repo)?;
                 let change = working.current()?;
                 let given = self.s("description").trim_end().to_string();
+                if action == "edit" || (action == "new" && self.a["on"].is_array()) {
+                    return self.other_change(action, &mut row);
+                }
                 let first = change.description.lines().next().unwrap_or_default();
                 row("Change", format!("{} {first}", change.short_id()));
                 match action {
@@ -1440,6 +1520,11 @@ impl Ask {
                     },
                 )
             }
+            "vcs_rebase" | "vcs_apply_commits" | "vcs_rewrite_commits"
+                if repo.rewriting().is_some() =>
+            {
+                self.rewrite(action, &mut row)?
+            }
             "vcs_rebase" => {
                 let onto = plain(self.s("onto"), "what to rebase onto (`onto`)")?;
                 let own = repo.log_of(&Revision::Current, Some(&self.revision(&onto)?), MANY)?;
@@ -1591,6 +1676,9 @@ impl Ask {
                         ("create a tag", Act::Tag(name, on.id))
                     }
                     "delete" => ("delete a tag", Act::DeleteTag(name)),
+                    "push" if !git::is_git(repo) => {
+                        return Err(format!("{} can't push a tag.", repo.system()));
+                    }
                     "push" => {
                         let remote = match self.s("remote") {
                             "" => "origin".to_string(),
@@ -1659,6 +1747,100 @@ impl Ask {
             }
             other => return Err(format!("No tool {other}.")),
         })
+    }
+
+    /// vcs_change's `edit`, and `new` on other changes.
+    fn other_change(
+        &self,
+        action: &str,
+        row: &mut impl FnMut(&str, String),
+    ) -> Result<(&'static str, Act), String> {
+        if self.repo.rewriting().is_none() {
+            return Err("It can only work on the current change.".into());
+        }
+        if action == "edit" {
+            let to = self.commit(&plain(self.s("change"), "a change (`change`)")?)?;
+            rewritable(std::slice::from_ref(&to))?;
+            row("Go back to", every(std::slice::from_ref(&to)));
+            return Ok(("edit another change", Act::Rewrite(Rewrite::Edit(to.id))));
+        }
+        let on = self.named_commits("on")?;
+        row("On", every(&on));
+        let ids = on.into_iter().map(|c| c.id).collect();
+        Ok(("start a new change", Act::Rewrite(Rewrite::StartOn(ids))))
+    }
+
+    /// vcs_rebase, vcs_apply_commits and vcs_rewrite_commits, where any
+    /// change can be rewritten.
+    fn rewrite(
+        &self,
+        action: &str,
+        row: &mut impl FnMut(&str, String),
+    ) -> Result<(&'static str, Act), String> {
+        let repo = &*self.repo;
+        let working = change_view::working(repo)?;
+        let ids = |of: &[Commit]| of.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        if self.name == "vcs_rebase" {
+            let onto = self.commit(&plain(self.s("onto"), "what to rebase onto (`onto`)")?)?;
+            let (moved, commits) = match self.a["commits"].is_array() {
+                true if self.on("withLater", false) => (Moved::WithLater, self.commits()?),
+                true => (Moved::Alone, self.commits()?),
+                false => (Moved::Line, vec![self.commit(&working.current()?.id)?]),
+            };
+            rewritable(&commits)?;
+            let what = match moved {
+                Moved::Alone => "Changes",
+                Moved::WithLater => "Changes, and those after them",
+                Moved::Line => "The line of",
+            };
+            row(what, every(&commits));
+            let (label, to) = match self.s("place") {
+                "" | "on" => ("On top of", To::On(onto.id.clone())),
+                "after" => ("Right after", To::After(onto.id.clone())),
+                "before" => ("Right before", To::Before(onto.id.clone())),
+                other => return Err(format!("No place {other}.")),
+            };
+            row(label, every(&[onto]));
+            let act = Rewrite::Rebase(ids(&commits), moved, to);
+            return Ok(("rebase changes", Act::Rewrite(act)));
+        }
+        let commits = self.commits()?;
+        row("Commits", every(&commits));
+        let all = ids(&commits);
+        let before = || Ok::<_, String>(To::Before(self.commit(&working.current()?.id)?.id));
+        let (what, act) = match action {
+            "cherry_pick" => ("cherry-pick commits", Rewrite::Duplicate(all, before()?)),
+            "revert" => ("revert commits", Rewrite::Reverse(all)),
+            "reword" | "squash" | "drop" => {
+                rewritable(&commits)?;
+                let text = self.s("message").to_string();
+                if action != "drop" {
+                    if text.is_empty() {
+                        return Err("Give the new message (`message`).".into());
+                    }
+                    row("Message", text.clone());
+                }
+                match (action, all.len()) {
+                    ("drop", _) => ("drop commits", Rewrite::Drop(all)),
+                    ("reword", 1) => {
+                        let id = commits[0].id.clone();
+                        ("change a commit's message", Rewrite::Reword(id, text))
+                    }
+                    ("reword", _) => return Err("Reword one commit at a time.".into()),
+                    (_, 1) => return Err("Name at least two commits to squash.".into()),
+                    _ => {
+                        // Into the oldest: the last the log lists.
+                        let log = repo.log(ALL)?;
+                        let into = log.iter().rev().find(|c| all.contains(&c.id));
+                        let into = into.ok_or("The commits aren't in the log.")?.id.clone();
+                        let rest = all.into_iter().filter(|id| *id != into).collect();
+                        ("squash commits", Rewrite::Squash(rest, into, text))
+                    }
+                }
+            }
+            _ => return Err(format!("{}: no action {action:?}.", self.name)),
+        };
+        Ok((what, Act::Rewrite(act)))
     }
 
     fn stash(
@@ -1743,6 +1925,7 @@ impl Act {
             Act::Describe(_) => (CHANGE, "Describe"),
             Act::NewChange(_) => (CHANGE, "New Change"),
             Act::SquashChange(..) => (CHANGE, "Squash"),
+            Act::Rewrite(what) => (CHANGE, what.button()),
             Act::Stage(_, true) => (CHANGE, "Stage"),
             Act::Stage(_, false) => (CHANGE, "Unstage"),
             Act::Rollback(_) => (CHANGE, "Rollback"),
@@ -1783,6 +1966,7 @@ impl Act {
         let branches = || repo.branches().ok_or("It has no branches.".to_string());
         let index = || repo.index().ok_or("It has no staging area.".to_string());
         let locks = || repo.locks().ok_or("It has no locks.".to_string());
+        let tags = || repo.tags().ok_or("It has no tags.".to_string());
         use oxide_git::{branch_ops, remotes, rewrite, shelf, stash, worktree};
         match self {
             Act::Init => Err("It's under version control already.".into()),
@@ -1812,6 +1996,14 @@ impl Act {
             Act::SquashChange(part, text) => {
                 let done = change_view::working(repo)?.squash(part.as_ref(), &text);
                 done.map(|()| "Squashed.".into())
+            }
+            Act::Rewrite(what) => {
+                let rewriting = repo.rewriting().ok_or("It can't rewrite changes.")?;
+                let said = what.run(rewriting)?;
+                Ok(match said.is_empty() {
+                    true => "Done.".into(),
+                    false => format!("Done: {said}."),
+                })
             }
             Act::Stage(files, true) => index()?.stage(&files).map(|()| "Staged.".into()),
             Act::Stage(files, false) => index()?.unstage(&files).map(|()| "Unstaged.".into()),
@@ -1887,8 +2079,14 @@ impl Act {
             Act::Skip => branch_ops::skip_commit(root),
             Act::Lock(files, true) => locks()?.lock(&files).map(|()| "Locked.".into()),
             Act::Lock(files, false) => locks()?.unlock(&files).map(|()| "Unlocked.".into()),
-            Act::Tag(name, id) => branch_ops::new_tag(root, &name, &id),
-            Act::DeleteTag(name) => branch_ops::delete_tag(root, &name),
+            Act::Tag(name, id) => {
+                let made = tags()?.create(&name, &id);
+                made.map(|()| format!("Created {name}."))
+            }
+            Act::DeleteTag(name) => {
+                let gone = tags()?.delete(&name);
+                gone.map(|()| format!("Deleted {name}."))
+            }
             Act::PushTag(name, remote) => branch_ops::push_tag(root, &name, &remote),
             Act::Stash(message, untracked) => stash::push(root, &message, false, untracked),
             Act::Unstash(name, Taken::Drop) => stash::drop(root, &name),
@@ -2619,6 +2817,81 @@ mod tests {
                 "squash None \"Both\""
             ]
         );
+    }
+
+    /// Any change rewritten, in a system that can.
+    #[test]
+    fn changes_are_rewritten() {
+        let mut b = bench("rewriting");
+        let told = git::tests::told(&b.dir);
+        *told.change.lock().unwrap() = Some(oxide_vcs::Change {
+            id: "r4".into(),
+            ..Default::default()
+        });
+        b.wb.git.set_for_tests(Some(told.clone()));
+        let done = |told: &git::tests::Told| told.steps.lock().unwrap().pop().unwrap();
+        let mut does = |name: &str, a: Value, step: &str| {
+            b.ok(name, a);
+            assert_eq!(done(&told), step);
+        };
+        does(
+            "vcs_change",
+            json!({ "action": "edit", "change": "r2" }),
+            "edit r2",
+        );
+        does(
+            "vcs_change",
+            json!({ "action": "new", "on": ["r3", "r1"] }),
+            "new on r3 r1",
+        );
+        does(
+            "vcs_rebase",
+            json!({ "onto": "r1" }),
+            "rebase r4 Line On(\"r1\")",
+        );
+        does(
+            "vcs_rebase",
+            json!({ "onto": "r1", "commits": ["r3"], "withLater": true, "place": "after" }),
+            "rebase r3 WithLater After(\"r1\")",
+        );
+        does(
+            "vcs_apply_commits",
+            json!({ "action": "cherry_pick", "commits": ["r1"] }),
+            "duplicate r1 Before(\"r4\")",
+        );
+        does(
+            "vcs_apply_commits",
+            json!({ "action": "revert", "commits": ["r1"] }),
+            "reverse r1",
+        );
+        does(
+            "vcs_rewrite_commits",
+            json!({ "action": "reword", "commits": ["r2"], "message": "Two" }),
+            "reword r2 \"Two\"",
+        );
+        does(
+            "vcs_rewrite_commits",
+            json!({ "action": "squash", "commits": ["r3", "r2", "r4"], "message": "All" }),
+            "squash r3 r4 into r2 \"All\"",
+        );
+        does(
+            "vcs_rewrite_commits",
+            json!({ "action": "drop", "commits": ["r3"] }),
+            "drop r3",
+        );
+        b.fails(
+            "vcs_rewrite_commits",
+            json!({ "action": "drop", "commits": ["r1"] }),
+            "can't be rewritten",
+        );
+        b.fails(
+            "vcs_rebase",
+            json!({ "onto": "r3", "place": "under" }),
+            "No place",
+        );
+        let log = b.json("vcs_log", json!({ "allBranches": true }));
+        assert_eq!(log[0]["change"]["current"], true);
+        assert_eq!(log[3]["change"]["canBeRewritten"], false);
     }
 
     /// Locks, in a system that has them.

@@ -202,6 +202,11 @@ pub trait BranchOps {
     /// What the system said.
     fn create(&self, branch: &NewBranch) -> Result<String, String>;
 
+    /// Whether a branch can be renamed.
+    fn renames(&self) -> bool {
+        true
+    }
+
     /// Rename a local branch; with `unset_upstream`, it tracks nothing
     /// afterwards.
     fn rename(&self, from: &str, to: &str, unset_upstream: bool) -> Result<(), String>;

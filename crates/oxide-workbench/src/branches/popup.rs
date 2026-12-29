@@ -652,8 +652,8 @@ pub struct BranchesPopup {
     built_for: Option<oxide_vcs::Branches>,
     /// The user moved the selection since the query last changed.
     moved: bool,
-    /// A Git repository's: what only Git does is offered.
-    pub git: bool,
+    /// What the system can do with them.
+    pub can: model::Offers,
 }
 
 impl BranchesPopup {
@@ -806,7 +806,7 @@ impl BranchesPopup {
             options: None,
             built_for: None,
             moved: false,
-            git: true,
+            can: model::Offers::ALL,
         }
     }
 
@@ -1134,7 +1134,7 @@ impl BranchesPopup {
     ) {
         self.close_menus(tree);
         let kind = self.shared.borrow().rows[i].kind.clone();
-        let items = model::menu_for(self.git, &kind, b, memory);
+        let items = model::menu_for(self.can, &kind, b, memory);
         let mut ops = Vec::new();
         let entries: Vec<MenuEntry> = items
             .into_iter()
