@@ -6,7 +6,7 @@ This guide covers OxIDE's version control: Git (the `oxide-git` crate and the wo
 
 ### One interface, a provider for each system
 
-- **OxIDE supports version control systems other than Git** (maintainer, D-1798453037; ADR 0027). `oxide-vcs` has the types the shared windows show (`FileStatus`, `StatusKind`) and the `Repository` trait each system's crate implements; `oxide-git`'s `Repo` is the first and `oxide-vcs-lore`'s `Lore` the second. The interface is being widened one area at a time (`ROADMAP.md` ▸ Version control): new shared code goes through it, and code for what only Git does uses `oxide-git`.
+- **OxIDE supports version control systems other than Git** (maintainer, D-1798453037; ADR 0027). `oxide-vcs` has the types the shared windows show (`FileStatus`, `StatusKind`) and the `Repository` trait each system's crate implements; `oxide-git`'s `Repo` is the first, `oxide-vcs-lore`'s `Lore` the second and `oxide-vcs-jj`'s `Jj` the third. The interface is being widened one area at a time (`ROADMAP.md` ▸ Version control): new shared code goes through it, and code for what only Git does uses `oxide-git`.
 - **What's behind it today (D-1798453228, D-1798454348, D-1798458746, D-1798463339, D-1798463761, D-1798464235, D-1798464765):** `status` and `content` (a file at a revision), so the Project view's and tabs' colors, the gutter's markers, and diffs against the current revision or between two; `commit` and `revert`; and the history: `log`, `log_of` (a revision's commits, or those another hasn't), `search`, `refs`, `resolve` (a name's commit), `commit_files`, `files_between`, `changed_since` (the files on disk against a revision) and `file_history`. Nine parts are optional: `branches` (list, check out, make, rename, delete, restore), `remote` (fetch, update, push), `merging` (conflicts and the operation stopped on them), `partial` (commits of chosen lines), `index` (the staging area), `line_history`, `annotations` (blame), `locks` and `working_change` (the current change, below). `Git` in the workbench holds the project's repositories as these, and `git_root` is the project's own only when it's Git's, for everything else.
 - **Repositories are found through `git.rs`'s `systems()`** (`oxide_vcs::System`: `find`, `inside`, `is_root`, `is_state`, `folder`; D-1798465163): the nearest, whichever system's. Git is always there; the app adds any other with `add_version_control` before a window opens (D-1798469000), and the workbench never names it. Product code never looks for a Git repository itself (`tests/vcs_boundary.rs`).
 - **A folder with more than one system uses the one the user chose** (`vcs_choice.rs`, D-1798495247): `git::find` asks `vcs_choice::chosen` first, so whatever finds a repository through it agrees. The choice is the project's setting `vcs.systems`, a line for each folder (`. = Git`). Until it's made, the nearest repository is used, and on a tie the other system over Git, and `point_out_systems` offers the rest in a notification after a status, whether it worked or not. `Git::follow_choice` changes an open project over: state kept from a repository's answers must be reset there or in `sync_systems`. Read a status with `git::changes`, not `Repository::status`: it leaves out the other systems' own folders.
@@ -30,6 +30,8 @@ This guide covers OxIDE's version control: Git (the `oxide-git` crate and the wo
 
 - **Agents reach version control through the `vcs_*` tools** (`ide_tools_vcs.rs`, D-1798488830; see the [agents' guide](agents-ai.md)): a new action, or a new optional part of the interface, gets its tool in the same change.
 
+- **What a system does with its server is said by its `Remote`** (D-1798500936): `only_method` (the one way it updates, or either) and `forces` (whether a push may replace commits, and send tags). Push Rejected's buttons, the Push dialog and `vcs_update` go by them; ask `Git::only_method` and `Git::forces`, not whether it's Git.
+
 ### Locks
 
 - **`oxide_vcs::locks` is an optional part Git hasn't** (D-1798470156); `vcs_locks.rs` in the workbench shows them for any system that has: padlocks in the Project view (`TreeView::set_badges`), the notice over the editor, Lock and Unlock (offered through `Git::has_locks`, whichever repository in the project it is). The notice shows over any tab of the file's own (a picture's viewer, not only a text editor; not a diff); languages' and profiles' notices are for text editors only (D-1798487333).
@@ -50,6 +52,16 @@ This guide covers OxIDE's version control: Git (the `oxide-git` crate and the wo
 - **A name starting with `-` needs `./` before it.**
 - **`lock acquire` and `lock release` are all or nothing,** and fail with -1 when someone else has a file, so `refused` lists the locks to say who. `auth info` fails with 9 on a server without sign-in; the clone's `identity` is the user then.
 - **A setting that's Git's (sign-off, shelving, the update method) is never passed to another system,** which would refuse the whole operation.
+
+### jj
+
+`oxide-vcs-jj` runs the user's `jj` with JSON templates (ADR 0028, D-1798500936; jj 0.48). Its tests against a real `jj` are `#[ignore]`d: with `jj` on the `PATH`, `cargo test -p oxide-vcs-jj -- --ignored`. Run them after changing it: CI doesn't.
+
+- **Each command says how it treats the files** (`How`): `Seen` (`--ignore-working-copy`) for the repository, `Fresh` (`--no-integrate-operation`) for what's on disk, `Write` for what the user asked for. Only `Write` adds to the user's operation log. The exception is `Jj::run`: when jj calls the working copy stale (a `git commit` beside it), one `jj status` is logged, or no file could be read again.
+- **`Seen` answers are kept until the next operation** (`Answers`), so one must depend on nothing but the repository and its arguments: a time counted from now goes in as a moment.
+- **Names are expressions:** everything given to a revset or fileset goes through `cli::quoted`, `cli::file`, `cli::under`, `bookmarks::exact` or `named`.
+- **A commit's id is its Git id; the change's own id is only in `Change`.** The current change's commit is read from the disk when its id is asked about (`Jj::at`).
+- **A bookmark can be in several places** (moved here and at the server): `Bookmark::own` is where it was put here.
 
 ### Reads with gitoxide, writes with the user's git
 

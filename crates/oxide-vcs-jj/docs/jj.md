@@ -1,0 +1,52 @@
+---
+id: jj
+title: Jujutsu (jj)
+group: Version control
+order: 52
+summary: Working with Jujutsu (jj) in OxIDE: what it needs, the current change, bookmarks, fetching, updating and pushing, and what differs from Git.
+---
+OxIDE works with [Jujutsu](https://github.com/jj-vcs/jj) repositories in the same windows as Git's: Commit, the log, the branch widget, diffs, change markers in the gutter and annotations. The window with the log is called jj.
+
+## What it needs
+
+Your own `jj` program does the work, with your settings, so it has to be on your `PATH`. Open a folder with a jj repository in it, and OxIDE finds it. To clone or create one, use `jj` in the Terminal. OxIDE is tested with jj 0.48; an older one may not know every option it uses.
+
+Most jj repositories are Git's too. OxIDE uses jj for them, or Git if `jj` isn't installed, until you choose: see [A folder in two version control systems](doc:git#a-folder-in-two-version-control-systems).
+
+In Safe Mode nothing is run.
+
+## The current change
+
+In jj your files are always part of a change, so there's nothing to commit. {{action:git.commit}} shows the current change: its files, and its description. **New Change**, **Describe**, **Split** and **Squash** are explained in [A current change](doc:git#a-current-change).
+
+New files are in the change as soon as they're on disk, unless `.gitignore` names them; they're listed under **New Files**. Rolling back leaves a new file as it is unless you also tick the box to delete it, as jj has nothing to put it back to.
+
+The gutter's markers and diffs compare your files with the change before the current one.
+
+## What OxIDE adds to the operation log
+
+Reading your files adds nothing to jj's operation log. Only what you ask for does, such as New Change or a push. The one exception is after a `git commit` or `git checkout` in a repository that's also Git's: jj has to take that in before it can read your files, and that's an operation.
+
+The log shows changes as jj last saw them. The files of the current change are read from disk when you open it there.
+
+## Bookmarks
+
+The branch widget and the log show jj's bookmarks as branches, and a server's as `origin/main`.
+
+- **The current one:** jj has no current bookmark. OxIDE shows the one on the current change, or else on the change before it. If there's none, the widget shows the id of the change before.
+- **Checking one out** starts a new change on it. Your changes stay in the change they were in, so nothing is ever overwritten.
+- **Making one** puts it on the current change, or on the one before if the current one is empty.
+- **Moving one:** a bookmark doesn't follow as you start new changes. Make it again under the same name, with the box to overwrite it ticked.
+- **Deleting one** deletes it here only. The server's stays.
+
+## The server
+
+- {{action:git.fetch}} fetches from every server. Bookmarks that follow a server's move with it.
+- {{action:git.updateProject}} fetches, then puts your changes on top of the server's: those of the current bookmark, or of the main one. It always rebases, and never makes a merge. If that causes conflicts, they stay in the changes, and the files have conflict markers for you to settle.
+- {{action:git.push}} sends a bookmark. Every change it sends needs a description. If the server has commits yours hasn't, OxIDE offers to update first. That's also what you see after rewriting a change you've already pushed: choose **Force Push** then. A push never replaces commits you haven't fetched.
+
+## What differs from Git
+
+- **Not there yet:** settling conflicts in the merge tool, editing and rebasing changes from the log, undoing operations, and GitHub's and GitLab's features. For those, use `jj` in the Terminal, or choose Git for the folder.
+- **No equivalent in jj:** the staging area, amending, stashes, sign-off and committing as another author.
+- **Not shown:** new files that your settings tell jj not to track by itself (`snapshot.auto-track`), and Git's worktrees.

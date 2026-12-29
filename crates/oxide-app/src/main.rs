@@ -374,6 +374,7 @@ fn main() {
     oxide_plugins::manifest::set_oxide_version(env!("CARGO_PKG_VERSION"));
     // Version control systems besides Git (ADR 0027).
     oxide_workbench::add_version_control(&oxide_vcs_lore::LORE);
+    oxide_workbench::add_version_control(&oxide_vcs_jj::JJ);
     // sourcekit-lsp's build server for an Xcode project (D-341), started
     // from the project's `buildServer.json`: no window.
     let all: Vec<String> = std::env::args().collect();

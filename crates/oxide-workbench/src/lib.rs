@@ -3743,7 +3743,8 @@ enum PushFlow {
         choice: Rc<std::cell::Cell<Option<usize>>>,
         remember: Rc<std::cell::Cell<bool>>,
         request: oxide_vcs::PushRequest,
-        force_allowed: bool,
+        /// What each of `choice`'s buttons says.
+        buttons: Vec<&'static str>,
     },
 }
 
@@ -4263,6 +4264,22 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
             registry.register_owned(action, title.to_string());
         }
     }
+}
+
+/// Push Rejected's buttons: the ways the system can update first (`only`:
+/// it has one), and Force Push where it may replace the remote's commits.
+fn rejected_buttons(only: Option<oxide_vcs::UpdateMethod>, force: bool) -> Vec<&'static str> {
+    use oxide_vcs::UpdateMethod;
+    let mut buttons = match only {
+        None => vec!["Merge", "Rebase"],
+        Some(UpdateMethod::Merge) => vec!["Merge"],
+        Some(UpdateMethod::Rebase) => vec!["Rebase"],
+    };
+    buttons.push("Cancel");
+    if force {
+        buttons.push("Force Push");
+    }
+    buttons
 }
 
 impl Workbench {
@@ -29012,7 +29029,7 @@ impl Workbench {
             l.files,
             self.push_memory.tags,
             match protected {
-                _ if self.git.only_shared() => push_dialog::Force::Never,
+                _ if !self.git.forces() => push_dialog::Force::Never,
                 true => push_dialog::Force::Protected,
                 false => push_dialog::Force::Allowed,
             },
@@ -29075,23 +29092,23 @@ impl Workbench {
                     "Push of the current branch \u{201c}{}\u{201d} was rejected.",
                     request.branch
                 );
-                let msg2 = "Remote changes need to be merged before pushing.".to_string();
-                // Rebasing and replacing the remote's commits are Git's.
-                let shared = self.git.only_shared();
-                let buttons: &[&str] = if shared {
-                    &["Merge", "Cancel"]
-                } else if protected {
-                    &["Merge", "Rebase", "Cancel"]
-                } else {
-                    &["Merge", "Rebase", "Cancel", "Force Push"]
+                let only = self.git.only_method();
+                let msg2 = match only {
+                    Some(oxide_vcs::UpdateMethod::Rebase) => {
+                        "Your changes need to go on top of the remote's before pushing."
+                    }
+                    _ => "Remote changes need to be merged before pushing.",
                 };
+                let force_allowed = !protected && self.git.forces();
+                let buttons = rejected_buttons(only, force_allowed);
+                let cancel = buttons.iter().position(|b| *b == "Cancel");
                 let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
                     tree,
                     "Push Rejected",
-                    &[&msg1, &msg2],
-                    buttons,
+                    &[&msg1, msg2],
+                    &buttons,
                     0,
-                    if shared { 1 } else { 2 },
+                    cancel.unwrap_or(0),
                 );
                 let remember = oxide_ui::kit::widgets::Dialog::option(
                     tree,
@@ -29103,7 +29120,7 @@ impl Workbench {
                     choice,
                     remember,
                     request,
-                    force_allowed: !protected && !shared,
+                    buttons,
                 });
             }
         }
@@ -29312,7 +29329,7 @@ impl Workbench {
                 choice,
                 remember,
                 request,
-                force_allowed,
+                buttons,
             } => {
                 let Some(c) = choice.get() else {
                     if tree.is_overlay(overlay) {
@@ -29321,17 +29338,15 @@ impl Workbench {
                             choice,
                             remember,
                             request,
-                            force_allowed,
+                            buttons,
                         });
                     }
                     return;
                 };
                 tree.close_overlay(overlay);
-                match c {
-                    // Cancel, where there's no Rebase.
-                    1 if self.git.only_shared() => {}
-                    0 | 1 => {
-                        let rebase = c == 1;
+                match buttons.get(c).copied() {
+                    Some(way @ ("Merge" | "Rebase")) => {
+                        let rebase = way == "Rebase";
                         if remember.get() {
                             let scope = settings::Scope::Project;
                             self.settings.set(
@@ -29355,7 +29370,7 @@ impl Workbench {
                         };
                         self.update_and_push(request, method);
                     }
-                    3 if force_allowed => {
+                    Some("Force Push") => {
                         let mut r = request;
                         r.force = Some(self.settings.bool("git.force_with_lease"));
                         self.do_push(r);
@@ -33964,9 +33979,8 @@ impl Workbench {
     /// Merge or rebase, as Update Project's dialog last said.
     fn update_method(&self) -> oxide_vcs::UpdateMethod {
         use oxide_vcs::UpdateMethod;
-        // The setting is Git's.
-        if self.git.only_shared() {
-            return UpdateMethod::Merge;
+        if let Some(only) = self.git.only_method() {
+            return only;
         }
         match self.settings.text("git.update_method").as_str() {
             "rebase" => UpdateMethod::Rebase,

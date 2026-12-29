@@ -103,14 +103,17 @@ pub fn is_state(root: &Path, path: &Path) -> bool {
     let Ok(rel) = path.strip_prefix(root.join(".git")) else {
         return false;
     };
-    let first = rel
-        .components()
-        .next()
-        .map(|c| c.as_os_str().to_string_lossy());
-    matches!(
-        first.as_deref(),
-        Some("HEAD" | "index" | "refs" | "packed-refs" | "FETCH_HEAD" | "ORIG_HEAD" | "MERGE_HEAD")
-    )
+    let mut parts = rel.components().map(|c| c.as_os_str().to_string_lossy());
+    match parts.next().as_deref() {
+        Some("HEAD" | "index" | "packed-refs" | "FETCH_HEAD" | "ORIG_HEAD" | "MERGE_HEAD") => true,
+        // Other tools keep refs of their own, some at every look at the
+        // files: taking those for a change would never end.
+        Some("refs") => matches!(
+            parts.next().as_deref(),
+            None | Some("heads" | "remotes" | "tags" | "stash")
+        ),
+        _ => false,
+    }
 }
 
 /// The main working tree of the repository `root` is a linked worktree
