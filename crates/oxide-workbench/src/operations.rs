@@ -169,8 +169,8 @@ impl OperationList {
     /// Whether something can be taken back, and the selected one.
     fn can(&self) -> [bool; 2] {
         [
-            self.items.iter().any(|o| !o.first),
-            self.selected().is_some_and(|o| !o.first),
+            self.items.iter().any(|o| o.undoable()),
+            self.selected().is_some_and(|o| o.undoable()),
         ]
     }
 
@@ -507,20 +507,22 @@ impl Workbench {
             Request::Back(id) => {
                 let list = self.git_log.operation_list();
                 let list = list.and_then(|l| tree.get_mut_quiet::<OperationList>(l));
-                let Some((at, what)) = list.and_then(|l| {
-                    let at = l.items.iter().position(|o| o.id == id && !o.first)?;
-                    Some((at, l.items[at].what.clone()))
+                // Those after it that stay aren't undone with it.
+                let Some((at, after, what)) = list.and_then(|l| {
+                    let at = l.items.iter().position(|o| o.id == id && o.undoable())?;
+                    let after = l.items[..at].iter().filter(|o| !o.stays).count();
+                    Some((at, after, l.items[at].what.clone()))
                 }) else {
                     return;
                 };
                 let then = HistoryThen::Back(id, at + 1);
-                if at == 0 {
+                if after == 0 {
                     return self.go_back(tree, then);
                 }
                 let ask = format!(
                     "This undoes \u{201c}{what}\u{201d} and {} after it.\n\
                      Going back is an operation too, so you can undo it.",
-                    match at {
+                    match after {
                         1 => "the operation".to_string(),
                         n => format!("the {n} operations"),
                     }
@@ -560,7 +562,7 @@ impl Workbench {
             false => "Go Back to Before This\u{2026}",
         };
         let rows = [
-            (back, Request::Back(o.id.clone()), !o.first),
+            (back, Request::Back(o.id.clone()), o.undoable()),
             (
                 "Copy Command",
                 Request::Copy(o.command.clone()),
@@ -655,6 +657,15 @@ mod tests {
         let ask = |b: &mut Bench, r| b.wb.run_operations_request(&mut b.tree, r);
         ask(&mut b, Request::Back("o1".into()));
         assert!(b.wb.history_dialog.is_none());
+        // Nor can one that stays.
+        let stays = |b: &mut Bench, stays| {
+            let l = b.tree.get_mut::<OperationList>(list).unwrap();
+            l.items[0].stays = stays;
+        };
+        stays(&mut b, true);
+        ask(&mut b, Request::Back("o3".into()));
+        assert!(b.wb.history_dialog.is_none() && b.steps().is_empty());
+        stays(&mut b, false);
         ask(&mut b, Request::Back("o2".into()));
         let text = format!("{:?}", b.tree.accessibility("t"));
         assert!(text.contains("and the operation after it"), "{text}");

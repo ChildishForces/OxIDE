@@ -27,7 +27,7 @@ The gutter's markers and diffs compare your files with the change before the cur
 
 Reading your files adds nothing to jj's operation log. Only what you ask for does, such as New Change or a push. The one exception is after a `git commit` or `git checkout` in a repository that's also Git's: jj has to take that in before it can read your files, and that's an operation.
 
-The **Operations** tab lists the log, without your edits to files: see [Undoing operations](doc:git#undoing-operations). It differs from `jj undo`, which takes back your last edits if jj recorded those last. OxIDE undoes the operation before them and keeps the edits. After you undo a push, `origin/main` stays where you pushed it, as that's what the server has.
+The **Operations** tab lists the log, without your edits to files: see [Undoing operations](doc:git#undoing-operations). It differs from `jj undo`, which takes back your last edits if jj recorded those last. OxIDE undoes the operation before them and keeps the edits. A push can't be undone, as the server has it: Undo Last Operation goes past it to what came before, and `origin/main` stays where you pushed it.
 
 ## Rewriting changes
 
