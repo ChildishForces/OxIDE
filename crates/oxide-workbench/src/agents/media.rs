@@ -407,23 +407,25 @@ impl Thumbs {
 
 /// `paths` are being shown, perhaps not for the first time: the thumbnails
 /// of those whose files have changed since are made again, the old ones
-/// staying until then. Whether any had changed. A file that's gone keeps
-/// the picture it had.
-pub(super) fn shown_again(paths: &[PathBuf]) -> bool {
+/// staying until then, and so are the gallery's large pictures of them.
+/// Those that had changed. A file that's gone keeps the picture it had.
+pub(super) fn shown_again(paths: &[PathBuf]) -> Vec<PathBuf> {
     THUMBS.with(|t| {
-        let mut changed = false;
+        let mut changed = Vec::new();
         for path in paths {
             let was = t.stamp(path);
             let now = stamp(path);
             if now.is_none() || now == was {
                 continue;
             }
-            changed = true;
+            changed.push(path.clone());
             t.stamps.borrow_mut().insert(path.clone(), now);
-            if t.shown.borrow().contains_key(path)
-                && let Some(kind) = kind(path)
-            {
+            let Some(kind) = kind(path) else { continue };
+            if t.shown.borrow().contains_key(path) {
                 t.send(Job::Decode(path.clone(), kind, false));
+            }
+            if t.full.borrow().iter().any(|(p, _)| p == path) {
+                t.send(Job::Decode(path.clone(), kind, true));
             }
         }
         changed
@@ -1249,16 +1251,16 @@ mod tests {
             }
         };
         let items = vec![shot.clone()];
-        assert!(!shown_again(&items), "the first time");
+        assert!(shown_again(&items).is_empty(), "the first time");
         let first = MediaStrip::add(&mut tree, root, items.clone(), |_| {});
         wait_for(&mut tree, first, (100.0, 50.0));
         let id = phone_id(&shot);
         let surface = thumbnail_of(&shot);
-        assert!(!shown_again(&items), "as it was");
+        assert!(shown_again(&items).is_empty(), "as it was");
         // Written over: nothing changes until it's shown again.
         save(60, 90);
         assert_eq!(phone_id(&shot), id);
-        assert!(shown_again(&items));
+        assert_eq!(shown_again(&items), items);
         assert_ne!(phone_id(&shot), id);
         assert_eq!(thumbnail_of(&shot), surface, "the old one until then");
         let second = MediaStrip::add(&mut tree, root, items.clone(), |_| {});
@@ -1266,10 +1268,30 @@ mod tests {
             wait_for(&mut tree, strip, (60.0, 90.0));
         }
         assert_ne!(thumbnail_of(&shot), surface);
+        // Written over while the gallery shows it: read again there too.
+        let large = |tree: &mut WidgetTree, size: (f32, f32)| {
+            let start = std::time::Instant::now();
+            loop {
+                arrived(tree, None);
+                let mut now = None;
+                picture_of(&shot, |p| now = p.map(|(full, size, _)| (full, size)));
+                if now == Some((true, size)) {
+                    return;
+                }
+                assert!(start.elapsed().as_secs() < 10, "{now:?}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        gallery_wants(Some(root), &items, 0);
+        large(&mut tree, (60.0, 90.0));
+        save(80, 40);
+        assert_eq!(shown_again(&items), items);
+        large(&mut tree, (80.0, 40.0));
+        gallery_wants(None, &[], 0);
         // Gone: what it showed stays.
         let id = phone_id(&shot);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(!shown_again(&items));
+        assert!(shown_again(&items).is_empty());
         assert_eq!(phone_id(&shot), id);
         assert!(thumbnail_of(&shot).is_some());
     }

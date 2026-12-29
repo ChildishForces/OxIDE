@@ -2963,7 +2963,7 @@ impl Agents {
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
             })
             .collect();
-        media::shown_again(&shown);
+        self.shown_again(&shown);
         self.chats[i].log.show_media(shown);
         self.panel_dirty = true;
         Ok(format!(
@@ -5575,11 +5575,12 @@ impl Agents {
                     _ => None,
                 })
                 .collect();
-            media::shown_again(&files);
+            self.shown_again(&files);
             let links: Vec<String> = files.iter().map(|p| media::link(p)).collect();
             shown.push_str(&format!("\n\n{}", links.join(" ")));
         }
         // A turn the agent began on its own ends as yours starts (D-1114).
+        let c = &mut self.chats[i];
         if std::mem::take(&mut c.resumed) {
             c.log.end_turn();
         }
@@ -5599,6 +5600,26 @@ impl Agents {
         self.chats[i].turn = turn;
         // Remembered from its first prompt.
         self.keep(i);
+    }
+
+    /// `paths` are being shown, perhaps not for the first time
+    /// ([`media::shown_again`]). A phone knows a file that has changed by
+    /// another id now, so every chat with one is given to it again.
+    fn shown_again(&mut self, paths: &[PathBuf]) {
+        let changed = media::shown_again(paths);
+        if changed.is_empty() {
+            return;
+        }
+        for c in &mut self.chats {
+            let has = c.log.entries.iter().any(|e| match e {
+                Entry::User { text, .. } => {
+                    media::split(text).1.iter().any(|p| changed.contains(p))
+                }
+                Entry::Media { paths } => paths.iter().any(|p| changed.contains(p)),
+                _ => false,
+            });
+            c.log.dirty |= has;
+        }
     }
 
     /// Chat `i`'s pictures and videos shown over the window, from `path`
@@ -5633,9 +5654,7 @@ impl Agents {
         };
         // The gallery reads the files as they are now: so do the thumbnails
         // it opens out of, and the phones.
-        if media::shown_again(&items) {
-            self.chats[i].log.dirty = true;
-        }
+        self.shown_again(&items);
         let clicks = self.chats[i].clicks.clone();
         let back = tree.focused();
         gallery::Gallery::show(tree, items, at, back, move |act| {
