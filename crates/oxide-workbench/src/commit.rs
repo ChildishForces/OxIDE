@@ -1939,7 +1939,6 @@ impl Commit {
                 // Soft-wrapped, as IntelliJ's (`SoftWrapsEditorCustomization`).
                 let mut editor = EditorView::new("", None, Box::new(|_| Vec::new()))
                     .plain("Commit Message")
-                    .no_line_highlight()
                     .no_scroll_past_end();
                 editor.set_soft_wrap(true);
                 let message = tree.add_child(message_box, editor);

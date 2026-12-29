@@ -1040,8 +1040,6 @@ pub struct EditorView {
     /// The last line may scroll up to the middle of the view (code); off,
     /// it stops at the bottom (a log, D-182).
     scroll_past_end: bool,
-    /// The caret's line is highlighted (not in a field).
-    line_highlight: bool,
     /// The horizontal scrollbar (D-187); the vertical one is the track's.
     bars: Scrollbars,
     clicks: Vec<usize>,
@@ -3159,7 +3157,6 @@ impl EditorView {
             gutter_focus: None,
             read_only: false,
             scroll_past_end: true,
-            line_highlight: true,
             bars: Scrollbars::new(true, false),
             clicks: Vec::new(),
             drag_moved: false,
@@ -4125,11 +4122,11 @@ impl EditorView {
         std::mem::take(&mut self.submitted)
     }
 
-    /// No highlight on the caret's line: a field, not a document (the
-    /// commit message).
-    pub fn no_line_highlight(mut self) -> Self {
-        self.line_highlight = false;
-        self
+    /// Whether the caret's line is highlighted: in a document or a console,
+    /// not in a box to type in (a commit message, a chat's composer; D-260),
+    /// where it would look like a second background behind the text.
+    fn highlights_line(&self) -> bool {
+        self.placeholder.is_none() || self.read_only
     }
 
     /// No scrolling past the last line (a log's view, D-182).
@@ -8349,9 +8346,8 @@ impl Widget for EditorView {
                     ),
                     EXECUTION_LINE.get(),
                 ));
-            } else if caret_rows.contains(&line) && self.line_highlight && !self.submit_on_enter {
-                // Through the gutter too (D-242), but not its hairline. Not
-                // in a chat's composer (D-260): a field, not a document.
+            } else if caret_rows.contains(&line) && self.highlights_line() {
+                // Through the gutter too (D-242), but not its hairline.
                 let parts = [
                     Rect::new(bounds.x, y, (gutter - 1.0).max(0.0), self.line_h),
                     Rect::new(
@@ -11012,6 +11008,29 @@ mod tests {
         tree.perform_action(&CANCEL);
         assert_eq!(focus(&mut tree), None);
         assert_eq!(tree.get_mut::<EditorView>(id).unwrap().buffer.caret(), 0);
+    }
+
+    /// The caret's line is highlighted in a document and in a console, not
+    /// in a box to type in.
+    #[test]
+    fn a_text_box_has_no_line_highlight() {
+        let new = || EditorView::new("ab\ncd", None, Box::new(|_| Vec::new()));
+        for (view, highlighted) in [
+            (new(), true),
+            (new().plain("").read_only(), true),
+            (new().plain("Commit Message"), false),
+        ] {
+            let mut tree = oxide_ui::kit::WidgetTree::new();
+            let id = tree.add(view);
+            tree.set_root(id);
+            tree.set_focus(Some(id));
+            let mut text = oxide_render::TextSystem::new();
+            tree.layout((800.0, 600.0), 1.0, &mut text);
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.paint(&mut scene, &mut text);
+            let line = theme::CURRENT_LINE.get();
+            assert_eq!(scene.quads().any(|q| q.background == line), highlighted);
+        }
     }
 
     /// A smooth mouse wheel's tiny deltas scroll the editor: the pixel
