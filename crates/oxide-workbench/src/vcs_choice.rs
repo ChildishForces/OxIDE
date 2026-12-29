@@ -109,7 +109,16 @@ pub(crate) fn chosen(path: &Path) -> Option<(&'static dyn System, PathBuf)> {
         Some((_, name)) => name?,
         None => saved(&path)?,
     };
-    all.into_iter().find(|(s, _)| s.name() == name)
+    all.into_iter()
+        .find(|(s, _)| is_called(s.name(), s.folder(), &name))
+}
+
+/// Whether a line of the setting that says `given` means the system called
+/// `name`, kept in `folder`: by its name, or its folder's without the dot,
+/// which is often its command's too.
+fn is_called(name: &str, folder: &str, given: &str) -> bool {
+    let folder = folder.trim_start_matches('.');
+    name.eq_ignore_ascii_case(given) || folder.eq_ignore_ascii_case(given)
 }
 
 /// What's asked, and what it was asked about.
@@ -500,6 +509,17 @@ mod tests {
         repo.index().unwrap().stage_all(false).unwrap();
         assert_eq!(repo.index().unwrap().status().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A line written with a system's short name still means it.
+    #[test]
+    fn a_system_goes_by_its_folders_name_too() {
+        for given in ["Long Name", "long name", "ln"] {
+            assert!(is_called("Long Name", ".ln", given), "{given}");
+        }
+        for given in ["", "Long", ".ln", "Git"] {
+            assert!(!is_called("Long Name", ".ln", given), "{given}");
+        }
     }
 
     /// A project that isn't open goes by what its settings file says; a
