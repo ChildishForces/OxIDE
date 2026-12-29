@@ -51,6 +51,8 @@ pub enum Request {
     Branch(crate::branches::popup::Outcome),
     /// The Worktrees page's (D-428).
     Worktree(crate::git_worktrees::Request),
+    /// The Operations page's.
+    Operation(crate::operations::Request),
     /// Load the log again (the toolbar's Refresh).
     Refresh,
     /// A file named in the Console clicked: opened, at a line and column
@@ -1937,6 +1939,8 @@ pub enum Page {
     Log,
     Console,
     Worktrees,
+    /// What was done to the repository, in a system that records it.
+    Operations,
     /// A History tab (D-659), by its id.
     History(u32),
 }
@@ -1948,6 +1952,7 @@ impl Page {
             Page::Log => "Log",
             Page::Console => "Console",
             Page::Worktrees => "Worktrees",
+            Page::Operations => "Operations",
             Page::History(_) => "History",
         }
     }
@@ -1959,6 +1964,7 @@ impl Page {
             Page::Console => 1,
             Page::Worktrees => 2,
             Page::LocalChanges => 3,
+            Page::Operations => 4,
             Page::History(_) => usize::MAX,
         }
     }
@@ -2020,7 +2026,7 @@ struct Ids {
     branch_line: WidgetId,
     /// What holds the pages, and each page (by `Page::index`).
     deck: WidgetId,
-    pages: [WidgetId; 4],
+    pages: [WidgetId; 5],
     empty: WidgetId,
     /// The branches pane: its tree, and the split it's the sized side of.
     branch_tree: WidgetId,
@@ -2031,6 +2037,7 @@ struct Ids {
     console: WidgetId,
     console_bar: WidgetId,
     worktrees: WidgetId,
+    operations: WidgetId,
 }
 
 /// A 1 px row for a hairline that shows while a tree under it is
@@ -2465,6 +2472,9 @@ pub struct Log {
     worktree_requests: crate::git_worktrees::Requests,
     /// The Worktrees page has asked for its list.
     worktrees_asked: std::cell::Cell<bool>,
+    operation_requests: crate::operations::Requests,
+    /// The Operations page has shown, so its list is kept up to date.
+    operations_asked: std::cell::Cell<bool>,
     console: Rc<crate::git_console::GitConsole>,
     /// The toolbar's Show Details, clicked.
     details_toggle: Rc<std::cell::Cell<bool>>,
@@ -2534,6 +2544,8 @@ impl Log {
             tabs_dirty: std::cell::Cell::new(true),
             worktree_requests: Rc::default(),
             worktrees_asked: Default::default(),
+            operation_requests: Rc::default(),
+            operations_asked: Default::default(),
             console: Rc::default(),
             details_toggle: Rc::default(),
             histories: RefCell::default(),
@@ -2569,6 +2581,7 @@ impl Log {
         let (tab_events, tab_bar) = (self.tab_events.clone(), self.tab_bar.clone());
         let (worktree_requests, git_console) =
             (self.worktree_requests.clone(), self.console.clone());
+        let operation_requests = self.operation_requests.clone();
         // Where the Console's relative paths resolve.
         let console_root = root.clone();
         let details_toggle = self.details_toggle.clone();
@@ -2902,6 +2915,10 @@ impl Log {
                     crate::git_worktrees::page(tree, worktree_requests.clone());
                 tree.append(deck, worktrees_page);
                 tree.set_hidden(worktrees_page, true);
+                let (operations_page, operations) =
+                    crate::operations::page(tree, operation_requests.clone());
+                tree.append(deck, operations_page);
+                tree.set_hidden(operations_page, true);
 
                 // ── Local Changes (S24): the Commit window's, moved in.
                 let local_page = tree.add_child(
@@ -2926,7 +2943,13 @@ impl Log {
                     message: details.message,
                     branch_line,
                     deck,
-                    pages: [log_page, console_page, worktrees_page, local_page],
+                    pages: [
+                        log_page,
+                        console_page,
+                        worktrees_page,
+                        local_page,
+                        operations_page,
+                    ],
                     empty,
                     branch_tree,
                     branch_split,
@@ -2935,6 +2958,7 @@ impl Log {
                     console,
                     console_bar,
                     worktrees,
+                    operations,
                 });
                 column
             }),
@@ -3759,21 +3783,25 @@ impl Log {
         self.github.set(on);
     }
 
-    /// Whether it's a Git repository: another system's has no Console or
-    /// Worktrees, nor what only Git does in its menus.
+    /// What the system can do: only Git has the Console, Worktrees and some
+    /// of the menus' rows, and only one that records them has Operations.
     pub fn set_offers(&self, can: crate::branches::model::Offers) {
         let git = can.git;
         self.shared_only.set(!git);
         self.pane.borrow_mut().can = can;
-        let only_git = [Page::Console, Page::Worktrees];
+        let some_have = [
+            (Page::Console, git),
+            (Page::Worktrees, git),
+            (Page::Operations, can.operations),
+        ];
         let mut t = self.tabs.borrow_mut();
-        t.0.retain(|p| !only_git.contains(p));
-        if git {
-            t.0.extend(only_git);
-            t.0.sort_by_key(|p| p.order());
-        } else if only_git.contains(&t.1) {
+        t.0.retain(|p| some_have.iter().all(|(some, _)| p != some));
+        t.0.extend(some_have.iter().filter(|(_, on)| *on).map(|(p, _)| *p));
+        t.0.sort_by_key(|p| p.order());
+        if !t.0.contains(&t.1) {
             t.1 = Page::Log;
         }
+        self.operations_asked.set(false);
         self.tabs_dirty.set(true);
     }
 
@@ -3984,7 +4012,15 @@ impl Log {
         self.choices.borrow_mut().favorites = favorites;
     }
 
-    /// The worktrees git listed (D-428).
+    pub(crate) fn operation_list(&self) -> Option<WidgetId> {
+        self.ids.borrow().map(|ids| ids.operations)
+    }
+
+    /// Whether the Operations tab has been looked at.
+    pub(crate) fn lists_operations(&self) -> bool {
+        self.operations_asked.get()
+    }
+
     /// The Worktrees tab's list (S19).
     pub fn worktree_list(&self) -> Option<WidgetId> {
         self.ids.borrow().map(|ids| ids.worktrees)
@@ -4110,6 +4146,7 @@ impl Log {
             Page::Console,
             Page::Worktrees,
             Page::LocalChanges,
+            Page::Operations,
         ]
         .map(|p| (p, ids.pages[p.index()]));
         for (p, page) in fixed.into_iter().chain(histories) {
@@ -4122,6 +4159,10 @@ impl Log {
             self.requests
                 .borrow_mut()
                 .push(Request::Worktree(crate::git_worktrees::Request::Refresh));
+        }
+        if shown == Page::Operations && !self.operations_asked.replace(true) {
+            let ask = crate::operations::Request::Refresh;
+            self.requests.borrow_mut().push(Request::Operation(ask));
         }
         tree.set_needs_layout();
     }
@@ -4363,6 +4404,8 @@ impl Log {
                 .drain(..)
                 .map(Request::Worktree),
         );
+        let mut asked = self.operation_requests.borrow_mut();
+        out.extend(asked.drain(..).map(Request::Operation));
         // The History tabs': a commit selected loads its files there.
         for h in self.histories.borrow().iter() {
             for r in h.requests.borrow_mut().drain(..) {

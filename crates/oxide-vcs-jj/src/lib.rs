@@ -17,6 +17,7 @@ mod bookmarks;
 mod change;
 mod cli;
 mod merging;
+mod operations;
 mod remote;
 mod rewriting;
 
@@ -44,6 +45,9 @@ const FOLDER: &str = ".jj";
 
 /// The change before the current one: the first, for a merge.
 const BEFORE: &str = "first_parent(@) ~ root()";
+/// What the log shows. Going back past a fetch can leave a server's
+/// bookmark on a commit that `all()` hasn't.
+const EVERY: &str = "all() | ::remote_bookmarks()";
 /// A commit's fields, in a template's JSON. Whether a merge is empty isn't
 /// asked: jj would do each merge again (seconds, in a long history).
 const COMMIT: &str = r#""id"=>commit_id,"parents"=>parents.map(|c| c.commit_id()),"name"=>author.name(),"email"=>author.email(),"time"=>author.timestamp().format("%s %z"),"text"=>description,"now"=>current_working_copy,"change"=>change_id,"fixed"=>immutable,"conflict"=>conflict,"empty"=>if(parents.len()>1,false,empty),"divergent"=>divergent"#;
@@ -295,7 +299,7 @@ fn time(when: &When) -> Result<String, String> {
 fn sought(query: &LogQuery, ids: bool) -> Result<String, String> {
     let mut all = Vec::new();
     all.push(match query.branches.is_empty() {
-        true => "all()".to_string(),
+        true => EVERY.to_string(),
         false => {
             let each: Vec<String> = query.branches.iter().map(|b| named(b)).collect();
             format!("::({})", each.join("|"))
@@ -577,7 +581,7 @@ impl Repository for Jj {
     }
 
     fn log(&self, limit: usize) -> Result<Vec<Commit>, String> {
-        self.commits("all()", limit)
+        self.commits(EVERY, limit)
     }
 
     fn search(&self, query: &LogQuery, limit: usize) -> Result<Vec<Commit>, String> {
@@ -669,6 +673,10 @@ impl Repository for Jj {
     }
 
     fn rewriting(&self) -> Option<&dyn Rewriting> {
+        Some(self)
+    }
+
+    fn operations(&self) -> Option<&dyn oxide_vcs::Operations> {
         Some(self)
     }
 

@@ -157,7 +157,7 @@ fn searches_as_revsets() {
     };
     assert_eq!(
         set(&query),
-        r#"(all()) & (description(substring-i:"say \"hi\""))"#
+        r#"(all() | ::remote_bookmarks()) & (description(substring-i:"say \"hi\""))"#
     );
     query.text = "beef".into();
     query.branches = vec!["main".into(), "origin/x".into()];
@@ -1135,4 +1135,171 @@ fn conflicts_are_settled_in_the_files_on_disk() {
     assert!(jj.settle(&file, Resolution::Ours).is_err());
     jj.settle_with(&file, "all\n").unwrap();
     assert_eq!(jj.conflicted().unwrap(), []);
+}
+
+#[test]
+#[ignore = "needs jj"]
+fn operations_are_undone_and_edits_kept() {
+    use oxide_vcs::Operations;
+    let b = Bench::new("undo");
+    b.stack();
+    let jj = &b.jj;
+    let list = || Operations::list(&**jj, 100).unwrap();
+    let top = || list().remove(0);
+    let on_disk = |name: &str| std::fs::read_to_string(b.path(name)).ok();
+
+    // Typing before and after a change's end: neither is told of, nor lost.
+    b.write("a.txt", "before\n");
+    let old = b.summaries();
+    jj.start_new("Mistake").unwrap();
+    b.write("a.txt", "before\nafter\n");
+    b.write("made.txt", "made\n");
+    std::fs::remove_file(b.path("src/b c.txt")).unwrap();
+    jj.status(&ALL).unwrap();
+    let mistake = top();
+    assert!(mistake.what.starts_with("Commit ") && mistake.time > 1_700_000_000);
+    assert!(mistake.command.contains("--message=Mistake"), "{mistake:?}");
+    jj.undo(&mistake.id, false).unwrap();
+    assert_eq!(b.summaries(), old);
+    assert_eq!(on_disk("a.txt").unwrap(), "before\nafter\n");
+    assert_eq!(on_disk("made.txt").unwrap(), "made\n");
+    assert_eq!(on_disk("src/b c.txt"), None);
+    assert_eq!(top().what, format!("Undo: {}", mistake.what));
+    // Undone itself: there again.
+    jj.undo(&top().id, false).unwrap();
+    assert!(b.summaries().contains(&"Mistake".to_string()));
+    assert_eq!(on_disk("a.txt").unwrap(), "before\nafter\n");
+    assert!(
+        !b.summaries().is_empty()
+            && jj
+                .log(100)
+                .unwrap()
+                .iter()
+                .all(|c| { !c.change.as_ref().unwrap().divergent })
+    );
+
+    // Going to another change and back, files and all.
+    let was = b.files();
+    let first = b.id(old.iter().rev().nth(1).unwrap());
+    jj.edit(&first).unwrap();
+    assert_eq!(on_disk("made.txt"), None);
+    let edit = top();
+    b.write("fresh.txt", "fresh\n");
+    b.write("a.txt", "over it\n");
+    let refused = jj.undo(&edit.id, false).unwrap_err();
+    assert!(
+        refused.contains("a.txt") && !refused.contains("fresh"),
+        "{refused}"
+    );
+    assert_eq!(on_disk("a.txt").unwrap(), "over it\n", "nothing done");
+    let there = b.text("a.txt", &first);
+    let Content::Text(there) = there else {
+        panic!()
+    };
+    b.write("a.txt", &there);
+    jj.undo(&edit.id, false).unwrap();
+    assert_eq!(on_disk("a.txt").unwrap(), "before\nafter\n");
+    assert_eq!(on_disk("fresh.txt").unwrap(), "fresh\n");
+    std::fs::remove_file(b.path("fresh.txt")).unwrap();
+    assert_eq!(b.files(), was);
+
+    // Several at once, only if they're asked for.
+    let before = b.summaries();
+    jj.describe("One").unwrap();
+    let one = top();
+    jj.start_new("Two").unwrap();
+    let refused = jj.undo(&one.id, false).unwrap_err();
+    assert!(refused.contains("since"), "{refused}");
+    jj.undo(&one.id, true).unwrap();
+    assert_eq!(b.summaries(), before);
+    assert!(
+        top().what.starts_with("Go back to before: Describe "),
+        "{:?}",
+        top()
+    );
+
+    // Again and again: one further back each time.
+    let mut left = Vec::new();
+    for _ in 0..3 {
+        let next = jj.last().unwrap().unwrap();
+        jj.undo(&next.id, true).unwrap();
+        left.push(b.summaries().len());
+    }
+    assert!(left.windows(2).all(|w| w[1] < w[0]), "{left:?}");
+
+    let all = list();
+    let first = all.iter().find(|o| o.first).unwrap();
+    assert!(
+        jj.undo(&first.id, true)
+            .unwrap_err()
+            .contains("no repository")
+    );
+    assert!(jj.undo("0123", true).is_err());
+}
+
+/// What was pushed is on the server still, and OxIDE knows it.
+#[test]
+#[ignore = "needs jj"]
+fn an_undone_push_is_still_on_the_server() {
+    use oxide_vcs::Operations;
+    let b = Bench::new("undopush");
+    let jj = &b.jj;
+    b.write("a.txt", "mine\n");
+    jj.start_new("Mine").unwrap();
+    BranchOps::create(
+        &**jj,
+        &NewBranch {
+            name: "main".into(),
+            from: Some(b.id("Mine")),
+            checkout: false,
+            overwrite: true,
+        },
+    )
+    .unwrap();
+    jj.push(&push("main")).unwrap();
+    let pushed = Operations::list(&**jj, 1).unwrap().remove(0);
+    assert!(pushed.what.starts_with("Push "), "{pushed:?}");
+    assert!(!pushed.undoable());
+    let refused = jj.undo(&pushed.id, false).unwrap_err();
+    assert!(refused.contains("stays on the server"), "{refused}");
+    // What came before it is what's undone.
+    let last = jj.last().unwrap().unwrap();
+    assert!(last.what.contains("bookmark main"), "{last:?}");
+    jj.undo(&last.id, false).unwrap();
+    let at = |kind| {
+        let refs = jj.refs().unwrap();
+        let found = refs.iter().find(|r| r.kind == kind);
+        found.unwrap_or_else(|| panic!("{refs:?}")).commit.clone()
+    };
+    assert_eq!(at(RefKind::Remote), b.id("Mine"));
+    assert_eq!(at(RefKind::Local), b.id("Start"));
+
+    // Nor is there anything to undo of a fetch before a push that only
+    // told of the server's; what it brought stays in the log.
+    let theirs = b.dir.join("theirs");
+    git(&theirs, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(theirs.join("side.txt"), "side\n").unwrap();
+    git(&theirs, &["add", "."]);
+    git(&theirs, &["commit", "-qm", "Side"]);
+    git(&theirs, &["push", "-q", "origin", "side"]);
+    jj.describe("Later").unwrap();
+    jj.fetch().unwrap();
+    let fetched = Operations::list(&**jj, 1).unwrap().remove(0);
+    assert!(fetched.what.starts_with("Fetch "), "{fetched:?}");
+    assert_eq!(jj.last().unwrap().unwrap().id, fetched.id);
+    let new = NewBranch {
+        name: "other".into(),
+        from: Some(b.id("Mine")),
+        checkout: false,
+        overwrite: false,
+    };
+    BranchOps::create(&**jj, &new).unwrap();
+    jj.push(&push("other")).unwrap();
+    for what in ["bookmark other", "Describe "] {
+        let last = jj.last().unwrap().unwrap();
+        assert!(last.what.contains(what), "{last:?}");
+        jj.undo(&last.id, true).unwrap();
+        assert!(b.summaries().contains(&"Side".to_string()), "{what}");
+    }
+    assert!(!b.summaries().contains(&"Later".to_string()));
 }

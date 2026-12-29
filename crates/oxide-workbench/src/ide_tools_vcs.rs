@@ -35,6 +35,8 @@ const MAX_ANSWER: usize = 200_000;
 /// The largest file compared or shown.
 const MAX_FILE: u64 = 4 << 20;
 
+const NO_OPERATIONS: &str = "It doesn't record its operations.";
+
 /// The tools that only read (and `vcs_fetch`, which changes no file and no
 /// branch of the user's): not asked about.
 const READS: &[&str] = &[
@@ -46,6 +48,7 @@ const READS: &[&str] = &[
     "vcs_branches",
     "vcs_conflicts",
     "vcs_locks",
+    "vcs_operations",
     "vcs_stashes",
     "vcs_worktrees",
     "vcs_fetch",
@@ -158,6 +161,12 @@ pub fn tools() -> Vec<Value> {
             "vcs_locks",
             "The files locked on the current branch, by whom and since when, in a system that has locks.",
             json!({}),
+            &[],
+        ),
+        tool(
+            "vcs_operations",
+            "What was done to the repository, newest first, by anyone and any tool, in a system that records its operations: each one's id for vcs_undo, what it did, the command and when. Edits to files aren't listed.",
+            json!({ "limit": { "type": "integer", "description": "How many (default 30)." } }),
             &[],
         ),
         tool(
@@ -316,6 +325,15 @@ pub fn tools() -> Vec<Value> {
             &["action"],
         ),
         tool(
+            "vcs_undo",
+            "Take back an operation, in a system that records them: the repository and its files are as before it, except files edited since, which keep the edits. It's an operation itself, so it can be taken back too. What was pushed stays on the server. The user is asked first.",
+            json!({
+                "operation": s("Which, as vcs_operations names it (default: the newest not taken back yet)."),
+                "later": b("Take back those after it too; without this, it has to be the newest (default false)."),
+            }),
+            &[],
+        ),
+        tool(
             "vcs_lock",
             "Lock committed files on the server, or unlock them, in a system that has locks: others see you're working on them. The user is asked first.",
             json!({
@@ -388,6 +406,7 @@ fn offers(repo: &dyn Repository, name: &str) -> bool {
         "vcs_annotate" => repo.annotations().is_some(),
         "vcs_stage" => repo.index().is_some(),
         "vcs_locks" | "vcs_lock" => repo.locks().is_some(),
+        "vcs_operations" | "vcs_undo" => repo.operations().is_some(),
         "vcs_change" => repo.working_change().is_some(),
         "vcs_rebase" | "vcs_apply_commits" | "vcs_rewrite_commits" => {
             git::is_git(repo) || repo.rewriting().is_some()
@@ -575,6 +594,8 @@ pub(crate) enum Act {
     Abort(Operation),
     Skip,
     Lock(Vec<PathBuf>, bool),
+    /// This operation, the nth newest, and those after it.
+    Undo(String, usize),
     Tag(String, String),
     DeleteTag(String),
     PushTag(String, String),
@@ -955,6 +976,16 @@ impl Ask {
                     json!({ "file": self.rel(&l.path), "by": by, "since": since })
                 };
                 Ok(pretty(&json!(locks.iter().map(each).collect::<Vec<_>>())))
+            }
+            "vcs_operations" => {
+                let operations = repo.operations().ok_or(NO_OPERATIONS)?;
+                let limit = self.a["limit"].as_u64().unwrap_or(30).clamp(1, 500);
+                let each = |o: &oxide_vcs::Logged| {
+                    let when = oxide_vcs::time_as("yyyy-MM-dd HH:mm:ss", o.time, 0) + " UTC";
+                    json!({ "id": o.id, "what": o.what, "command": o.command, "when": when })
+                };
+                let list = operations.list(limit as usize)?;
+                Ok(pretty(&json!(list.iter().map(each).collect::<Vec<_>>())))
             }
             "vcs_stashes" => {
                 let stashes = oxide_git::stash::list(self.root())?;
@@ -1728,6 +1759,51 @@ impl Ask {
                     _ => return odd(),
                 }
             }
+            "vcs_undo" => {
+                let operations = repo.operations().ok_or(NO_OPERATIONS)?;
+                let wanted = self.s("operation");
+                let id = match wanted.is_empty() {
+                    true => operations.last()?.ok_or("There's nothing to undo.")?.id,
+                    false => wanted.to_string(),
+                };
+                let all = operations.list(500)?;
+                let mut found = all
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| o.id.starts_with(&id));
+                let (at, one) = match (found.next(), found.next()) {
+                    (Some(one), None) => one,
+                    (None, _) => return Err(format!("No operation {id}: see vcs_operations.")),
+                    _ => return Err(format!("{id} is the start of several operations' ids.")),
+                };
+                if one.first {
+                    return Err("There was no repository before that.".into());
+                }
+                if one.stays {
+                    return Err("That can't be undone.".into());
+                }
+                // What was undone, and its undo: nothing's lost by going
+                // past them to the one before.
+                let after = all[..at].iter().filter(|o| !o.stays).count();
+                if after > 0 && !wanted.is_empty() && !self.on("later", false) {
+                    return Err(format!(
+                        "There have been {} since: give `later` to undo those too.",
+                        count(after, "operation")
+                    ));
+                }
+                row("Undo", one.what.clone());
+                if !one.command.is_empty() {
+                    row("Which was", one.command.clone());
+                }
+                if at > 0 {
+                    let after = all[..at].iter().filter(|o| !o.stays);
+                    let after: Vec<&str> = after.map(|o| o.what.as_str()).collect();
+                    if !after.is_empty() {
+                        row("And those after it", after.join("\n"));
+                    }
+                }
+                ("undo an operation", Act::Undo(one.id.clone(), at + 1))
+            }
             "vcs_lock" => {
                 let files = self.some_files()?;
                 row("Files", file_row(&files));
@@ -2029,6 +2105,7 @@ impl Act {
             Act::Continue(_) => (CHANGE, "Continue"),
             Act::Abort(_) => (CHANGE, "Abort"),
             Act::Skip => (CHANGE, "Skip"),
+            Act::Undo(..) => (CHANGE, "Undo"),
             Act::Lock(_, true) => (CHANGE, "Lock"),
             Act::Lock(_, false) => (CHANGE, "Unlock"),
             Act::Stash(..) => (CHANGE, "Stash"),
@@ -2163,6 +2240,10 @@ impl Act {
             Act::Continue(op) => git::merging(repo)?.resume(op),
             Act::Abort(op) => git::merging(repo)?.abort(op),
             Act::Skip => branch_ops::skip_commit(root),
+            Act::Undo(id, n) => {
+                crate::operations::back(repo, &id, n)?;
+                Ok("Undone.".into())
+            }
             Act::Lock(files, true) => locks()?.lock(&files).map(|()| "Locked.".into()),
             Act::Lock(files, false) => locks()?.unlock(&files).map(|()| "Unlocked.".into()),
             Act::Tag(name, id) => {
@@ -2970,6 +3051,42 @@ mod tests {
         let tools = &b.json("get_repositories", json!({}))[0]["tools"];
         let has = |name: &str| tools.as_array().unwrap().contains(&json!(name));
         assert!(has("vcs_conflicts") && !has("vcs_operation"), "{tools}");
+    }
+
+    #[test]
+    fn operations_are_listed_and_undone() {
+        let mut b = bench("operations");
+        let told = git::tests::told(&b.dir);
+        *told.recorded.lock().unwrap() = Some(Vec::new());
+        for what in ["init", "fetch", "describe"] {
+            told.record(what, false);
+        }
+        b.wb.git.set_for_tests(Some(told.clone()));
+        let done = |told: &git::tests::Told| told.steps.lock().unwrap().pop();
+        let all = b.json("vcs_operations", json!({ "limit": 2 }));
+        assert_eq!(all[0]["id"], "o3");
+        assert_eq!(all[1]["command"], "told fetch");
+        assert_eq!(all.as_array().unwrap().len(), 2);
+        b.fails("vcs_undo", json!({ "operation": "o2" }), "`later`");
+        b.fails(
+            "vcs_undo",
+            json!({ "operation": "o1", "later": true }),
+            "no repository",
+        );
+        b.fails("vcs_undo", json!({ "operation": "x" }), "No operation x");
+        // Those that stay aren't undone, nor in the way.
+        told.recorded.lock().unwrap().as_mut().unwrap()[0].stays = true;
+        b.fails(
+            "vcs_undo",
+            json!({ "operation": "o3" }),
+            "That can't be undone",
+        );
+        told.recorded.lock().unwrap().as_mut().unwrap()[0].stays = false;
+        assert_eq!(done(&told), None);
+        b.ok("vcs_undo", json!({}));
+        assert_eq!(done(&told).unwrap(), "undo o3 false");
+        b.ok("vcs_undo", json!({ "operation": "o2", "later": true }));
+        assert_eq!(done(&told).unwrap(), "undo o2 true");
     }
 
     #[test]

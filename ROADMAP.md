@@ -136,7 +136,6 @@ OxIDE has to support version control systems other than Git (maintainer, D-17984
 
 **jj** (maintainer, D-1798494839): [ADR 0028](docs/adr/0028-jj.md) has the design and the rules. In order:
 
-- [ ] Undo, and the list of operations: `Operations` in `oxide-vcs`, and jj's.
 - [ ] GitHub's and GitLab's features in a jj repository that's also Git's: they ask for `Git::git_root` and a current branch today.
 
 The plugin interface comes after this, in [`docs/plugin-roadmap.md`](docs/plugin-roadmap.md).

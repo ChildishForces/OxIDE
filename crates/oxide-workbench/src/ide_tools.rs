@@ -357,6 +357,7 @@ pub const ASKS_FIRST: &[&str] = &[
     "vcs_resolve_conflict",
     "vcs_operation",
     "vcs_lock",
+    "vcs_undo",
     "vcs_tag",
     "vcs_stash",
     "vcs_worktree",

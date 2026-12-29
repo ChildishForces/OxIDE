@@ -27,6 +27,8 @@ The gutter's markers and diffs compare your files with the change before the cur
 
 Reading your files adds nothing to jj's operation log. Only what you ask for does, such as New Change or a push. The one exception is after a `git commit` or `git checkout` in a repository that's also Git's: jj has to take that in before it can read your files, and that's an operation.
 
+The **Operations** tab lists the log, without your edits to files: see [Undoing operations](doc:git#undoing-operations). It differs from `jj undo`, which takes back your last edits if jj recorded those last. OxIDE undoes the operation before them and keeps the edits. A push can't be undone, as the server has it: Undo Last Operation goes past it to what came before, and `origin/main` stays where you pushed it.
+
 ## Rewriting changes
 
 A change's menu in the log edits, describes, squashes, rebases, duplicates, reverts and abandons it: see [Changes in the log](doc:git#changes-in-the-log). What jj calls immutable can't be rewritten: unless your settings say otherwise, the changes in the server's main bookmark, tagged ones, and those in a server's bookmark you don't follow. For those, use `jj` with `--ignore-immutable` in the Terminal.
@@ -60,6 +62,6 @@ The branch widget and the log show jj's bookmarks as branches, and a server's as
 
 ## What differs from Git
 
-- **Not there yet:** undoing operations, and GitHub's and GitLab's features. For those, use `jj` in the Terminal, or choose Git for the folder.
+- **Not there yet:** GitHub's and GitLab's features. For those, use `jj` in the Terminal, or choose Git for the folder.
 - **No equivalent in jj:** the staging area, amending, stashes, sign-off and committing as another author.
 - **Not shown:** new files that your settings tell jj not to track by itself (`snapshot.auto-track`), and Git's worktrees.
