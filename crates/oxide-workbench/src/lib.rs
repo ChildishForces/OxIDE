@@ -3468,6 +3468,9 @@ pub struct Workbench {
     /// Remember open tabs and the tool-window layout (D-105). Off for
     /// headless snapshots unless `OXIDE_STATE_DIR` points elsewhere.
     pub persist: bool,
+    /// The project's settings as last read or shared: what differs from
+    /// them was changed here ([`settings::update_shared`]).
+    shared_from: std::collections::BTreeMap<String, serde_json::Value>,
     /// Editors show a minimap (D-147).
     minimap: bool,
     /// Settings (ADR 0008, D-160), the version last applied, the global
@@ -5581,6 +5584,7 @@ impl Workbench {
             find_in_files: find_in_files::FindInFiles::default(),
             index: None,
             persist: true,
+            shared_from: Default::default(),
             minimap: true,
             settings: {
                 let mut s = settings::Settings::default();
@@ -22883,14 +22887,6 @@ impl Workbench {
             ws.window_sizes.entry(id.clone()).or_insert(*size);
         }
         ws.settings = self.settings.project_values();
-        // Shared through version control (S21): written there too.
-        if settings::shared_file(&self.root_dir).exists()
-            && settings::read_shared(&self.root_dir)
-                .and_then(Result::ok)
-                .is_none_or(|v| v != ws.settings)
-        {
-            let _ = settings::write_shared(&self.root_dir, &ws.settings);
-        }
         // Tool windows moved (D-241).
         ws.anchors = self
             .moved
@@ -23044,16 +23040,21 @@ impl Workbench {
             state::project_dir(&self.root_dir).map(|d| d.join("history")),
             self.history_days(),
         );
-        let Some(ws) = state::Workspace::load(&self.root_dir) else {
-            return;
-        };
-        self.settings.set_project_values(ws.settings.clone());
-        // Shared through version control (S21): the project's file wins.
+        let ws = state::Workspace::load(&self.root_dir);
+        if let Some(ws) = &ws {
+            self.settings.set_project_values(ws.settings.clone());
+        }
+        // Shared through version control (S21): the project's file wins,
+        // for a project never opened here too.
         match settings::read_shared(&self.root_dir) {
             Some(Ok(v)) => self.settings.set_project_values(v),
             Some(Err(e)) => self.notice = Some(format!("Can't read the project's settings: {e}")),
             None => {}
         }
+        self.shared_from = self.settings.project_values();
+        let Some(ws) = ws else {
+            return;
+        };
         self.terminal.restore(&ws.terminal);
         let frame = |key: &str| {
             ws.windows[key].as_array().and_then(|a| {
@@ -23306,10 +23307,25 @@ impl Workbench {
     }
 
     fn save_state(&mut self, tree: &mut WidgetTree) {
-        if self.persist
-            && let Err(e) = self.capture_state(tree).save(&self.root_dir)
-        {
+        if !self.persist {
+            return;
+        }
+        self.save_shared_settings();
+        if let Err(e) = self.capture_state(tree).save(&self.root_dir) {
             eprintln!("can't save the workspace state: {e}");
+        }
+    }
+
+    /// The project's settings changed here since they were last read or
+    /// written, to the file that shares them, if there is one.
+    fn save_shared_settings(&mut self) {
+        let now = self.settings.project_values();
+        if now == self.shared_from {
+            return;
+        }
+        match settings::update_shared(&self.root_dir, &self.shared_from, &now) {
+            Ok(()) => self.shared_from = now,
+            Err(e) => eprintln!("can't share the project's settings: {e}"),
         }
     }
 
@@ -24915,8 +24931,10 @@ impl Workbench {
                     Err(e) => self.notice = Some(format!("Can't remove {}: {e}", file.display())),
                 }
             } else {
-                match settings::write_shared(&self.root_dir, &self.settings.project_values()) {
+                let values = self.settings.project_values();
+                match settings::write_shared(&self.root_dir, &values) {
                     Ok(()) => {
+                        self.shared_from = values;
                         self.notice = Some(
                             "The project's settings are in .oxide/settings.toml: commit it to share them"
                                 .into(),
