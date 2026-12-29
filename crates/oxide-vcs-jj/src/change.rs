@@ -135,7 +135,7 @@ impl Jj {
         options: &CommitOptions,
     ) -> Result<Committed, String> {
         if options.amend || options.amend_target.is_some() {
-            return Err("jj has no commit to amend: squash into the change before".into());
+            return Err("Jujutsu has no commit to amend: squash into the change before".into());
         }
         if options.signoff {
             return Err(cant("sign off a change"));
@@ -174,7 +174,7 @@ impl WorkingChange for Jj {
     fn current(&self) -> Result<Change, String> {
         let args = ["log", "--no-graph", "-r", "@", "-T", CHANGE];
         let found = json(&self.run(How::Seen, &args)?)?;
-        let change = found.first().ok_or("jj has no current change here")?;
+        let change = found.first().ok_or("Jujutsu has no current change here")?;
         let parents = change["parents"].as_array().into_iter().flatten();
         let parents = parents.filter_map(|p| {
             let p: serde_json::Value = serde_json::from_str(p.as_str()?).ok()?;

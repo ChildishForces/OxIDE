@@ -116,7 +116,7 @@ impl Annotations for Jj {
         for id in &ids {
             let (commit, value) = commits
                 .remove(id)
-                .ok_or_else(|| format!("jj has no revision {id}"))?;
+                .ok_or_else(|| format!("Jujutsu has no revision {id}"))?;
             let at = history.iter().position(|(c, _)| c.id == commit.id);
             let older = at.and_then(|i| history.get(i + 1)).map(|(_, p)| p.clone());
             let parent = commit.parents.first().cloned();
