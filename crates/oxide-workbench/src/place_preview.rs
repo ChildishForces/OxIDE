@@ -43,9 +43,41 @@ fn before(parents: &HashMap<&str, Vec<&str>>, ids: Vec<&str>) -> HashSet<String>
     seen
 }
 
-/// The graph around `ids` once they're moved to `place`; empty if it can't
-/// be said (what they'd go on goes with them, or isn't loaded).
-pub(crate) fn after(commits: &[Commit], ids: &[String], moved: Moved, place: &Place) -> Vec<Spot> {
+/// Why changes can't go to a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// What they'd go on goes with them, or isn't loaded.
+    Along,
+    /// A change that can't be rewritten would move.
+    MovesFixed,
+    /// One would have to go on top of them.
+    UnderFixed,
+}
+
+fn fixed(c: &Commit) -> bool {
+    c.change.as_ref().is_some_and(|c| c.fixed)
+}
+
+/// Whether what would go on top of what's put at `place` can't be
+/// rewritten: that change itself, or one of those on it.
+pub(crate) fn under_fixed(commits: &[Commit], place: &Place) -> bool {
+    commits.iter().any(|c| {
+        let rewritten = match place {
+            Place::On(_) => false,
+            Place::After(at) => c.parents.contains(at),
+            Place::Before(at) => c.id == *at,
+        };
+        rewritten && fixed(c)
+    })
+}
+
+/// The graph around `ids` once they're moved to `place`, if they can be.
+pub(crate) fn after(
+    commits: &[Commit],
+    ids: &[String],
+    moved: Moved,
+    place: &Place,
+) -> Result<Vec<Spot>, Refused> {
     let at = place.at();
     let old: HashMap<&str, Vec<&str>> = commits
         .iter()
@@ -70,7 +102,13 @@ pub(crate) fn after(commits: &[Commit], ids: &[String], moved: Moved, place: &Pl
         }
     }
     if going.contains(at) || !old.contains_key(at) {
-        return Vec::new();
+        return Err(Refused::Along);
+    }
+    if commits.iter().any(|c| going.contains(&c.id) && fixed(c)) {
+        return Err(Refused::MovesFixed);
+    }
+    if under_fixed(commits, place) {
+        return Err(Refused::UnderFixed);
     }
     // What stays goes on what the moved ones were on.
     let stays_on = |id: &str| -> Vec<String> {
@@ -146,7 +184,7 @@ pub(crate) fn after(commits: &[Commit], ids: &[String], moved: Moved, place: &Pl
     let aside = matches!(place, Place::On(_)) && above.is_some();
     let place_of = |id: &String| order.iter().position(|c| c.id == *id);
     let hidden = shown_moved.len().saturating_sub(MOVED);
-    order
+    let spots = order
         .iter()
         .enumerate()
         .map(|(i, c)| {
@@ -175,7 +213,8 @@ pub(crate) fn after(commits: &[Commit], ids: &[String], moved: Moved, place: &Pl
                 on: spots,
             }
         })
-        .collect()
+        .collect();
+    Ok(spots)
 }
 
 const ROW: f32 = 34.0;
@@ -376,7 +415,7 @@ mod tests {
     /// "D1*>x": the title, its lane, whether it's moved, what it's on.
     fn drawn(ids: &[&str], moved: Moved, place: Place) -> Vec<String> {
         let ids: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
-        let spots = after(&log(), &ids, moved, &place);
+        let spots = after(&log(), &ids, moved, &place).unwrap();
         let say = |s: &Spot| {
             let on: Vec<&str> = s.on.iter().map(|i| spots[*i].id.as_str()).collect();
             let star = if s.moved { "*" } else { "" };
@@ -424,8 +463,40 @@ mod tests {
             ["E0>c", "C0*>d", "D0>b", "B0>+"]
         );
         // Onto what goes along.
-        assert!(drawn(&["c"], Moved::WithLater, Place::On(at("e"))).is_empty());
-        assert!(drawn(&["c"], Moved::Alone, Place::On(at("gone"))).is_empty());
+        let no = |moved, to: &str| after(&log(), &[at("c")], moved, &Place::On(at(to)));
+        assert_eq!(no(Moved::WithLater, "e"), Err(Refused::Along));
+        assert_eq!(no(Moved::Alone, "gone"), Err(Refused::Along));
+    }
+
+    /// What can't be rewritten neither moves nor goes on what's moved.
+    #[test]
+    fn what_is_fixed_stays() {
+        let mut log = log();
+        for c in log.iter_mut().filter(|c| ["c", "b", "a"].contains(&&*c.id)) {
+            c.change = Some(oxide_vcs::LogChange {
+                fixed: true,
+                ..Default::default()
+            });
+        }
+        let to = |id: &str, moved, place: fn(String) -> Place, at: &str| {
+            after(&log, &[id.to_string()], moved, &place(at.into())).map(|_| ())
+        };
+        // D's line, onto x: c would come along.
+        assert_eq!(
+            to("d", Moved::Line, Place::On, "x"),
+            Err(Refused::MovesFixed)
+        );
+        assert_eq!(to("d", Moved::WithLater, Place::On, "x"), Ok(()));
+        // C is on b.
+        for (place, at) in [
+            (Place::After as fn(String) -> Place, "b"),
+            (Place::Before, "c"),
+        ] {
+            assert_eq!(to("x", Moved::Alone, place, at), Err(Refused::UnderFixed));
+        }
+        // Only what can be rewritten is on c.
+        assert_eq!(to("x", Moved::Alone, Place::After, "c"), Ok(()));
+        assert_eq!(to("x", Moved::Alone, Place::On, "b"), Ok(()));
     }
 
     /// All the log loaded moving at once: worked out on the UI thread.
@@ -439,7 +510,7 @@ mod tests {
         let log: Vec<Commit> = (0..2000).map(commit).collect();
         let (ids, at) = ([log[1990].id.clone()], log[1995].id.clone());
         let start = Instant::now();
-        let spots = after(&log, &ids, Moved::WithLater, &Place::On(at));
+        let spots = after(&log, &ids, Moved::WithLater, &Place::On(at)).unwrap();
         let took = start.elapsed();
         assert!(spots.iter().any(|s| s.title.contains("1988 more")));
         println!("2,000 commits: {took:?}");

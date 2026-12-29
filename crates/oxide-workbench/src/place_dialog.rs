@@ -16,7 +16,7 @@ use oxide_vcs::{Commit, Moved, Place, Ref, RefKind};
 
 use crate::log_changes::Wanted;
 use crate::mcp_pages::{column, row};
-use crate::place_preview::{PlacePreview, after};
+use crate::place_preview::{PlacePreview, Refused, Spot, after, under_fixed};
 use crate::vcs_cards::{self, count};
 
 /// The most changes offered: older ones are found through a branch.
@@ -136,49 +136,55 @@ impl Form {
         self.found.iter().position(|i| *i == at)
     }
 
-    /// Whether something would go before a change that can't be rewritten.
-    fn before_fixed(&self) -> bool {
-        let at = self.at.map(|at| &self.offered.commits[at]);
-        let change = at.and_then(|c| c.change.as_ref());
-        self.side == 2 && change.is_some_and(|c| c.fixed)
-    }
-
-    /// Where they'd go, if they can.
-    fn place(&self) -> Option<(Moved, Place)> {
-        let (moved, place) = self.asked()?;
-        let along = matches!(self.wanted, Wanted::Rebase(_)) && {
-            let ids = self.wanted.ids();
-            after(&self.offered.commits, ids, moved, &place).is_empty()
+    /// Where they'd go, what's said about it and what the log will look
+    /// like, all worked out at once: a long log takes a while.
+    fn outcome(&self) -> Outcome {
+        let mut out = Outcome {
+            place: None,
+            said: explain(self.side),
+            spots: Vec::new(),
         };
-        (!along && !self.before_fixed()).then_some((moved, place))
-    }
-
-    fn asked(&self) -> Option<(Moved, Place)> {
-        let at = self.offered.commits[self.at?].id.clone();
+        let Some(at) = self.at else {
+            return out;
+        };
+        let commits = &self.offered.commits;
+        let at = commits[at].id.clone();
         let place = match self.side {
             1 => Place::After(at),
             2 => Place::Before(at),
             _ => Place::On(at),
         };
-        Some((MOVED[self.moved], place))
-    }
-
-    /// What's said under the choices.
-    fn said(&self) -> &'static str {
-        match (self.at, self.place()) {
-            (Some(_), None) if self.before_fixed() => {
-                "That change can't be rewritten, so nothing can go before it."
-            }
-            (Some(_), None) => "That change is moving too: choose one that stays.",
-            _ => explain(self.side),
-        }
-    }
-
-    fn preview(&self) -> Vec<crate::place_preview::Spot> {
-        let Some((moved, place)) = self.place() else {
-            return Vec::new();
+        let moved = MOVED[self.moved];
+        let spots = match &self.wanted {
+            Wanted::Rebase(ids) => after(commits, ids, moved, &place),
+            _ if under_fixed(commits, &place) => Err(Refused::UnderFixed),
+            _ => Ok(Vec::new()),
         };
-        after(&self.offered.commits, self.wanted.ids(), moved, &place)
+        match spots {
+            Ok(spots) => (out.place, out.spots) = (Some((moved, place)), spots),
+            Err(why) => out.said = refused(why, self.side),
+        }
+        out
+    }
+}
+
+/// What the choices lead to.
+struct Outcome {
+    /// `None`: they can't go there.
+    place: Option<(Moved, Place)>,
+    said: &'static str,
+    spots: Vec<Spot>,
+}
+
+/// Why they can't go to `side` of the change chosen.
+fn refused(why: Refused, side: usize) -> &'static str {
+    match (why, side) {
+        (Refused::Along, _) => "That change is moving too: choose one that stays.",
+        (Refused::MovesFixed, _) => "This would move changes that can't be rewritten.",
+        (Refused::UnderFixed, 1) => {
+            "What's after that change can't be rewritten, so nothing can go between them."
+        }
+        (Refused::UnderFixed, _) => "That change can't be rewritten, so nothing can go before it.",
     }
 }
 
@@ -300,7 +306,7 @@ impl PlaceDialog {
                 let height = Dimension::length(crate::place_preview::ROWS * 34.0 + 8.0);
                 let frame = vcs_cards::frame(Dimension::percent(1.0), height);
                 let frame = tree.add_child(right, frame.background(theme::CARD));
-                let spots = f.borrow().preview();
+                let spots = f.borrow().outcome().spots;
                 ids.1
                     .set(Some(tree.add_child(frame, PlacePreview::new(spots))));
                 ids.2.set(Some(tree.add_child(right, explanation())));
@@ -346,19 +352,19 @@ impl PlaceDialog {
             }
             view.choose(form.row());
         }
+        let Outcome { place, said, spots } = form.outcome();
         if let Some(id) = self.explained.get()
             && let Some(label) = tree.get_mut::<Label>(id)
         {
-            label.set_text(form.said());
+            label.set_text(said);
         }
-        let spots = form.preview();
         if let Some(id) = self.preview.get()
             && let Some(preview) = tree.get_mut::<PlacePreview>(id)
             && preview.spots() != spots.as_slice()
         {
             preview.set(spots);
         }
-        self.place = form.place();
+        self.place = place;
         drop(form);
         self.shown = Some(now);
     }
@@ -665,15 +671,23 @@ mod tests {
             side: 2,
             done: false,
         };
-        assert_eq!(form.place(), None, "a is fixed");
-        assert!(form.said().contains("can't be rewritten"));
+        assert_eq!(form.outcome().place, None, "a is fixed");
+        assert!(form.outcome().said.contains("can't be rewritten"));
         form.side = 1;
-        assert!(form.place().is_some());
+        assert!(form.outcome().place.is_some());
         form.filter("current");
-        assert!(form.place().is_some(), "d stays");
+        assert!(form.outcome().place.is_some(), "d stays");
         form.moved = 1;
-        assert_eq!(form.place(), None, "d goes with c");
-        assert!(form.said().contains("moving too"));
-        assert!(form.preview().is_empty());
+        assert_eq!(form.outcome().place, None, "d goes with c");
+        assert!(form.outcome().said.contains("moving too"));
+        assert!(form.outcome().spots.is_empty());
+        // A copy can't go under what can't be rewritten either.
+        (form.moved, form.side) = (0, 1);
+        form.wanted = Wanted::Duplicate(vec!["d".into()]);
+        form.filter("main");
+        assert!(form.outcome().place.is_some());
+        form.offered.commits[2].change.as_mut().unwrap().fixed = true;
+        assert_eq!(form.outcome().place, None, "b is on a");
+        assert!(form.outcome().said.contains("between them"));
     }
 }

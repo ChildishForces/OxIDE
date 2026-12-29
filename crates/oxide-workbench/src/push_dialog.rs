@@ -198,11 +198,16 @@ fn about(info: &PushInfo) -> String {
     let Some(remote) = info.remote.as_ref().filter(|_| info.branch.is_some()) else {
         return String::new();
     };
-    match (info.commits.len(), info.target_exists) {
+    let n = info.commits.len();
+    let commits = match info.more {
+        true => format!("More than {}", count(n, "commit")),
+        false => count(n, "commit"),
+    };
+    match (n, info.target_exists) {
         (0, true) => format!("{remote} has all of this branch's commits."),
         (0, false) => format!("A new branch at {remote}, with no new commits."),
-        (n, true) => format!("{} for {remote}.", count(n, "commit")),
-        (n, false) => format!("{} for {remote}, on a new branch.", count(n, "commit")),
+        (_, true) => format!("{commits} for {remote}."),
+        (_, false) => format!("{commits} for {remote}, on a new branch."),
     }
 }
 
@@ -666,9 +671,16 @@ mod tests {
             has_upstream: true,
             target_exists: true,
             commits: vec![commit("c2", "second"), commit("c1", "first")],
+            more: false,
             diverged: 0,
             pre_push_hook: true,
         };
+        assert_eq!(about(&info), "2 commits for origin.");
+        let many = PushInfo {
+            more: true,
+            ..info.clone()
+        };
+        assert_eq!(about(&many), "More than 2 commits for origin.");
         let mut files = CommitFiles::new();
         files.insert("c2".into(), vec![('M', "src/a.rs".into())]);
         let mut d = PushDialog::show(

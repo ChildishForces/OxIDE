@@ -30,6 +30,8 @@ pub struct PushInfo {
     pub target_exists: bool,
     /// The commits pushed, newest first.
     pub commits: Vec<Commit>,
+    /// There are more than those: only the newest are read.
+    pub more: bool,
     /// The remote's commits the branch hasn't (as last fetched): a push
     /// would be rejected.
     pub diverged: usize,
