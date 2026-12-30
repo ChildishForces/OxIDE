@@ -1,0 +1,26 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+.ossido
+out
+target
+
+# Ignore local env files
+.env*.local
+
+# The documentation and the download, from a release (npm run content), and
+# what's made from them.
+/content/changelog.json
+/content/docs.json
+/content/modified.json
+/content/release.json
+/public/screenshots/docs/
+/public/search-index.json
+/src/styles/code.css

@@ -5,7 +5,8 @@ members = ["crates/*", "spikes/*", "apps/core", "xtask"]
 # sample projects for measurements.
 # grammar-wasm-spike: its own workspace (tree-sitter's `wasm` feature, D-373).
 # oxide-companion-proto/fuzz: its own workspace (cargo-fuzz, nightly).
-exclude = ["plugins", "fixtures", "spikes/grammar-wasm-spike", "crates/oxide-companion-proto/fuzz"]
+# site: the website, its own workspace and toolchain (ADR 0029).
+exclude = ["plugins", "fixtures", "spikes/grammar-wasm-spike", "crates/oxide-companion-proto/fuzz", "site"]
 
 [workspace.package]
 version = "0.3.15"

@@ -1,0 +1,257 @@
+# The home page's art for "voice" (scripts/brand.sh renders it to public/art/voice.avif):
+# one colour family, OxIDE's blues, from deep navy to a pale tint
+# (oxide-brand new --seed 23), blended in OKLab. The site draws a drafting grid over it; the halftone
+# below is off in the render, its colour kept as a tone curve.
+version = 2
+name = "Home page: voice"
+seed = 23
+palette = [
+    "#0d131f",
+    "#16233d",
+    "#1f3a73",
+    "#3574f0",
+    "#6c9df8",
+    "#b9cffa",
+]
+topology = "rectangle"
+interpolation = "oklab"
+fix_edges = false
+
+[aspect]
+preset = "4:3"
+width = 4.0
+height = 3.0
+
+[correction]
+exposure = 0.0
+contrast = 0.0
+hue = 0.0
+saturation = 0.0
+lightness = 0.0
+
+[mesh]
+cols = 3
+rows = 3
+
+[[mesh.points]]
+pos = [
+    0.0,
+    0.0,
+]
+color = "#3574f0"
+left = [
+    0.0,
+    0.0,
+]
+right = [
+    0.16666667,
+    0.0,
+]
+up = [
+    0.0,
+    0.0,
+]
+down = [
+    0.0,
+    0.16666667,
+]
+smooth = true
+
+[[mesh.points]]
+pos = [
+    0.5,
+    0.0,
+]
+color = "#b9cffa"
+left = [
+    -0.16666667,
+    0.0,
+]
+right = [
+    0.16666667,
+    0.0,
+]
+up = [
+    0.0,
+    0.0,
+]
+down = [
+    0.0,
+    0.16666667,
+]
+smooth = true
+
+[[mesh.points]]
+pos = [
+    1.0,
+    0.0,
+]
+color = "#1f3a73"
+left = [
+    -0.16666667,
+    0.0,
+]
+right = [
+    0.0,
+    0.0,
+]
+up = [
+    0.0,
+    0.0,
+]
+down = [
+    0.0,
+    0.16666667,
+]
+smooth = true
+
+[[mesh.points]]
+pos = [
+    0.0,
+    0.5,
+]
+color = "#b9cffa"
+left = [
+    0.0,
+    0.0,
+]
+right = [
+    0.16666667,
+    0.0,
+]
+up = [
+    0.0,
+    -0.16666667,
+]
+down = [
+    0.0,
+    0.16666667,
+]
+smooth = true
+
+[[mesh.points]]
+pos = [
+    0.61467224,
+    0.5275833,
+]
+color = "#16233d"
+left = [
+    -0.1853612,
+    0.12926593,
+]
+right = [
+    0.1853612,
+    -0.12926593,
+]
+up = [
+    -0.12926593,
+    -0.1853612,
+]
+down = [
+    0.12926593,
+    0.1853612,
+]
+smooth = true
+
+[[mesh.points]]
+pos = [
+    1.0,
+    0.5,
+]
+color = "#3574f0"
+left = [
+    -0.16666667,
+    0.0,
+]
+right = [
+    0.0,
+    0.0,
+]
+up = [
+    0.0,
+    -0.16666667,
+]
+down = [
+    0.0,
+    0.16666667,
+]
+smooth = true
+
+[[mesh.points]]
+pos = [
+    0.0,
+    1.0,
+]
+color = "#0d131f"
+left = [
+    0.0,
+    0.0,
+]
+right = [
+    0.16666667,
+    0.0,
+]
+up = [
+    0.0,
+    -0.16666667,
+]
+down = [
+    0.0,
+    0.0,
+]
+smooth = true
+
+[[mesh.points]]
+pos = [
+    0.5,
+    1.0,
+]
+color = "#1f3a73"
+left = [
+    -0.16666667,
+    0.0,
+]
+right = [
+    0.16666667,
+    0.0,
+]
+up = [
+    0.0,
+    -0.16666667,
+]
+down = [
+    0.0,
+    0.0,
+]
+smooth = true
+
+[[mesh.points]]
+pos = [
+    1.0,
+    1.0,
+]
+color = "#0d131f"
+left = [
+    -0.16666667,
+    0.0,
+]
+right = [
+    0.0,
+    0.0,
+]
+up = [
+    0.0,
+    -0.16666667,
+]
+down = [
+    0.0,
+    0.0,
+]
+smooth = true
+
+[[effects]]
+type = "halftone"
+enabled = true
+radius = 4.0
+scatter = 0.15
+blending = 0.9

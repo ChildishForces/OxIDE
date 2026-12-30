@@ -74,6 +74,7 @@ These rules apply to anyone (human or agent) working in this repo.
 | `spikes/` | Experiments that measure and verify things. Each has a README |
 | `servers/` | Language servers OxIDE builds in another language and ships prebuilt: `intellij-lsp` (Kotlin, an IntelliJ Community plugin serving Java; its jar in `dist/`, rebuilt by its `build.sh` when its sources change, which a test checks; ADR 0019, D-463) |
 | `plugins/` | Example plugins (ADR 0018): `lang-zig` (a language pack), `text-tools` (a component, built for `wasm32-wasip2` in its own workspace). How to write one: [`docs/plugins.md`](docs/plugins.md) |
+| `site/` | The website (ADR 0029): a workspace of its own (React pages and a Rust server, with ossido), never part of the app's build. Its documentation and download come from the newest release and aren't committed; [`site/README.md`](site/README.md) |
 | `wit/` | The plugin interface (`oxide:plugin`) |
 | `fixtures/` | Sample projects to measure against (e.g. `axum-service`), each its own Cargo workspace, excluded from ours |
 | `xtask/` | Build and release tasks, the same locally and on CI (`cargo xtask help`; D-1130): the macOS app and DMG, the iOS companion's Rust core and its App Store build, the third-party notices, the version, the update feeds. Put a new CI or release task here, in Rust, not in a script or a workflow's shell |

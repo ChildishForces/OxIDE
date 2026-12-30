@@ -1,0 +1,6 @@
+# The release notes GitHub writes from merged pull requests: OxIDE's changes.
+# A pull request that only changes the website (site/) is labeled `website`,
+# which leaves it out (ADR 0029).
+changelog:
+  exclude:
+    labels: [website]

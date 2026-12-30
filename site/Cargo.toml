@@ -1,0 +1,25 @@
+[package]
+name = "oxide-site"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "ossido"
+path = ".ossido/main.rs"
+
+[workspace]
+members = ["crates/content"]
+
+[dependencies]
+ossido = "0.1.9"
+oxide-site-content = { path = "crates/content" }
+serde = { version = "1.0.202", features = ["derive"] }
+tower-http = { version = "0.6.8", features = ["full"] }
+
+# Trade compile time for run-time performance in production builds. No
+# `panic = "abort"` — ossido's SSR render pool relies on unwinding to recover
+# from a failed render.
+[profile.release]
+lto = "fat"
+codegen-units = 1
