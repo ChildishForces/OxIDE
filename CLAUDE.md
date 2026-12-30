@@ -1,6 +1,6 @@
 # OxIDE: working rules
 
-OxIDE is a JetBrains-class IDE written entirely in Rust: no webview, no JS, no JVM. What it is and how it's built is in [`README.md`](README.md); what's still to come, and the direction, is in [`ROADMAP.md`](ROADMAP.md). Phase 0 (its results: [`docs/phase0-report.md`](docs/phase0-report.md)), Phase 1 and most of the stages closing the gaps to RustRover are done; work goes on in pull requests to `main`, one per piece of work, on what `ROADMAP.md` has. Every language-specific feature lives in its language's crate (D-070, ADR 0021).
+OxIDE is a JetBrains-class IDE written entirely in Rust: no webview, no JS, no JVM. What it is, for the people who use it, is in [`README.md`](README.md); how it's built is in [`docs/contributing/architecture.md`](docs/contributing/architecture.md); what's still to come, and the direction, is in [`ROADMAP.md`](ROADMAP.md). Phase 0 (its results: [`docs/phase0-report.md`](docs/phase0-report.md)), Phase 1 and most of the stages closing the gaps to RustRover are done; work goes on in pull requests to `main`, one per piece of work, on what `ROADMAP.md` has. Every language-specific feature lives in its language's crate (D-070, ADR 0021).
 
 These rules apply to anyone (human or agent) working in this repo.
 
