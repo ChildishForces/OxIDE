@@ -34,12 +34,12 @@ use chrome::{
 use oxide_render::Icon;
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, FlexWrap, Size, Style};
 use oxide_ui::kit::widgets::{
-    CodeStyler, ContextMenu, DiagramRenderer, Dialog, DocPopup, Label, MenuEntry, MenuRow,
-    OutlineTable, Panel, PopUpButton, RadioGroup, ScrollView, SearchField, SegmentedControl,
-    TabBar, TableSpot, TableView, TextField, Toast, Toaster, Toggle, scroll_view,
+    CodeStyler, ContextMenu, DiagramRenderer, Dialog, DialogHeader, DocPopup, Label, MenuEntry,
+    MenuRow, OutlineTable, Panel, PopUpButton, RadioGroup, ScrollView, SearchField,
+    SegmentedControl, TabBar, TableSpot, TableView, TextField, Toast, Toaster, Toggle, scroll_view,
 };
 use oxide_ui::kit::{KitWindow, WidgetId, WidgetTree, WindowDelegate};
-use oxide_ui::{Cx, HostOptions, theme};
+use oxide_ui::{Cx, HostOptions, icons, theme};
 
 // ── Pages ──────────────────────────────────────────────────────────────
 
@@ -219,6 +219,7 @@ pub enum Request {
     Reset,
     /// Open a dialog, a context menu at a point.
     Dialog,
+    HeadedDialog,
     Menu((f32, f32)),
     /// Reorder a tab bar's tabs.
     Reorder(WidgetId, usize, usize),
@@ -619,7 +620,7 @@ impl WindowDelegate for Sink {
             let id = *id;
             self.dialog = None;
             tree.close_overlay(id);
-            let button = if i == 1 { "Delete" } else { "Cancel" };
+            let button = if i == 1 { "OK" } else { "Cancel" };
             self.note(tree, format!("Dialog: {button}"));
         }
         // The hairline under the sidebar's filter, while its list is
@@ -674,6 +675,22 @@ impl WindowDelegate for Sink {
                         1,
                         0,
                     ));
+                }
+                Request::HeadedDialog => {
+                    let header = DialogHeader {
+                        icon: icons::vcs_branch(),
+                        color: theme::ACCENT.into(),
+                        title: "Name the Branch",
+                        about: "It starts at the current commit.",
+                    };
+                    let form = |tree: &mut WidgetTree, body: WidgetId| {
+                        let field = TextField::new("feature/name").width(360.0);
+                        let field = tree.add_child(body, field);
+                        tree.set_focus(Some(field));
+                    };
+                    let buttons = ["Cancel", "Create"];
+                    let form = Box::new(form);
+                    self.dialog = Some(Dialog::show_headed(tree, header, form, &buttons, 1, 0));
                 }
                 Request::Menu(at) => {
                     ContextMenu::show(

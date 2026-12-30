@@ -6,14 +6,17 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use oxide_ui::icons;
-use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size, Style};
+use oxide_ui::kit::taffy::{
+    Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Rect as TaffyRect, Size,
+    Style,
+};
 use oxide_ui::kit::widgets::{
-    Avatar, Button, ButtonSize, ColorPicker, ColorWell, ContextMenu, Disclosure, DocPopup,
-    DragHandle, FadeIn, Hairline, IconBar, Label, Link, ListEditor, ListItems, ListView,
-    MemoryOutline, MemoryTable, MenuEntry, MenuRow, NavItem, OutlineTable, Panel, PopUpButton,
-    PopupItem, PopupList, ProgressBar, Prose, RadioGroup, ReorderStack, SearchField,
-    SegmentedControl, Shimmer, Slider, Spinner, TabBar, TabItem, TableView, TextField, Toast,
-    ToastLevel, Toggle, Tooltip, Waveform, scroll_view, split_view,
+    Avatar, Button, ButtonSize, Card, CardRow, ColorPicker, ColorWell, ContextMenu, Disclosure,
+    DocPopup, DragHandle, FadeIn, Hairline, IconBadge, IconBar, Label, Lead, Link, ListEditor,
+    ListItems, ListView, MemoryOutline, MemoryTable, MenuEntry, MenuRow, NavItem, OutlineTable,
+    Panel, Pill, PopUpButton, PopupItem, PopupList, ProgressBar, Prose, RadioGroup, ReorderStack,
+    SearchField, SegmentedControl, Shimmer, Slider, Spinner, TabBar, TabItem, TableView, Tag,
+    TextField, Toast, ToastLevel, Toggle, Tooltip, Waveform, scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -585,6 +588,33 @@ pub fn stories() -> Vec<Story> {
                 "Give rows a second line (`details`) when a title alone can't tell them apart.",
             ],
             donts: &["Lay out a long list from widgets one per row."],
+        },
+        Story {
+            group: "Collections",
+            name: "Cards",
+            icon: icons::vcs_commit,
+            lead: "What a thing looks like when a line of text isn't enough: a commit, a changed file, a remote. A lead (an icon, a dot on a line, a letter), a title with tags, a quieter second line, a note at the end. Listed, or one on its own.",
+            api: "kit::widgets::{Card, CardRow, IconBadge, Lead, Pill, Tag}, ListView::cards",
+            refs: &["D-1798567607"],
+            knobs: &[
+                Knob::Choice("Lead", &["Dot", "Icon", "Letter", "None"], 0),
+                Knob::Text("Title", "Sort notes by name"),
+                Knob::Text("Tag", "main"),
+                Knob::Text("Second line", "Ada \u{b7} An hour ago"),
+                Knob::Text("Note", "kxqpzrwt"),
+            ],
+            play: Some(play_card),
+            code: code_card,
+            gallery: Some(cards),
+            dos: &[
+                "Show in a dialog what it's about to change, rather than name it in a sentence.",
+                "Give a tag the color its thing has elsewhere: a branch the log's, an added file its status's.",
+                "Put a list of cards in a rounded frame with 4 px of room, so the rounded selection fits.",
+            ],
+            donts: &[
+                "Use them for a long list of names: plain rows show three times as many.",
+                "Say something only with a tag's color.",
+            ],
         },
         Story {
             group: "Collections",
@@ -2382,6 +2412,107 @@ fn lists(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
     );
 }
 
+// ── Cards ──────────────────────────────────────────────────────────────
+
+fn card_of(k: &Knobs) -> CardRow {
+    let tag = Some(k.text("Tag")).filter(|t| !t.is_empty());
+    CardRow {
+        lead: match k.pick("Lead") {
+            0 => dot(false, false, false),
+            1 => Lead::Icon(icons::text().clone()),
+            2 => Lead::Tile('S', theme::GRAPH_4.into()),
+            _ => Lead::None,
+        },
+        title: k.text("Title").to_string(),
+        tags: tag
+            .map(|t| Tag::new(t, theme::GRAPH_1))
+            .into_iter()
+            .collect(),
+        detail: k.text("Second line").to_string(),
+        note: k.text("Note").to_string(),
+        check: None,
+    }
+}
+
+fn dot(ring: bool, above: bool, below: bool) -> Lead {
+    Lead::Dot {
+        color: theme::GRAPH_1.into(),
+        ring,
+        above,
+        below,
+    }
+}
+
+fn play_card(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _cx: &Ctx) {
+    let holder = tree.add_child(at, Panel::new(sized(420.0, 46.0)));
+    tree.add_child(holder, Card::new(card_of(k)));
+}
+
+fn code_card(k: &Knobs) -> String {
+    let lead = [
+        "Lead::Dot { color: theme::GRAPH_1.into(), ring: false, above: false, below: false }",
+        "Lead::Icon(icons::text().clone())",
+        "Lead::Tile('S', theme::GRAPH_4.into())",
+        "Lead::None",
+    ][k.pick("Lead")];
+    format!(
+        "Card::new(CardRow {{\n    lead: {lead},\n    title: {}.into(),\n    tags: vec![Tag::new({}, theme::GRAPH_1)],\n    detail: {}.into(),\n    note: {}.into(),\n    ..Default::default()\n}})",
+        lit(k.text("Title")),
+        lit(k.text("Tag")),
+        lit(k.text("Second line")),
+        lit(k.text("Note")),
+    )
+}
+
+fn cards(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let b = section(tree, doc, "Listed: a rounded selection in a rounded frame");
+    let mut inside = sized(420.0, 194.0);
+    let room = LengthPercentage::length(4.0);
+    inside.padding = TaffyRect {
+        left: room,
+        right: room,
+        top: room,
+        bottom: room,
+    };
+    let frame = Panel::new(inside).background(theme::PANEL).rounded(9.0);
+    let holder = tree.add_child(b, frame.border(1.0, theme::BORDER_STRONG));
+    let r = cx.requests.clone();
+    let row = |i: usize| CardRow {
+        lead: dot(i == 0, i > 0, i < 11),
+        title: format!("Change {}", 12 - i),
+        tags: match i {
+            0 => vec![Tag::new("Current", theme::POSITIVE)],
+            2 => vec![Tag::new("main", theme::GRAPH_1)],
+            _ => Vec::new(),
+        },
+        detail: format!("Ada \u{b7} {} hours ago", i + 1),
+        note: format!("{:08x}", 0x9e37_79b9_u32.wrapping_mul(i as u32 + 1)),
+        check: None,
+    };
+    let mut list = ListView::cards(12, row)
+        .labeled("Changes")
+        .on_select(move |_, i| log(&r, format!("Cards: row {i}")));
+    list.selected = Some(1);
+    tree.add_child(holder, list);
+    let b = section(tree, doc, "With nothing in it");
+    let frame = Panel::new(sized(420.0, 80.0)).background(theme::PANEL);
+    let holder = tree.add_child(b, frame.rounded(9.0).border(1.0, theme::BORDER_STRONG));
+    tree.add_child(
+        holder,
+        ListView::cards(0, |_| CardRow::default()).empty_text("No remotes yet"),
+    );
+    let b = section(tree, doc, "A badge and pills, on their own");
+    for (icon, color) in [
+        (icons::vcs_push(), theme::POSITIVE),
+        (icons::problem_warning(), theme::WARNING),
+        (icons::vcs_branch(), theme::ACCENT),
+    ] {
+        tree.add_child(b, IconBadge::new(icon, color));
+    }
+    tree.add_child(b, Pill(Tag::new("New", theme::POSITIVE)));
+    tree.add_child(b, Pill(Tag::new("main", theme::GRAPH_1)));
+}
+
 // ── List editor ────────────────────────────────────────────────────────
 
 fn list_editor_rows(k: &Knobs) -> Vec<String> {
@@ -3593,6 +3724,12 @@ fn popups(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
     tree.add_child(
         b,
         Button::new("Show Dialog…").on_click(move |_| r1.borrow_mut().push(Request::Dialog)),
+    );
+    let r3 = cx.requests.clone();
+    tree.add_child(
+        b,
+        Button::new("Show Dialog With a Header…")
+            .on_click(move |_| r3.borrow_mut().push(Request::HeadedDialog)),
     );
     let r2 = cx.requests.clone();
     tree.add_child(

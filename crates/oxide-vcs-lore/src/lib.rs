@@ -62,6 +62,10 @@ impl System for LoreVcs {
         NAME
     }
 
+    fn about(&self) -> &'static str {
+        "One central server, with locks for files that can't be merged."
+    }
+
     fn folder(&self) -> &'static str {
         FOLDER
     }

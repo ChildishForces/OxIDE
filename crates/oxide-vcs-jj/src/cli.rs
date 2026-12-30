@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 
 /// Said when there's no `jj` to run.
-pub const NOT_INSTALLED: &str = "jj isn't installed: there's no `jj` on the PATH";
+pub const NOT_INSTALLED: &str = "Jujutsu isn't installed: there's no `jj` on the PATH";
 
 /// What a command does about the files on disk (ADR 0028).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +95,7 @@ pub fn run(root: &Path, how: How, args: &[&str]) -> Result<Said, Failure> {
     let output = command(root, how, args).output().map_err(|e| {
         Failure(match e.kind() {
             io::ErrorKind::NotFound => NOT_INSTALLED.into(),
-            _ => format!("Can't run jj: {e}"),
+            _ => format!("Can't run Jujutsu: {e}"),
         })
     })?;
     let err = String::from_utf8_lossy(&output.stderr);
@@ -126,10 +126,10 @@ fn why(err: &str) -> String {
         said = rest.to_string();
     }
     if said.contains("unexpected argument") {
-        said.push_str("\nOxIDE is tested with jj 0.48: yours may be older");
+        said.push_str("\nOxIDE is tested with Jujutsu 0.48: yours may be older");
     }
     match said.is_empty() {
-        true => "jj failed and didn't say why".into(),
+        true => "Jujutsu failed and didn't say why".into(),
         false => said,
     }
 }
@@ -139,7 +139,9 @@ pub fn json(said: &Said) -> Result<Vec<Value>, String> {
     let text = String::from_utf8_lossy(&said.out);
     let lines = text.lines().filter(|l| !l.is_empty());
     lines
-        .map(|l| serde_json::from_str(l).map_err(|e| format!("jj's answer can't be read: {e}")))
+        .map(|l| {
+            serde_json::from_str(l).map_err(|e| format!("Jujutsu's answer can't be read: {e}"))
+        })
         .collect()
 }
 
@@ -217,7 +219,7 @@ mod tests {
         assert!(old.contains("0.48"), "{old}");
         let fixed = "Error: Commit 9f2a is immutable\nHint: More:\n      - https://x\nHint: y\n";
         assert_eq!(why(fixed), "Commit 9f2a is immutable");
-        assert_eq!(why(""), "jj failed and didn't say why");
+        assert_eq!(why(""), "Jujutsu failed and didn't say why");
         let stale = why("Error: The working copy is stale (not updated since operation 1).\n");
         assert!(Failure(stale).stale());
     }

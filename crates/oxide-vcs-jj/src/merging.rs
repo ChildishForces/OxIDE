@@ -18,7 +18,7 @@ const ENTRY: &str = r#"conflicted_files.map(|f| json({"path"=>f.path(),"sides"=>
 const HEAD: &str = "oxide-jj-file ";
 /// Each side whole, between markers that say what it's from.
 const MARKED: &str = "ui.conflict-marker-style=snapshot";
-const STOPS: &str = "jj has nothing to go on with: conflicts don't stop it";
+const STOPS: &str = "Jujutsu has nothing to go on with: conflicts don't stop it";
 
 /// The conflicts of one change.
 pub(crate) struct Kept<'a> {
@@ -213,7 +213,10 @@ impl<'a> Kept<'a> {
         let said = self.jj.run(how, &line);
         match ["base_", "left_", "right_"].map(|s| to.read(s)) {
             [Some(base), Some(left), Some(right)] => Ok([base, left, right]),
-            _ => Err(said.map_or_else(|f| f.0, |_| "jj didn't give the conflict's sides".into())),
+            _ => Err(said.map_or_else(
+                |f| f.0,
+                |_| "Jujutsu didn't give the conflict's sides".into(),
+            )),
         }
     }
 

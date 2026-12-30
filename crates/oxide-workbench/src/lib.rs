@@ -162,6 +162,8 @@ mod params;
 mod partial;
 mod paste_checks;
 mod phone_button;
+mod place_dialog;
+mod place_preview;
 pub mod plugins_page;
 pub mod postfix;
 mod pr_files;
@@ -231,6 +233,7 @@ mod tool_runs;
 pub mod trust;
 pub mod ui_language;
 mod usages;
+mod vcs_cards;
 mod vcs_choice;
 mod vcs_features;
 mod vcs_locks;
@@ -1001,7 +1004,7 @@ enum HistoryDialog {
     Reset(history_dialogs::ResetDialog, String),
     Rebase(rebase_dialog::RebaseDialog),
     /// Where changes go (`log_changes`).
-    Place(log_changes::PlaceDialog),
+    Place(place_dialog::PlaceDialog),
     /// A question first: what to do on the first button.
     Ask(WidgetId, Rc<std::cell::Cell<Option<usize>>>, HistoryThen),
 }
@@ -3468,6 +3471,11 @@ pub struct Workbench {
     /// Remember open tabs and the tool-window layout (D-105). Off for
     /// headless snapshots unless `OXIDE_STATE_DIR` points elsewhere.
     pub persist: bool,
+    /// The project's settings as last read or shared: what differs from
+    /// them was changed here ([`settings::update_shared`]).
+    shared_from: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Why they couldn't be shared, once it's been said.
+    share_error: Option<String>,
     /// Editors show a minimap (D-147).
     minimap: bool,
     /// Settings (ADR 0008, D-160), the version last applied, the global
@@ -5581,6 +5589,8 @@ impl Workbench {
             find_in_files: find_in_files::FindInFiles::default(),
             index: None,
             persist: true,
+            shared_from: Default::default(),
+            share_error: None,
             minimap: true,
             settings: {
                 let mut s = settings::Settings::default();
@@ -12410,7 +12420,7 @@ impl Workbench {
 
     fn run_list_popup(&mut self, tree: &mut WidgetTree) {
         self.run_ref_list(tree);
-        self.run_systems_popup(tree);
+        self.run_systems_dialog(tree);
         self.run_diagram_choice(tree);
         let Some((popup, targets)) = &mut self.list_popup else {
             return;
@@ -22883,14 +22893,7 @@ impl Workbench {
             ws.window_sizes.entry(id.clone()).or_insert(*size);
         }
         ws.settings = self.settings.project_values();
-        // Shared through version control (S21): written there too.
-        if settings::shared_file(&self.root_dir).exists()
-            && settings::read_shared(&self.root_dir)
-                .and_then(Result::ok)
-                .is_none_or(|v| v != ws.settings)
-        {
-            let _ = settings::write_shared(&self.root_dir, &ws.settings);
-        }
+        ws.settings_shared = (ws.settings != self.shared_from).then(|| self.shared_from.clone());
         // Tool windows moved (D-241).
         ws.anchors = self
             .moved
@@ -23044,16 +23047,35 @@ impl Workbench {
             state::project_dir(&self.root_dir).map(|d| d.join("history")),
             self.history_days(),
         );
-        let Some(ws) = state::Workspace::load(&self.root_dir) else {
-            return;
+        let ws = state::Workspace::load(&self.root_dir);
+        if let Some(ws) = &ws {
+            self.settings.set_project_values(ws.settings.clone());
+        }
+        // Shared through version control (S21): the project's file wins,
+        // for a project never opened here too.
+        // What was changed here and couldn't be written to it still counts.
+        let unshared = ws.as_ref().and_then(|ws| ws.settings_shared.clone());
+        let mine = self.settings.project_values();
+        let shared = settings::read_shared(&self.root_dir);
+        self.shared_from = match (&shared, &unshared) {
+            (Some(Err(_)), Some(before)) => before.clone(),
+            _ => mine.clone(),
         };
-        self.settings.set_project_values(ws.settings.clone());
-        // Shared through version control (S21): the project's file wins.
-        match settings::read_shared(&self.root_dir) {
-            Some(Ok(v)) => self.settings.set_project_values(v),
+        match shared {
+            Some(Ok(v)) => {
+                self.settings.set_project_values(v);
+                self.shared_from = self.settings.project_values();
+                if let Some(before) = &unshared {
+                    let all = settings::with_changes(self.shared_from.clone(), before, &mine);
+                    self.settings.set_project_values(all);
+                }
+            }
             Some(Err(e)) => self.notice = Some(format!("Can't read the project's settings: {e}")),
             None => {}
         }
+        let Some(ws) = ws else {
+            return;
+        };
         self.terminal.restore(&ws.terminal);
         let frame = |key: &str| {
             ws.windows[key].as_array().and_then(|a| {
@@ -23306,10 +23328,33 @@ impl Workbench {
     }
 
     fn save_state(&mut self, tree: &mut WidgetTree) {
-        if self.persist
-            && let Err(e) = self.capture_state(tree).save(&self.root_dir)
-        {
+        if !self.persist {
+            return;
+        }
+        self.save_shared_settings();
+        if let Err(e) = self.capture_state(tree).save(&self.root_dir) {
             eprintln!("can't save the workspace state: {e}");
+        }
+    }
+
+    /// The project's settings changed here since they were last read or
+    /// written, to the file that shares them, if there is one.
+    fn save_shared_settings(&mut self) {
+        let now = self.settings.project_values();
+        if now == self.shared_from {
+            return;
+        }
+        match settings::update_shared(&self.root_dir, &self.shared_from, &now) {
+            Ok(()) => {
+                self.shared_from = now;
+                self.share_error = None;
+            }
+            // Tried again at each save: said once.
+            Err(e) if self.share_error.as_ref() != Some(&e) => {
+                self.notice = Some(format!("Can't share the project's settings: {e}"));
+                self.share_error = Some(e);
+            }
+            Err(_) => {}
         }
     }
 
@@ -24915,8 +24960,10 @@ impl Workbench {
                     Err(e) => self.notice = Some(format!("Can't remove {}: {e}", file.display())),
                 }
             } else {
-                match settings::write_shared(&self.root_dir, &self.settings.project_values()) {
+                let values = self.settings.project_values();
+                match settings::write_shared(&self.root_dir, &values) {
                     Ok(()) => {
+                        self.shared_from = values;
                         self.notice = Some(
                             "The project's settings are in .oxide/settings.toml: commit it to share them"
                                 .into(),
@@ -29114,8 +29161,8 @@ impl Workbench {
         let d = push_dialog::PushDialog::show(
             tree,
             &repo,
-            l.info,
-            l.files,
+            l,
+            self.icon_for(),
             self.push_memory.tags,
             match protected {
                 _ if !self.git.forces() => push_dialog::Force::Never,
@@ -33945,7 +33992,10 @@ impl Workbench {
             Some(d) => d.set_files(tree, files),
             None if open => {
                 self.conflicts_dialog = Some(conflicts_dialog::ConflictsDialog::show(
-                    tree, &heading, files,
+                    tree,
+                    &heading,
+                    files,
+                    self.icon_for(),
                 ));
             }
             None => {}
@@ -34810,6 +34860,12 @@ impl Workbench {
         }
     }
 
+    /// The icon of a file with a name, for the dialogs that list files.
+    fn icon_for(&self) -> vcs_cards::IconFor {
+        let icons = self.file_icons.clone();
+        Rc::new(move |name: &str| language::icon_for_name(&icons.borrow(), name))
+    }
+
     fn history_ask(
         &mut self,
         tree: &mut WidgetTree,
@@ -34831,15 +34887,53 @@ impl Workbench {
         message: &str,
         edit: HistoryEdit,
     ) {
-        let ok = match edit {
-            HistoryEdit::Reword(_) => "OK",
-            HistoryEdit::Squash(_) => "Squash",
-            HistoryEdit::Extract(..) => "Extract",
-            HistoryEdit::Change(log_changes::Edit::Describe(_)) => "Describe",
-            HistoryEdit::Change(log_changes::Edit::Squash(..)) => "Squash",
-            HistoryEdit::Change(log_changes::Edit::Extract(..)) => "Extract",
+        use log_changes::Edit;
+        use oxide_ui::icons;
+        use vcs_cards::count;
+        const FIRST: &str = "The first line is the title the log shows.";
+        let one = std::slice::from_ref;
+        // Its button, what's said, the commits it's about, and the one
+        // that takes in the others.
+        let (ok, about, ids, into) = match &edit {
+            HistoryEdit::Reword(id) => ("OK", FIRST.into(), one(id), None),
+            HistoryEdit::Change(Edit::Describe(id)) => ("Describe", FIRST.into(), one(id), None),
+            HistoryEdit::Squash(ids) => {
+                let about = format!(
+                    "{} become one, with this message.",
+                    count(ids.len(), "commit")
+                );
+                ("Squash", about, ids.as_slice(), None)
+            }
+            HistoryEdit::Change(Edit::Squash(ids, into)) => {
+                let n = count(ids.len() + 1, "change");
+                let about = format!("{n} become one, with this description.");
+                ("Squash", about, ids.as_slice(), Some(into))
+            }
+            HistoryEdit::Extract(id, files) => {
+                let n = count(files.len(), "file");
+                let about = format!("What this commit does to {n} goes to one of its own.");
+                ("Extract", about, one(id), None)
+            }
+            HistoryEdit::Change(Edit::Extract(id, files)) => {
+                let n = count(files.len(), "file");
+                let about = format!("What this change does to {n} goes to one of its own.");
+                ("Extract", about, one(id), None)
+            }
         };
-        let d = history_dialogs::MessageDialog::show(tree, title, message, ok);
+        let (commits, refs) = self.git_log.loaded(tree);
+        let cards = vcs_cards::merged(&commits, &refs, ids, into.map(String::as_str));
+        let (icon, color) = match ok {
+            "Squash" => (icons::hierarchy_subtypes(), theme::GRAPH_3),
+            "Extract" => (icons::vcs_diff(), theme::GRAPH_2),
+            _ => (icons::edit(), theme::ACCENT),
+        };
+        let header = oxide_ui::kit::widgets::DialogHeader {
+            icon,
+            color: color.into(),
+            title,
+            about: &about,
+        };
+        let d = history_dialogs::MessageDialog::show_about(tree, header, cards, message, ok);
         self.history_dialog = Some(HistoryDialog::Message(d, edit));
     }
 

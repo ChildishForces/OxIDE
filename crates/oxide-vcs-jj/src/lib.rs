@@ -41,8 +41,8 @@ use cli::{Failure, How, Said, json, quoted};
 /// The user documentation's page.
 pub const DOCS: &str = include_str!("../docs/jj.md");
 
-/// jj's name.
-pub const NAME: &str = "jj";
+/// Its name, as the user reads it; `jj` is only the program's.
+pub const NAME: &str = "Jujutsu";
 /// The folder a repository keeps itself in.
 const FOLDER: &str = ".jj";
 
@@ -73,6 +73,10 @@ static OPEN: Mutex<BTreeMap<PathBuf, Arc<Jj>>> = Mutex::new(BTreeMap::new());
 impl System for JjVcs {
     fn name(&self) -> &'static str {
         NAME
+    }
+
+    fn about(&self) -> &'static str {
+        "Every edit is in a change, conflicts can wait, and anything can be undone."
     }
 
     fn folder(&self) -> &'static str {
@@ -354,7 +358,7 @@ fn sought(query: &LogQuery, ids: bool) -> Result<String, String> {
 
 /// Said to what jj can't do.
 fn cant(what: &str) -> String {
-    format!("jj can't {what}")
+    format!("{NAME} can't {what}")
 }
 
 impl Jj {
@@ -633,7 +637,7 @@ impl Repository for Jj {
 
     fn resolve(&self, name: &str) -> Result<String, String> {
         let found = self.ids(&named(name))?.into_iter().next();
-        found.ok_or_else(|| format!("jj has no revision called {name}"))
+        found.ok_or_else(|| format!("{NAME} has no revision called {name}"))
     }
 
     fn changed_since(

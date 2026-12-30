@@ -16,6 +16,9 @@ pub const CONFLICTS: &str = "The merge has conflicts to resolve";
 
 const NO_REBASE: &str = "Lore merges the server's commits: it can't rebase onto them";
 
+/// The most outgoing commits read.
+const LISTED: usize = 1000;
+
 impl Lore {
     /// Bring in the server's revisions of the current branch.
     fn sync(&self) -> Result<(), String> {
@@ -177,8 +180,13 @@ impl Remote for Lore {
             None => 0,
         };
         let has_server = !self.addresses()?.is_empty();
+        // One over what's listed, to know whether there are more.
+        let mut commits = self.commits(&Vec::from_iter(here.tip), &known, LISTED + 1)?;
+        let more = commits.len() > LISTED;
+        commits.truncate(LISTED);
         Ok(PushInfo {
-            commits: self.commits(&Vec::from_iter(here.tip), &known, 1000)?,
+            commits,
+            more,
             branch: Some(name.clone()),
             remotes: has_server.then(|| SERVER.to_string()).into_iter().collect(),
             remote: has_server.then(|| SERVER.to_string()),

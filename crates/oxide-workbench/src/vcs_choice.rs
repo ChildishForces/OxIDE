@@ -4,17 +4,24 @@
 //! Choose Version Control System… changes it later. The choice is the
 //! project's setting, a line for each folder: `. = Git`.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::RwLock;
 
-use oxide_ui::kit::widgets::ListItems;
-use oxide_ui::kit::{Action, WidgetTree};
+use oxide_ui::icons;
+use oxide_ui::kit::taffy::Dimension;
+use oxide_ui::kit::widgets::{
+    CARD_ROW, CardRow, Dialog, DialogHeader, Lead, ListItems, ListView, Tag,
+};
+use oxide_ui::kit::{Action, WidgetId, WidgetTree};
+use oxide_ui::theme;
 use oxide_vcs::System;
 use serde_json::Value;
 
 use crate::settings::{Scope, SettingDef};
-use crate::{Workbench, git, list_popup, settings, state};
+use crate::{Workbench, git, settings, state, vcs_cards};
 
 pub const CHOOSE: Action = Action::new("vcs.chooseSystem");
 pub const KEY: &str = "vcs.systems";
@@ -109,7 +116,16 @@ pub(crate) fn chosen(path: &Path) -> Option<(&'static dyn System, PathBuf)> {
         Some((_, name)) => name?,
         None => saved(&path)?,
     };
-    all.into_iter().find(|(s, _)| s.name() == name)
+    all.into_iter()
+        .find(|(s, _)| is_called(s.name(), s.folder(), &name))
+}
+
+/// Whether a line of the setting that says `given` means the system called
+/// `name`, kept in `folder`: by its name, or its folder's without the dot,
+/// which is often its command's too.
+fn is_called(name: &str, folder: &str, given: &str) -> bool {
+    let folder = folder.trim_start_matches('.');
+    name.eq_ignore_ascii_case(given) || folder.eq_ignore_ascii_case(given)
 }
 
 /// What's asked, and what it was asked about.
@@ -120,7 +136,66 @@ pub(crate) struct Asked {
     /// The folders whose systems have been pointed out, and the systems
     /// the notification's links are for.
     told: HashMap<PathBuf, Vec<&'static str>>,
-    popup: Option<(list_popup::ListPopup, PathBuf, Vec<&'static str>)>,
+    /// The dialog, the folder it's for and the systems it lists.
+    dialog: Option<(SystemsDialog, PathBuf, Vec<&'static str>)>,
+}
+
+/// Choose Version Control System…: a card for each.
+struct SystemsDialog {
+    overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    selected: Rc<Cell<usize>>,
+    /// A card was double-clicked, or Enter pressed on it.
+    done: Rc<Cell<Option<usize>>>,
+}
+
+impl SystemsDialog {
+    fn show(tree: &mut WidgetTree, about: &str, cards: Vec<CardRow>, selected: usize) -> Self {
+        let chosen = Rc::new(Cell::new(selected));
+        let done: Rc<Cell<Option<usize>>> = Rc::default();
+        let (picked, ok) = (chosen.clone(), done.clone());
+        let stop: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let made = stop.clone();
+        let content = move |tree: &mut WidgetTree, body: WidgetId| {
+            let n = cards.len();
+            // Its border and the room inside it, around the rows.
+            let height = n as f32 * CARD_ROW + 8.0;
+            let size = (Dimension::length(500.0), Dimension::length(height));
+            let frame = tree.add_child(body, vcs_cards::frame(size.0, size.1));
+            let mut list = ListView::cards(n, move |i| cards.get(i).cloned().unwrap_or_default())
+                .labeled("Version control systems")
+                .on_select(move |_, i| picked.set(i))
+                .on_activate(move |_, _| ok.set(Some(0)));
+            list.selected = Some(selected);
+            let list = tree.add_child(frame, list);
+            tree.set_focus(Some(list));
+            made.set(Some(list));
+        };
+        let header = DialogHeader {
+            icon: icons::tool_window_vcs(),
+            color: theme::ACCENT.into(),
+            title: "Choose Version Control System",
+            about,
+        };
+        let buttons = ["Use", "Cancel"];
+        let (overlay, choice) =
+            Dialog::show_headed(tree, header, Box::new(content), &buttons, 0, 1);
+        Dialog::set_stops(tree, overlay, stop.take().into_iter().collect());
+        Self {
+            overlay,
+            choice,
+            selected: chosen,
+            done,
+        }
+    }
+
+    /// The answer, once there's one: a system's place in the list, or
+    /// `None`: canceled.
+    fn take(&self, tree: &mut WidgetTree) -> Option<Option<usize>> {
+        let answer = self.choice.take().or(self.done.take())?;
+        tree.close_overlay(self.overlay);
+        Some((answer == 0).then(|| self.selected.get()))
+    }
 }
 
 impl Workbench {
@@ -251,40 +326,48 @@ impl Workbench {
             ));
             return;
         }
-        let row = |name: &&'static str| {
-            let at = all.iter().find(|(s, _)| s.name() == *name);
-            let at = at.map_or(String::new(), |(_, at)| at.display().to_string());
-            list_popup::Row {
-                name: name.to_string(),
-                detail: match *name == repo.system() {
-                    true => format!("in use · {at}"),
-                    false => at,
-                },
-                icon: Some(oxide_ui::icons::vcs_branch().clone()),
+        let whole = real(&folder);
+        let card = |(i, name): (usize, &&'static str)| {
+            let found = all.iter().find(|(s, _)| s.name() == *name);
+            let about = found.map_or("", |(s, _)| s.about());
+            // Said only where it isn't the folder the dialog is about.
+            let at = found.filter(|(_, at)| *at != whole);
+            let above = at.map(|(_, at)| Tag::new(place(at), theme::UI_TEXT_SECONDARY));
+            let used = *name == repo.system();
+            let used = used.then(|| Tag::new("In use", theme::POSITIVE));
+            CardRow {
+                lead: Lead::Tile(
+                    name.chars().next().unwrap_or('?'),
+                    theme::GRAPH[i % theme::GRAPH.len()].into(),
+                ),
+                title: name.to_string(),
+                tags: used.into_iter().chain(above).collect(),
+                detail: about.to_string(),
+                ..Default::default()
             }
         };
-        let rows = names.iter().map(row).collect();
+        let cards = names.iter().enumerate().map(card).collect();
         let selected = names.iter().position(|n| *n == repo.system());
-        if let Some((popup, ..)) = self.vcs_asked.popup.take() {
-            popup.close(tree);
+        if let Some((dialog, ..)) = self.vcs_asked.dialog.take() {
+            tree.close_overlay(dialog.overlay);
         }
-        let width = tree.root().map_or(1200.0, |r| tree.frame(r).w);
-        let title = "Choose Version Control System";
-        let popup = list_popup::ListPopup::show(tree, title, rows, selected.unwrap_or(0), width);
-        self.vcs_asked.popup = Some((popup, folder, names));
+        let about = format!(
+            "{} is in more than one. OxIDE works with one at a time.",
+            place(&folder)
+        );
+        let dialog = SystemsDialog::show(tree, &about, cards, selected.unwrap_or(0));
+        self.vcs_asked.dialog = Some((dialog, folder, names));
     }
 
-    /// The popup's choice, taken.
-    pub(crate) fn run_systems_popup(&mut self, tree: &mut WidgetTree) {
-        let Some((popup, ..)) = &mut self.vcs_asked.popup else {
+    /// The dialog's answer, taken.
+    pub(crate) fn run_systems_dialog(&mut self, tree: &mut WidgetTree) {
+        let Some((dialog, ..)) = &self.vcs_asked.dialog else {
             return;
         };
-        let taken = popup.take(tree);
-        if let Ok(None) = taken {
+        let Some(answer) = dialog.take(tree) else {
             return;
-        }
-        let asked = self.vcs_asked.popup.take();
-        if let (Ok(Some(i)), Some((_, folder, names))) = (taken, asked)
+        };
+        if let (Some(i), Some((_, folder, names))) = (answer, self.vcs_asked.dialog.take())
             && let Some(system) = names.get(i)
         {
             self.use_system(tree, &folder, system);
@@ -314,6 +397,12 @@ impl Workbench {
     }
 }
 
+/// What a folder is called.
+fn place(folder: &Path) -> String {
+    let name = folder.file_name().unwrap_or(folder.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
 /// The systems' names, each once.
 pub(crate) fn also_in(root: &Path, using: &str) -> Vec<&'static str> {
     let mut seen = HashSet::from([using]);
@@ -327,6 +416,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use oxide_ui::kit::actions;
     use oxide_vcs::Repository;
 
     use super::*;
@@ -429,8 +519,15 @@ mod tests {
 
         // Back again, from the list; one line for a folder.
         wb.show_systems(&mut tree);
-        assert_eq!(wb.vcs_asked.popup.as_ref().unwrap().2, ["Git", "Told"]);
-        wb.use_system(&mut tree, &dir, "Told");
+        let (dialog, _, names) = wb.vcs_asked.dialog.as_ref().unwrap();
+        assert_eq!(names, &["Git", "Told"]);
+        assert_eq!(dialog.selected.get(), 0, "the one in use");
+        let text = format!("{:?}", tree.accessibility("t"));
+        assert!(text.contains("Git, In use, Branches"), "{text}");
+        tree.perform_action(&actions::MOVE_DOWN);
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        wb.run_systems_dialog(&mut tree);
+        assert!(wb.vcs_asked.dialog.is_none());
         assert_eq!(wb.settings.list(KEY), [". = Told"]);
         assert_eq!(wb.git.system(), "Told");
         assert_eq!(branch(&mut wb).as_deref(), Some("main"));
@@ -459,7 +556,7 @@ mod tests {
         assert_eq!(wb.notice, None);
         assert!(!wb.vcs_offers(&CHOOSE));
         wb.show_systems(&mut tree);
-        assert!(wb.vcs_asked.popup.is_none());
+        assert!(wb.vcs_asked.dialog.is_none());
         assert!(wb.notice.take().unwrap().contains("Git is the only"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -500,6 +597,17 @@ mod tests {
         repo.index().unwrap().stage_all(false).unwrap();
         assert_eq!(repo.index().unwrap().status().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A line written with a system's short name still means it.
+    #[test]
+    fn a_system_goes_by_its_folders_name_too() {
+        for given in ["Long Name", "long name", "ln"] {
+            assert!(is_called("Long Name", ".ln", given), "{given}");
+        }
+        for given in ["", "Long", ".ln", "Git"] {
+            assert!(!is_called("Long Name", ".ln", given), "{given}");
+        }
     }
 
     /// A project that isn't open goes by what its settings file says; a

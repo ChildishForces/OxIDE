@@ -895,6 +895,49 @@ pub fn write_shared(root: &Path, values: &BTreeMap<String, Value>) -> std::io::R
     std::fs::write(file, text)
 }
 
+/// `values` with what changed from `before` to `now`.
+pub fn with_changes(
+    mut values: BTreeMap<String, Value>,
+    before: &BTreeMap<String, Value>,
+    now: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
+    for key in before.keys().chain(now.keys()) {
+        match now.get(key) {
+            same if same == before.get(key) => {}
+            Some(value) => {
+                values.insert(key.clone(), value.clone());
+            }
+            None => {
+                values.remove(key);
+            }
+        }
+    }
+    values
+}
+
+/// Put what changed from `before` to `now` in a project's shared settings,
+/// if it shares them. The rest of the file stays as it is on the disk: a
+/// pull may have changed it since, and it may have settings of a newer
+/// OxIDE's. One that can't be read is left alone.
+pub fn update_shared(
+    root: &Path,
+    before: &BTreeMap<String, Value>,
+    now: &BTreeMap<String, Value>,
+) -> Result<(), String> {
+    let Some(read) = read_shared(root) else {
+        return match shared_file(root).exists() {
+            true => Err(format!("{} can't be read", shared_file(root).display())),
+            false => Ok(()),
+        };
+    };
+    let on_disk = read?;
+    let values = with_changes(on_disk.clone(), before, now);
+    if values == on_disk {
+        return Ok(());
+    }
+    write_shared(root, &values).map_err(|e| e.to_string())
+}
+
 /// Opened with no folder, reopen the last project (else the welcome
 /// screen, D-376).
 pub const STARTUP_REOPEN: &str = "system.reopen_last_project";
@@ -2909,6 +2952,123 @@ mod tests {
             "not a project setting"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Only what was changed here is written: what a pull brought and a
+    /// newer OxIDE's settings stay, and so does a file that can't be read.
+    #[test]
+    fn shared_project_settings_keep_the_rest() {
+        let root = dir();
+        let map = |all: &[(&str, i64)]| -> BTreeMap<String, Value> {
+            let all = all.iter();
+            all.map(|(k, v)| (k.to_string(), Value::from(*v))).collect()
+        };
+        let before = map(&[("a", 1), ("b", 1)]);
+        let now = map(&[("a", 2), ("c", 3)]);
+        update_shared(&root, &before, &now).unwrap();
+        assert!(!shared_file(&root).exists(), "not shared");
+
+        write_shared(&root, &map(&[("a", 1), ("b", 1), ("new", 9)])).unwrap();
+        update_shared(&root, &before, &now).unwrap();
+        let read = || read_shared(&root).unwrap().unwrap();
+        assert_eq!(read(), map(&[("a", 2), ("c", 3), ("new", 9)]));
+
+        // Nothing changed: not written again, comments and all.
+        let own = "# Ours\nb = 5\n";
+        std::fs::write(shared_file(&root), own).unwrap();
+        update_shared(&root, &now, &now).unwrap();
+        let text = || std::fs::read_to_string(shared_file(&root)).unwrap();
+        assert_eq!(text(), own);
+
+        std::fs::write(shared_file(&root), "a = = 1\n").unwrap();
+        assert!(update_shared(&root, &before, &now).is_err());
+        assert_eq!(text(), "a = = 1\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A project that shares its settings, opened here for the first time:
+    /// they're used, and the file is left as it was (D-1798565681).
+    #[test]
+    fn a_new_clones_shared_settings_are_used_and_kept() {
+        let root = dir().join("clone");
+        std::fs::create_dir_all(root.join(".oxide")).unwrap();
+        let own = "# The team's\n[editor.indent]\nsize = 3\n";
+        std::fs::write(shared_file(&root), own).unwrap();
+        let text = || std::fs::read_to_string(shared_file(&root)).unwrap();
+        crate::state::with_test_data_dir(&root.with_extension("state"), || {
+            let open = || {
+                let mut tree = oxide_ui::kit::WidgetTree::new();
+                let mut wb = crate::Workbench::build(
+                    &mut tree,
+                    root.clone(),
+                    Vec::new(),
+                    Box::new(|_| Box::new(|_| Vec::new())),
+                );
+                wb.restore_state(&mut tree);
+                (tree, wb)
+            };
+            let (mut tree, mut wb) = open();
+            assert_eq!(wb.settings.int("editor.indent.size"), 3);
+            wb.save_state(&mut tree);
+            assert_eq!(text(), own);
+
+            // One changed here is shared; one a pull brings meanwhile stays.
+            std::fs::write(shared_file(&root), format!("{own}\n[x]\ny = 1\n")).unwrap();
+            let mut values = wb.settings.project_values();
+            values.insert("editor.indent.size".into(), Value::from(5));
+            wb.settings.set_project_values(values);
+            wb.save_state(&mut tree);
+            let read = read_shared(&root).unwrap().unwrap();
+            assert_eq!(read["editor.indent.size"], Value::from(5));
+            assert_eq!(read["x.y"], Value::from(1));
+            assert_eq!(open().1.settings.int("editor.indent.size"), 5);
+        });
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    /// A setting changed while the shared file can't be read: said once,
+    /// and shared once the file is mended, by a later window too.
+    #[test]
+    fn a_change_waits_for_a_shared_file_that_cant_be_read() {
+        let root = dir().join("broken");
+        std::fs::create_dir_all(root.join(".oxide")).unwrap();
+        let write = |text: &str| std::fs::write(shared_file(&root), text).unwrap();
+        let size = "editor.indent.size";
+        write("[editor.indent]\nsize = 3\n");
+        crate::state::with_test_data_dir(&root.with_extension("state"), || {
+            let open = || {
+                let mut tree = oxide_ui::kit::WidgetTree::new();
+                let mut wb = crate::Workbench::build(
+                    &mut tree,
+                    root.clone(),
+                    Vec::new(),
+                    Box::new(|_| Box::new(|_| Vec::new())),
+                );
+                wb.restore_state(&mut tree);
+                (tree, wb)
+            };
+            let (mut tree, mut wb) = open();
+            write("<<<<<<<\n");
+            wb.settings.set(size, Some(Value::from(5)), Scope::Project);
+            wb.save_state(&mut tree);
+            assert!(wb.notice.take().unwrap().contains("Can't share"));
+            wb.save_state(&mut tree);
+            assert_eq!(wb.notice, None, "said once");
+            // Still broken as it's opened again.
+            let (mut tree, mut wb) = open();
+            assert_eq!(wb.settings.int(size), 5);
+            wb.save_state(&mut tree);
+            write("[editor.indent]\nsize = 3\n\n[x]\ny = 1\n");
+            let (mut tree, mut wb) = open();
+            assert_eq!(wb.settings.int(size), 5);
+            wb.save_state(&mut tree);
+            let read = read_shared(&root).unwrap().unwrap();
+            assert_eq!((&read[size], &read["x.y"]), (&5.into(), &1.into()));
+            // Shared now: the file wins again.
+            write("[editor.indent]\nsize = 2\n");
+            assert_eq!(open().1.settings.int(size), 2);
+        });
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
     fn dir() -> PathBuf {

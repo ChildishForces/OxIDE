@@ -1370,13 +1370,15 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
     }
     // Two-line rows (IDE Internal Errors): selected, hovered, scrolled by a
     // pixel and by rows, focused and not (the second line's color changes).
-    {
+    for cards in [false, true] {
         use oxide_ui::kit::actions;
+        use oxide_ui::kit::widgets::{CardRow, Lead, Tag};
         use std::cell::Cell;
+        let named = |lines, card| if cards { card } else { lines };
         let list: Rc<Cell<Option<WidgetId>>> = Rc::default();
         let l = list.clone();
         steps.push((
-            "two-line list: added",
+            named("two-line list: added", "cards: added"),
             Box::new(move |t: &mut WidgetTree| {
                 let doc = t.children(detail_scroll)[0];
                 let holder = t.add_child(
@@ -1391,9 +1393,24 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
                 );
                 t.detach(holder);
                 t.insert_at(doc, 0, holder);
-                let rows =
-                    ListView::new(40, |i| format!("Error {i}: longer than its row has room"))
-                        .details(|i| format!("file.rs:{i} · {i} times"));
+                let title = |i: usize| format!("Error {i}: longer than its row has room");
+                let detail = |i: usize| format!("file.rs:{i} · {i} times");
+                let rows = match cards {
+                    false => ListView::new(40, title).details(detail),
+                    true => ListView::cards(40, move |i| CardRow {
+                        lead: Lead::Dot {
+                            color: theme::GRAPH_1.into(),
+                            ring: i % 5 == 0,
+                            above: true,
+                            below: true,
+                        },
+                        title: title(i),
+                        tags: vec![Tag::new("main", theme::GRAPH_2)],
+                        detail: detail(i),
+                        check: Some(i % 2 == 0),
+                        ..Default::default()
+                    }),
+                };
                 l.set(Some(t.add_child(holder, rows)));
             }),
         ));
@@ -1411,25 +1428,37 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
                 t.scroll((f.x + 40.0, f.y + 60.0), 0.0, dy, true);
             }) as Box<dyn Fn(&mut WidgetTree)>
         };
-        steps.push(("two-line list: down a row", act(actions::MOVE_DOWN)));
-        steps.push(("two-line list: down another", act(actions::MOVE_DOWN)));
+        steps.push((
+            named("two-line list: down a row", "cards: down a row"),
+            act(actions::MOVE_DOWN),
+        ));
+        steps.push((
+            named("two-line list: down another", "cards: down another"),
+            act(actions::MOVE_DOWN),
+        ));
         let l = list.clone();
         steps.push((
-            "two-line list: hover",
+            named("two-line list: hover", "cards: hover"),
             Box::new(move |t: &mut WidgetTree| {
                 let f = t.frame(l.get().unwrap());
                 t.mouse_moved((f.x + 40.0, f.y + 10.0));
             }),
         ));
-        steps.push(("two-line list: scroll 1 px", scroll(1.0)));
-        steps.push(("two-line list: scroll 100.3 px", scroll(100.3)));
         steps.push((
-            "two-line list: not focused",
+            named("two-line list: scroll 1 px", "cards: scroll 1 px"),
+            scroll(1.0),
+        ));
+        steps.push((
+            named("two-line list: scroll 100.3 px", "cards: scroll 100.3 px"),
+            scroll(100.3),
+        ));
+        steps.push((
+            named("two-line list: not focused", "cards: not focused"),
             Box::new(|t: &mut WidgetTree| t.set_focus(None)),
         ));
         let l = list.clone();
         steps.push((
-            "two-line list: removed",
+            named("two-line list: removed", "cards: removed"),
             Box::new(move |t: &mut WidgetTree| {
                 let doc = t.children(detail_scroll)[0];
                 let holder = t.children(doc)[0];

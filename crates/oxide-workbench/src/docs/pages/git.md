@@ -257,7 +257,7 @@ Where your files are part of a current change, the log can rewrite any change, n
 - **New Change on This** starts a new, empty change there. With several selected, **New Merge of These** starts one on all of them.
 - **Describe…** changes its description.
 - **Squash into the Change Before…** joins it with the one it's on. **Squash Into…** joins it with any other. With several selected, **Squash Changes…** joins them into the oldest. Each lets you edit the description first.
-- **Rebase…** moves it: only that change, it and what's after it, or the whole line it's on. Put it on top of another change, right after it, or right before it. Type part of a branch's name, an ID or a description to find where.
+- **Rebase…** moves it: only that change, it and what's after it, or the whole line it's on. Put it on top of another change, right after it, or right before it. Type part of a branch's name, an ID or a description to find where, and choose with ↑ and ↓. **The log after this** shows where it would end up as you choose.
 - **Duplicate…** puts a copy somewhere, as a cherry-pick does.
 - **Revert with a New Change** adds a change, before the current one, that undoes it.
 - **Abandon** takes it out of the history.
