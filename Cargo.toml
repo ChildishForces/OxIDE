@@ -9,7 +9,7 @@ members = ["crates/*", "spikes/*", "apps/core", "xtask"]
 exclude = ["plugins", "fixtures", "spikes/grammar-wasm-spike", "crates/oxide-companion-proto/fuzz", "site"]
 
 [workspace.package]
-version = "0.3.15"
+version = "0.3.16"
 edition = "2024"
 rust-version = "1.97"
 publish = false
