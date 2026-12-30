@@ -254,6 +254,19 @@ jobs:
           security default-keychain -s login.keychain || true
           security delete-keychain "$KEYCHAIN" 2>/dev/null || true
 
+  # The release's notes for users (release-notes.yml), beside the DMG's job
+  # and without its approval. If they fail, the website lists the pull
+  # requests' titles.
+  notes:
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/release-notes.yml
+    with:
+      tag: ${{ github.event.release.tag_name }}
+    permissions:
+      contents: write # editing the release's notes
+      pull-requests: read
+    secrets: inherit
+
   # The website's part (ADR 0029), once the release has its DMG, whether or
   # not the version's commit after it worked: the documentation and the
   # download, attached to the release, then the site built with them and published. Jobs of
@@ -266,7 +279,7 @@ jobs:
     with:
       tag: ${{ github.event.release.tag_name }}
   website:
-    needs: website-data
+    needs: [website-data, notes]
     if: ${{ !cancelled() && needs.website-data.result == 'success' }}
     uses: ./.github/workflows/website.yml
     permissions:

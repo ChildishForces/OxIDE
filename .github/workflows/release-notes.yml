@@ -1,0 +1,70 @@
+# A release's notes for the people who use OxIDE (D-1798661549): a language model
+# rewrites its pull requests as New, Improved and Fixed, and they go at the
+# top of the GitHub release, where the website's changelog reads them.
+#
+# macos-dmg.yml calls it when a release is published. By hand (Actions >
+# Release Notes > Run workflow) it writes a release's again, or with "Only
+# show them" prints them in the run and changes nothing.
+#
+# Its secret is the `changelog` environment's (Settings > Environments):
+#   CHANGELOG_API_KEY  a Mistral API key made for this alone, with a small
+#                      monthly limit
+# To use another model or provider, change the two variables below and the
+# key; any chat completions API with JSON schemas should do.
+name: Release Notes
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release's tag
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release's tag (v0.3.15)
+        required: true
+        type: string
+      show:
+        description: Only show them, changing nothing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  write:
+    name: Write
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: changelog
+    permissions:
+      contents: write # editing the release's notes
+      pull-requests: read
+    env:
+      CARGO_TERM_COLOR: always
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: xtask
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --quiet --package xtask
+      # The key goes to this step only. A release's run leaves notes that are
+      # there already, so running it again doesn't undo an edit.
+      - name: Write the notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANGELOG_API_URL: https://api.mistral.ai/v1/chat/completions
+          CHANGELOG_MODEL: mistral-5-nano
+          CHANGELOG_API_KEY: ${{ secrets.CHANGELOG_API_KEY }}
+          HOW: ${{ github.event_name == 'workflow_dispatch' && (inputs.show && '--dry-run' || '--replace') || '' }}
+        run: |
+          set -o pipefail
+          cargo xtask changelog notes "$TAG" ${HOW:+"$HOW"} | tee -a "$GITHUB_STEP_SUMMARY"

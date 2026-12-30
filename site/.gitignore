@@ -17,6 +17,7 @@ target
 
 # The documentation and the download, from a release (npm run content), and
 # what's made from them.
+/content/changelog.json
 /content/docs.json
 /content/modified.json
 /content/release.json

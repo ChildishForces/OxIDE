@@ -14,7 +14,7 @@ npm run dev
 |---|---|---|
 | `/` | What OxIDE is, a screenshot, highlights, languages, the download | `content/release.json`, the docs' own titles and summaries |
 | `/download` | The build, its SHA-256, installing, the tools to have | `content/release.json` |
-| `/changelog` | What changed in each release | `src/lib/changelog.ts`, which the `update-changelog` skill (`.claude/skills`) writes from OxIDE's GitHub releases |
+| `/changelog` | What changed in each release | `content/changelog.json`: the notes at the top of each GitHub release, or its pull requests' titles; up to 0.3.14, `src/lib/changelog.ts` |
 | `/docs` | Every page by group, and search | `content/docs.json` |
 | `/docs/<page>` | A page, the sidebar, On this page, previous and next | `content/docs.json` |
 
@@ -24,7 +24,8 @@ The pages are OxIDE's own: the ones its Help ▸ OxIDE Documentation window show
 (the default keymap, no plugins), including the reference pages it generates (every action and
 shortcut, setting, language and run configuration type). OxIDE writes them.
 
-None of it is committed. Each release's run attaches `website-data.tar.gz` to the release, made
+None of it is committed. The changelog is read from the GitHub releases as the site is built: edit a
+release there to change its words. Each release's run attaches `website-data.tar.gz` to the release, made
 from the disk image people download (`cargo xtask site pack`), and the site is built from the
 newest release's:
 

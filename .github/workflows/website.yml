@@ -2,9 +2,9 @@
 # the newest release's website-data.tar.gz (website-data.yml), then published
 # to GitHub Pages at https://oxide-ide.dev.
 #
-# It runs when site/ changes, in a pull request or on main, and when
-# macos-dmg.yml has made a release's data. A pull request's site is built and
-# kept as the run's artifact, never published.
+# It runs when site/ changes, in a pull request or on main, when macos-dmg.yml
+# has made a release's data, and when a release is edited. A pull request's
+# site is built and kept as the run's artifact, never published.
 #
 # Repository settings it needs: Pages' source is "GitHub Actions" with the
 # custom domain oxide-ide.dev, and the `github-pages` environment
@@ -13,10 +13,13 @@ name: Website
 
 on:
   pull_request:
-    paths: ["site/**", ".github/workflows/website.yml", "xtask/src/site.rs"]
+    paths: ["site/**", ".github/workflows/website.yml", "xtask/src/site.rs", "xtask/src/changelog.rs"]
   push:
     branches: [main]
-    paths: ["site/**", ".github/workflows/website.yml", "xtask/src/site.rs"]
+    paths: ["site/**", ".github/workflows/website.yml", "xtask/src/site.rs", "xtask/src/changelog.rs"]
+  # A release edited on GitHub: its notes are in the changelog.
+  release:
+    types: [edited]
   workflow_call:
   workflow_dispatch:
 
