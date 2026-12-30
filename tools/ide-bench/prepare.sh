@@ -38,6 +38,19 @@ if [ ! -d .venv ]; then
   VIRTUAL_ENV=$PWD/.venv uv pip install -q asgiref==3.13.0 sqlparse==0.6.1
 fi
 cd "$B/src/vscode"
+# Its Git LFS files stay the pointers they were when the other IDEs were
+# measured, before this Mac had Git LFS: with it, each `git status` writes
+# hundreds of megabytes of temporary files.
+if [ -z "$(git config --local filter.lfs.clean || true)" ]; then
+  git config filter.lfs.process ""
+  git config filter.lfs.clean cat
+  git config filter.lfs.smudge cat
+  git config filter.lfs.required false
+  git ls-files -z ':(attr:filter=lfs)' | xargs -0 rm -f
+  git checkout -q -- .
+  rm -rf .git/lfs
+  # (That checkout undid npm's changes to its lock file too.)
+fi
 [ -d node_modules ] || npm install --ignore-scripts --no-audit --no-fund
 
 if [ ! -d "$B/OxIDE.app" ]; then

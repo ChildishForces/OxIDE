@@ -256,6 +256,7 @@ def main():
                   processes=sorted({(v['cat'], os.path.basename(v['comm'])) for v in seen.values()}),
                   commands=sorted({(v['cat'], v['args'][:200]) for v in seen.values()}),
                   disk_written=sum(v['written'] for v in seen.values()),
+                  written_by=sorted(((v['written'], v['args'][:200]) for v in seen.values() if v['written']), reverse=True)[:12],
                   disk_read=sum(v['read'] for v in seen.values()), checks=checks,
                   display_ok=all(c['display'] for c in checks),
                   front_ok=all(c['front'] for c in checks if t_window is not None and c['t'] > t_window + 3))
