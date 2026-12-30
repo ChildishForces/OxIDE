@@ -580,6 +580,12 @@ impl WidgetTree {
         !self.animating.is_empty() || self.overlays_moving()
     }
 
+    /// Whether the next paint lays anything out: for tests that a frame
+    /// with nothing new doesn't.
+    pub fn needs_layout(&self) -> bool {
+        self.needs_layout
+    }
+
     /// Re-run layout before the next paint.
     pub fn set_needs_layout(&mut self) {
         self.needs_layout = true;

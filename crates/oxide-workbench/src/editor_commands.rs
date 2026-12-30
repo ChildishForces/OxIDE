@@ -71,6 +71,15 @@ pub struct EditorCommands {
 impl EditorCommands {
     /// The command `action` is in files like `path`, if any.
     pub fn find(&self, action: &Action, path: &Path) -> Option<CommandId> {
+        // The action first: every menu item asks on every event, and
+        // working out a file's type goes through every language's names.
+        if !self
+            .contribs
+            .iter()
+            .any(|k| k.commands.iter().any(|c| c.action == *action))
+        {
+            return None;
+        }
         let ext = crate::language::file_ext(path);
         let ext = ext.as_deref().unwrap_or("");
         self.contribs.iter().enumerate().find_map(|(c, k)| {
