@@ -8,6 +8,7 @@ Start with [`../../CLAUDE.md`](../../CLAUDE.md) (the working rules in short) and
 
 | Guide | Covers |
 |---|---|
+| [Architecture and repository layout](architecture.md) | Start here: the layers and their crates, the performance budgets, what each folder holds, where the documentation is |
 | [Process](process.md) | Decisions and ADRs, the roadmap, pull requests, honest reporting, safe live testing, documentation and its conventions |
 | [Licensing and dependencies](licensing-dependencies.md) | The license, which dependencies are allowed, MSRV and the workspace, the HTTP client, ported code, third-party notices |
 | [Build and release](build-release.md) | Build profiles, `cargo xtask`, the macOS app, versions, releases and release candidates, PR checks, updates |

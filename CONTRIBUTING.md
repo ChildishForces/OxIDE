@@ -1,6 +1,6 @@
 # Contributing to OxIDE
 
-Thanks for helping. OxIDE is a JetBrains-class IDE written entirely in Rust; [`README.md`](README.md) says what it is and how it's built, and [`ROADMAP.md`](ROADMAP.md) says what's still to come.
+Thanks for helping. OxIDE is a JetBrains-class IDE written entirely in Rust; [`README.md`](README.md) says what it does, [the architecture guide](docs/contributing/architecture.md) how it's built, and [`ROADMAP.md`](ROADMAP.md) says what's still to come.
 
 By taking part you agree to follow the [code of conduct](CODE_OF_CONDUCT.md). Security vulnerabilities go privately to the maintainers, never into a public issue: see [`SECURITY.md`](SECURITY.md).
 
@@ -11,6 +11,28 @@ By taking part you agree to follow the [code of conduct](CODE_OF_CONDUCT.md). Se
 - **Write code:** pick an item from [`ROADMAP.md`](ROADMAP.md) or an open issue. For anything large, open an issue first so the approach can be agreed before you build it.
 - **Improve the documentation:** the user documentation is in `crates/oxide-workbench/src/docs/pages/` and each language's `docs/`; how OxIDE works inside is in `docs/`.
 - **Add a language:** as a crate (`crates/oxide-lang-<name>`), or as a plugin without touching OxIDE at all ([`docs/plugins.md`](docs/plugins.md)).
+
+## Building and running
+
+You need **macOS 14 or later** on Apple Silicon and **Rust 1.97 or later** (wasmtime needs it; D-378). The code is cross-platform by construction (D-003), but Windows and Linux aren't built or tested yet. To build plugins, add their target: `rustup target add wasm32-wasip2`.
+
+```sh
+cargo build --release -p oxide-app
+./target/release/oxide                 # the welcome screen, or the projects you had open
+./target/release/oxide path/to/project # open a folder as the project
+```
+
+Use release builds: debug builds work, but they're slower to draw and to analyze. OxIDE runs once, so quit an installed OxIDE first, or your build hands its request to that one.
+
+`fixtures/axum-service` is a sample project to try it on. Type in a copy of it, not in the original, because OxIDE saves automatically (D-076).
+
+To see every reusable widget, run the UI kitchen sink and style guide:
+
+```sh
+cargo run --release -p oxide-ui --example kitchen-sink [-- --story Tabs] [--light]
+```
+
+[Architecture and repository layout](docs/contributing/architecture.md) shows where everything is, and [Build and release](docs/contributing/build-release.md) covers packaging the app, CI and releases.
 
 ## The rules
 
@@ -33,7 +55,28 @@ cargo clippy --workspace --release --all-targets   # zero warnings
 cargo test --workspace
 ```
 
-If you touched drawing, damage or layout, also run the pixel-exact and layout checks under "Developing OxIDE" in the README. CI runs the tests and measures coverage on every pull request.
+If you touched drawing, damage or layout, also run the pixel-exact and layout checks below. CI runs the tests and measures coverage on every pull request.
+
+## Checking and measuring
+
+**Verifying drawing and layout:**
+
+```sh
+cargo run --release -p editor-spike -- --verify-partial   # partial redraws vs full ones, pixel-exact
+cargo run --release -p ui-spike     -- --verify-partial
+cargo run --release -p kit-spike    -- --verify-partial
+OXIDE_VERIFY_LAYOUT=panic cargo test --workspace          # incremental layout vs a fresh one
+```
+
+**Seeing the app without a screen:** `oxide --snapshot out.png` renders a project window headlessly. You can script it with `OXIDE_SNAPSHOT_INPUT` (actions, typing, clicks, keys) and size it with `OXIDE_SNAPSHOT_SIZE`.
+
+**Finding what's slow:**
+- `OXIDE_TRACE_STALLS=1` names slow frames and inputs.
+- `OXIDE_TRACE_STEPS=1` gives the cost of each per-frame step.
+- `OXIDE_LOG_ACTIONS=1` logs keys and actions.
+- `OXIDE_BENCH_ACTIONS` drives actions frame by frame.
+
+All of these are described under "Verification" in [`CLAUDE.md`](CLAUDE.md).
 
 ## Reviews
 
