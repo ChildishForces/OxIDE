@@ -63,7 +63,8 @@ jobs:
       - name: Checks
         working-directory: site
         run: |
-          cargo fmt --all --check
+          # Not `cargo fmt`: it would check the generated main.rs too.
+          git ls-files -z '*.rs' | xargs -0 rustfmt --check --edition 2024
           cargo test --workspace --locked
           npm run typecheck
           npm run lint
