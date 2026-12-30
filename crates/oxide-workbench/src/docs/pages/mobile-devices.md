@@ -7,6 +7,8 @@ summary: Following and answering your coding agents' sessions from the OxIDE app
 ---
 The OxIDE app on your iPhone lists your coding agents' sessions in every recent project, open here or not, shows their transcripts as they work, and lets you answer their permission requests and questions, send prompts, stop them and start new ones. Your phone connects directly to your Mac, over your local network or your VPN: nothing goes through anyone else's server.
 
+> **iOS only for now:** the app runs on iPhone. An Android app is planned, but isn't available yet.
+
 It's off until you turn it on, and only phones you pair here can connect.
 
 ## Turn it on
