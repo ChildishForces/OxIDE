@@ -33,7 +33,7 @@ OxIDE's website offers the download and the documentation. It was a repository o
 
 ## Where it's published
 
-GitHub Pages, at `https://oxide.childishforc.es` (maintainer, D-1798658851). The updates' feeds still need a host (ADR 0024).
+GitHub Pages, at `https://oxide-ide.dev` (maintainer, D-1798658851). The updates' feeds still need a host (ADR 0024).
 
 ## Revisit when
 

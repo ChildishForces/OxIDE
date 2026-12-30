@@ -1,13 +1,13 @@
 # The website (site/, ADR 0029): checked and built from what's in site/ and
 # the newest release's website-data.tar.gz (website-data.yml), then published
-# to GitHub Pages at https://oxide.childishforc.es.
+# to GitHub Pages at https://oxide-ide.dev.
 #
 # It runs when site/ changes, in a pull request or on main, and when
 # macos-dmg.yml has made a release's data. A pull request's site is built and
 # kept as the run's artifact, never published.
 #
 # Repository settings it needs: Pages' source is "GitHub Actions" with the
-# custom domain oxide.childishforc.es, and the `github-pages` environment
+# custom domain oxide-ide.dev, and the `github-pages` environment
 # admits `main` and `v*` tags (a release's run is at its tag).
 name: Website
 
