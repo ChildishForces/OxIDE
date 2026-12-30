@@ -4,7 +4,7 @@
 //! it to the release as [`ASSET`]; the site's build puts it in place
 //! (`site fetch`).
 
-use crate::{Args, Result, cargo, output, root, run as run_cmd, step, temp_dir, update};
+use crate::{Args, Result, cargo, changelog, output, root, run as run_cmd, step, temp_dir, update};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,6 +12,9 @@ use std::process::Command;
 /// The archive attached to a release. No version in its name, so the newest
 /// release's is always at `releases/latest/download/website-data.tar.gz`.
 const ASSET: &str = "website-data.tar.gz";
+
+/// What releases are called until OxIDE leaves alpha.
+pub const CHANNEL: &str = "alpha";
 
 /// The archive's files, and where each goes in `site/`.
 const DOCS: (&str, &str) = ("docs.json", "content/docs.json");
@@ -163,7 +166,7 @@ fn release(dmg: &Path, app: &Path, url: &str, a: &Args) -> Result<Value> {
         "sha256": sha256,
         "minimum_macos": plist("LSMinimumSystemVersion")?,
         "architecture": architecture(archs.trim()),
-        "channel": a.get("channel").unwrap_or("alpha"),
+        "channel": a.get("channel").unwrap_or(CHANNEL),
         "notarized": notarized,
     }))
 }
@@ -270,6 +273,8 @@ fn fetch(args: &[String]) -> Result {
     run_cmd(&mut gh).map_err(|e| {
         format!("{e}. If the release has no {ASSET}, the Website Data workflow makes it")
     })?;
+    step("Reading the releases' notes");
+    changelog::fetch()?;
     unpack(&dir.join(ASSET))?;
     std::fs::remove_dir_all(&dir).map_err(io(&dir))
 }
@@ -288,6 +293,11 @@ fn unpack(file: &Path) -> Result {
         &[DOCS, MODIFIED, RELEASE, SHOTS],
     )?;
     std::fs::remove_dir_all(&dir).map_err(io(&dir))?;
+    // The site needs the file; `changelog fetch` fills it.
+    let changelog = root().join("site/content/changelog.json");
+    if !changelog.exists() {
+        std::fs::write(&changelog, "[]\n").map_err(io(&changelog))?;
+    }
     derive()
 }
 

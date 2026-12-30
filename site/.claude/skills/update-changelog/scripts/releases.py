@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""OxIDE's GitHub releases that the changelog doesn't have yet, with their pull requests.
+"""OxIDE's GitHub releases that have no notes for users yet, with their pull requests.
 
   releases.py                 the missing releases, newest first
-  releases.py --all           every release, listed in the changelog or not
+  releases.py --all           every release, with notes or not
   releases.py --pr 212 213    those pull requests' descriptions, in full
 
 Needs `gh`, signed in. Reads only: it changes nothing.
@@ -61,10 +61,10 @@ def main():
 
     have = set(re.findall(r"version: '([^']+)'", (SITE / "src/lib/changelog.ts").read_text()))
     rels = json.loads(gh("api", f"repos/{REPO}/releases?per_page=100", "--paginate"))
-    rels = [r for r in rels if not r["draft"] and (a.all or r["tag_name"].lstrip("v") not in have)]
+    rels = [r for r in rels if not r["draft"] and (a.all or not (r["tag_name"].lstrip("v") in have or "<!-- /changelog -->" in (r["body"] or "")))]
     rels.sort(key=lambda r: r["published_at"], reverse=True)
     if not rels:
-        print("The changelog has every release.")
+        print("Every release has its notes.")
         return
 
     for r in rels:

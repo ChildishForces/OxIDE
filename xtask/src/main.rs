@@ -2,6 +2,7 @@
 //! (D-1130): `cargo xtask <task>` (the alias is in `.cargo/config.toml`).
 
 mod app;
+mod changelog;
 mod coverage;
 mod ios;
 mod ios_app;
@@ -105,6 +106,16 @@ cargo xtask site docs
     Put this checkout's documentation into site/ instead, to see a change
     to it on the site before it's released. Builds OxIDE.
 
+cargo xtask changelog notes TAG [--replace] [--dry-run]
+    Have a language model rewrite a release's pull requests for the people
+    who use OxIDE, and put that at the top of its GitHub release. One that
+    has notes keeps them unless --replace; --dry-run only prints them.
+    Reads CHANGELOG_API_URL (a chat completions address), CHANGELOG_MODEL
+    and CHANGELOG_API_KEY. Needs `gh`.
+cargo xtask changelog fetch
+    Read every release's notes into site/content/changelog.json, for the
+    website; `site fetch` does it too.
+
 cargo xtask version
     Print the workspace's version.
 cargo xtask set-version VERSION
@@ -148,6 +159,7 @@ fn main() -> ExitCode {
         "coverage" => coverage::run(rest),
         "pr-title" => pr_title::run(rest),
         "merge-command" => merge_command::run(rest),
+        "changelog" => changelog::run(rest),
         "site" => site::run(rest),
         "version" => version::print(),
         "set-version" => version::set(rest),

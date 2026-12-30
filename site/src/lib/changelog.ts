@@ -1,9 +1,11 @@
+import released from '../../content/changelog.json';
+
 /**
- * What changed in each release, newest first, for the Changelog page. Add a
- * release's entry when it ships: the `update-changelog` skill
- * (.claude/skills/update-changelog) writes them from OxIDE's GitHub releases.
- * Each has its version, the day it was published, a line on what it is, and
- * its changes grouped under New, Improved and Fixed.
+ * What changed in each release, newest first, for the Changelog page: its
+ * version, the day it was published, a line on what it is, and its changes
+ * grouped under New, Improved and Fixed. They're read from OxIDE's GitHub
+ * releases (`content/changelog.json`, from `npm run content`): to change
+ * one's words, edit the release. Those up to 0.3.14 are written here.
  */
 export interface Release {
   version: string;
@@ -15,7 +17,7 @@ export interface Release {
   changes?: ReadonlyArray<{ heading: string; items: ReadonlyArray<string> }>;
 }
 
-export const CHANGELOG: ReadonlyArray<Release> = [
+const WRITTEN: ReadonlyArray<Release> = [
   {
     version: '0.3.14',
     date: '2026-12-29',
@@ -665,4 +667,11 @@ export const CHANGELOG: ReadonlyArray<Release> = [
       },
     ],
   },
+];
+
+const written = new Set(WRITTEN.map((r) => r.version));
+
+export const CHANGELOG: ReadonlyArray<Release> = [
+  ...(released as ReadonlyArray<Release>).filter((r) => !written.has(r.version)),
+  ...WRITTEN,
 ];
