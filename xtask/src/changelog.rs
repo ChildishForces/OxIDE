@@ -388,9 +388,10 @@ impl Model {
                 { "role": "system", "content": PROMPT },
                 { "role": "user", "content": Value::from(pulls).to_string() },
             ],
-            "temperature": 0.2,
-            // Room for a model that thinks first; notes take about 1,500.
-            "max_tokens": 16_000,
+            // No temperature: Mistral 5 Nano refuses one.
+            // It thinks first: 20 pull requests took 11,000 in all, the notes
+            // about 800 of them.
+            "max_tokens": 40_000,
             "response_format": { "type": "json_schema", "json_schema": {
                 "name": "notes",
                 "strict": true,
