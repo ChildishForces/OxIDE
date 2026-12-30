@@ -256,7 +256,7 @@ jobs:
 
   # The website's part (ADR 0029), once the release has its DMG, whether or
   # not the version's commit after it worked: the documentation and the
-  # download, attached to the release, then the site built with them. Jobs of
+  # download, attached to the release, then the site built with them and published. Jobs of
   # their own, outside the `release` environment: they can't see its secrets,
   # and their failing leaves the release as it is.
   website-data:
@@ -269,3 +269,7 @@ jobs:
     needs: website-data
     if: ${{ !cancelled() && needs.website-data.result == 'success' }}
     uses: ./.github/workflows/website.yml
+    permissions:
+      contents: read
+      pages: write # publishing the site
+      id-token: write

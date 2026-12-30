@@ -1,11 +1,14 @@
-# The website (site/, ADR 0029): checked and built, as plain files in the
-# run's artifact, from what's in site/ and the newest release's
-# website-data.tar.gz (website-data.yml).
+# The website (site/, ADR 0029): checked and built from what's in site/ and
+# the newest release's website-data.tar.gz (website-data.yml), then published
+# to GitHub Pages at https://oxide.childishforc.es.
 #
 # It runs when site/ changes, in a pull request or on main, and when
-# macos-dmg.yml has made a release's data. Nothing publishes it yet: that
-# waits on the maintainers' choice of host (ROADMAP.md, S20), and will be a
-# job here that needs this one and runs on main and releases only.
+# macos-dmg.yml has made a release's data. A pull request's site is built and
+# kept as the run's artifact, never published.
+#
+# Repository settings it needs: Pages' source is "GitHub Actions" with the
+# custom domain oxide.childishforc.es, and the `github-pages` environment
+# admits `main` and `v*` tags (a release's run is at its tag).
 name: Website
 
 on:
@@ -65,8 +68,29 @@ jobs:
           npm run typecheck
           npm run lint
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-pages-artifact@v4
         with:
-          name: website
           path: site/out/static
-          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: build
+    # main's site only: a run by hand on another branch builds and stops.
+    if: ${{ github.event_name == 'release' || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # One at a time, and never stopped half way.
+    concurrency:
+      group: website-publish
+      cancel-in-progress: false
+    # Only this job can publish. A workflow that calls this one must grant
+    # these too, or it doesn't start.
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v4

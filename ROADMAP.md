@@ -104,7 +104,6 @@ Low gaps placed here by S19 (D-918):
 - [ ] Installing on macOS: a resumable download, the hash check, staging beside the app, the code-signature check against the team, the swap and relaunch (`--finish-update`), and the DMG as a fallback when the app can't be swapped (Medium)
 - [ ] What's New: `docs/releases/<version>.md`, a tab after an update, Help ▸ What's New in OxIDE (Small)
 - [ ] Publishing from CI: the archive (`cargo xtask app` makes it) uploaded to the host, and the feeds added to and signed (`cargo xtask feed add`, `feed sign`) and uploaded by `macos-dmg.yml`; release candidates notarized and published to EAP (Small; blocked on the host and the key)
-- [ ] Publishing the website: a job in `website.yml` that uploads the site it builds, on `main` and after each release, and `SITE_URL` in `site/src/lib/site.ts` (Small; blocked on the host and domain)
 - [ ] Patch updates: CI's per-file binary patches from the last two or three releases, applied to a copy and verified as a full download, falling back to it (Medium)
 
 ## Mobile companion

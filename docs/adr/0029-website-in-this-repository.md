@@ -31,9 +31,9 @@ OxIDE's website offers the download and the documentation. It was a repository o
 - **Each release carries 24 MB more,** in a file that isn't for people to download.
 - Site-only pull requests need leaving out of the app's slow checks and its release notes.
 
-## Not decided
+## Where it's published
 
-The host and the domain. The updates' feeds need a static host too (ADR 0024), and one could serve both. Until then the built site is a workflow artifact.
+GitHub Pages, at `https://oxide.childishforc.es` (maintainer, D-1798658851). The updates' feeds still need a host (ADR 0024).
 
 ## Revisit when
 

@@ -81,7 +81,9 @@ OSSIDO_PORT=3107 npm run build:static   # while `npm run dev` has port 3000
 npm run typecheck && npm run lint && npm test
 ```
 
-`out/static` is plain files: any static host serves it. Pages are folders with an `index.html`
+`out/static` is plain files. `website.yml` publishes it to GitHub Pages, at
+<https://oxide.childishforc.es>, when `site/` changes on `main` and after each release. Its links
+start at the domain's root, so it can't be served from a folder. Pages are folders with an `index.html`
 (`/docs/git/index.html`).
 
 ## Design
@@ -108,8 +110,8 @@ the shared pieces in `src/components/ui.tsx`. Change them together.
   them (`scripts/traffic-lights.swift`; a snapshot has only OxIDE's own content).
 - `public/brand/link-preview.jpg`: the picture links to the site show in other apps, laid out in
   `scripts/link-preview.html`. Run `npm run link-preview` after `npm run screenshot` or `npm run brand`
-  (it needs a Chromium browser). The site's address is `SITE_URL` in `src/lib/site.ts`: **set it
-  before publishing**, as many apps show no picture without it.
+  (it needs a Chromium browser). The site's address is `SITE_URL` in
+  `src/lib/site.ts`.
 - The icon (`public/brand/`, `favicon-32.png`, `apple-touch-icon.png`): `npm run brand` remakes them
   all, the shaped ones compiled from OxIDE's `packaging/macos/OxideLogo.icon` by `actool`, the
   square artwork rendered from the release's spec in `oxide-brand`, checked out beside this repository (`scripts/brand.sh`).
