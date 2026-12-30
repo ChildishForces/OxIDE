@@ -6646,9 +6646,12 @@ impl Debug {
         self.sync_disassembly(tree);
         // The sessions' tabs in the header.
         let titles: Vec<String> = self.sessions.iter().map(|s| s.name.clone()).collect();
+        // None with no session: compared with a tab that can't be selected,
+        // every frame laid the whole window out again.
+        let selected = (!self.sessions.is_empty()).then_some(self.current);
         if let Some(bar) = *self.title_tabs.borrow()
             && let Some(b) = tree.get_mut_quiet::<TabBar>(bar)
-            && (titles != self.shown_tabs || b.selected() != Some(self.current))
+            && (titles != self.shown_tabs || b.selected() != selected)
         {
             self.shown_tabs = titles.clone();
             b.set_tabs(
@@ -6660,7 +6663,7 @@ impl Debug {
                         ..Default::default()
                     })
                     .collect(),
-                (!self.sessions.is_empty()).then_some(self.current),
+                selected,
             );
             tree.get_mut::<TabBar>(bar);
             tree.set_needs_layout();

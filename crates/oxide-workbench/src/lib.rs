@@ -21212,6 +21212,11 @@ impl Workbench {
 
     /// The contributed request for `action` in `path`'s language, by index.
     fn server_request_for(&self, action: &Action, path: &Path) -> Option<usize> {
+        // The action first: every menu item asks on every event, and
+        // working out a file's type goes through every language's names.
+        if !self.server_requests.iter().any(|r| r.action == *action) {
+            return None;
+        }
         let ext = language::file_ext(path);
         let ext = ext.as_deref().unwrap_or("");
         self.server_requests
@@ -52816,6 +52821,20 @@ but your token has only been granted the: ['repo'] scopes."
         }
         assert_eq!(tree.focused(), wb.agents.composer(0));
         assert!(tree.focused().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A frame with no debug session and nothing new lays nothing out: its
+    /// tabs, none selected, asked for the whole window's layout every frame.
+    #[test]
+    fn debug_without_a_session_asks_for_no_layout() {
+        let (mut tree, mut wb, dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        // What it sets as it first shows.
+        wb.run_debug(&mut tree);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        wb.run_debug(&mut tree);
+        assert!(!tree.needs_layout(), "nothing changed since");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
