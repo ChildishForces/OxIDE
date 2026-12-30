@@ -423,10 +423,11 @@ pub fn shot_names(markdown: &str) -> Vec<String> {
 
 /// A screenshot as the page shows it: the light and the dark picture, the
 /// docs' theme showing one (`.shot-light`, `.shot-dark`), at their logical
-/// size so the page doesn't move as they load. A shot with a video shows
-/// it instead, its picture as the poster: silent and looping, not loaded
-/// until the page plays it (`DocBody` plays the theme's one while it's in
-/// view, and leaves it paused with its controls for less motion).
+/// size so the page doesn't move as they load. A shot with a video has it
+/// over its picture (`.film`), unseen until it has a frame to show: silent
+/// and looping, not loaded until the page plays it (`DocBody` plays the
+/// theme's one while it's in view, and leaves it paused with its controls
+/// for less motion).
 fn shot_html(shot: Option<&Shot>, name: &str, alt: &str) -> String {
     let size = shot.map_or(String::new(), |s| {
         let scale = s.scale.max(1.0);
@@ -438,11 +439,18 @@ fn shot_html(shot: Option<&Shot>, name: &str, alt: &str) -> String {
     });
     let (name, alt) = (escape(name), escape(alt));
     if shot.is_some_and(|s| s.video) {
+        let film = |theme: &str| {
+            format!(
+                "<span class=\"film shot-{theme}\">\
+                 <img src=\"{SHOTS}/{name}.{theme}.png\" alt=\"\"{size} loading=\"lazy\" decoding=\"async\">\
+                 <video src=\"{SHOTS}/{name}.{theme}.mp4\" aria-label=\"{alt}\" muted loop playsinline preload=\"none\"></video>\
+                 </span>"
+            )
+        };
         return format!(
-            "<span class=\"shot\">\
-             <video class=\"shot-light\" src=\"{SHOTS}/{name}.light.mp4\" poster=\"{SHOTS}/{name}.light.png\" aria-label=\"{alt}\"{size} muted loop playsinline preload=\"none\"></video>\
-             <video class=\"shot-dark\" src=\"{SHOTS}/{name}.dark.mp4\" poster=\"{SHOTS}/{name}.dark.png\" aria-label=\"{alt}\"{size} muted loop playsinline preload=\"none\"></video>\
-             </span>"
+            "<span class=\"shot\">{}{}</span>",
+            film("light"),
+            film("dark")
         );
     }
     format!(
