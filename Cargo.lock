@@ -13401,6 +13401,7 @@ dependencies = [
  "oxide-update",
  "ring",
  "semver",
+ "serde_json",
  "tar",
 ]
 

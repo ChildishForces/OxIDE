@@ -1,0 +1,72 @@
+# The website (site/, ADR 0029): checked and built, as plain files in the
+# run's artifact, from what's in site/ and the newest release's
+# website-data.tar.gz (website-data.yml).
+#
+# It runs when site/ changes, in a pull request or on main, and when
+# macos-dmg.yml has made a release's data. Nothing publishes it yet: that
+# waits on the maintainers' choice of host (ROADMAP.md, S20), and will be a
+# job here that needs this one and runs on main and releases only.
+name: Website
+
+on:
+  pull_request:
+    paths: ["site/**", ".github/workflows/website.yml", "xtask/src/site.rs"]
+  push:
+    branches: [main]
+    paths: ["site/**", ".github/workflows/website.yml", "xtask/src/site.rs"]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # A release's run is at its tag: the site is main's all the same.
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || '' }}
+          persist-credentials: false
+      # For xtask; the site's own toolchain is in site/rust-toolchain.toml.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: site
+          shared-key: website
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: The newest release's documentation and download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: cargo xtask site fetch
+
+      - run: npm ci
+        working-directory: site
+      - name: Build
+        working-directory: site
+        run: npm run build:static
+      # After the build, which writes the server's main.rs and the pages' types.
+      - name: Checks
+        working-directory: site
+        run: |
+          cargo fmt --all --check
+          cargo test --workspace --locked
+          npm run typecheck
+          npm run lint
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: website
+          path: site/out/static
+          if-no-files-found: error

@@ -107,7 +107,12 @@ How OxIDE is built, checked and released: the Cargo profiles, the `xtask` crate 
 
 ## The website
 
-The website (a separate repository) is fed by `oxide docs export FILE [IMAGES]`: JSON pages, pictures, videos and syntax tokens. How the export and the screenshots work is in [`process.md`](process.md) (D-1044, D-1045, D-1046).
+The website is in `site/` ([ADR 0029](../adr/0029-website-in-this-repository.md), D-1798655997, maintainer; it was a repository of its own): a Cargo and npm workspace of its own, excluded from the root's. How to work on it is in [`site/README.md`](../../site/README.md). It's fed by `oxide docs export FILE [IMAGES]`: JSON pages, pictures, videos and syntax tokens. How the export and the screenshots work is in [`process.md`](process.md) (D-1044, D-1045, D-1046).
+
+- **Everything it shows of a release comes from that release's disk image.** `cargo xtask site pack` has the app inside it export the documentation, and reads the version, size and SHA-256 from the file. `website-data.yml` attaches the result to the release as `website-data.tar.gz`. `macos-dmg.yml` calls it once the DMG is attached; run it by hand, with a tag, for a release that has none. None of it is committed.
+- **`website.yml` checks and builds the site** with the newest release's data (`cargo xtask site fetch`) when `site/` changes and after each release. The built site is the run's artifact: publishing it waits on a host (`ROADMAP.md`, S20). Neither workflow can see the signing secrets.
+- **The site on `main` must build with the newest release's data.** A pull request that changes the export's format keeps the site reading the old one until a release has the new.
+- **A pull request that changes only `site/` skips Clippy and the tests** (`pr-checks.yml`'s `changes` job); a skipped job passes a required check, so they run unless that job clearly says nothing else changed. Label it `website`, which leaves it out of the release notes (`.github/release.yml`).
 
 ## Superseded and historical decisions
 

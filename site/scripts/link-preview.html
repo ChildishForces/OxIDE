@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- The link preview's picture, 1200 × 630 (scripts/link-preview.sh). -->
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Link preview</title>
+  <style>
+    @font-face {
+      font-family: Inter;
+      src: url(../node_modules/@fontsource-variable/inter/files/inter-latin-opsz-normal.woff2);
+      font-weight: 100 900;
+    }
+    * { box-sizing: border-box; margin: 0; }
+    body { position: relative; width: 1200px; height: 630px; overflow: hidden; background: #121314; color: #fff; font-family: Inter; }
+    .art { position: absolute; inset: 0 0 0 530px; background: url(../public/art/stack.avif) center / cover; }
+    .window { position: absolute; left: 590px; top: 70px; width: 1130px; border-radius: 14px; box-shadow: 0 30px 80px #000a, 0 0 0 1px #ffffff2e; }
+    .words { position: absolute; left: 64px; top: 64px; width: 430px; height: 502px; display: flex; flex-direction: column; }
+    .name { display: flex; align-items: center; gap: 14px; font-size: 38px; font-weight: 800; font-variation-settings: 'opsz' 32; letter-spacing: -0.04em; }
+    .name img { width: 64px; }
+    h1 { margin-top: auto; font-size: 76px; font-weight: 700; font-variation-settings: 'opsz' 32; letter-spacing: -0.035em; line-height: 1.02; }
+    p { margin-top: 24px; color: #c3c6cc; font-size: 28px; line-height: 1.35; }
+  </style>
+  <body>
+    <div class="art"></div>
+    <img class="window" src="../public/screenshots/editor.jpg" alt="" />
+    <div class="words">
+      <div class="name"><img src="../public/brand/oxide-256.png" alt="" />OxIDE</div>
+      <h1>An IDE written in Rust</h1>
+      <p>Native, fast, and no web&nbsp;view.</p>
+    </div>
+  </body>
+</html>

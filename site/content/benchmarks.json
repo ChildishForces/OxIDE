@@ -1,0 +1,829 @@
+{
+ "django": {
+  "fresh": {
+   "openidea": {
+    "cpu": 16.3065,
+    "energy": 59.6295,
+    "idle_cpu": 0.08439910010819413,
+    "idle_mem": 1889551812.0,
+    "parts": {
+     "app": 144140232,
+     "app helpers": 7873424,
+     "other language servers": 925167464,
+     "web view (WebKit)": 812370692
+    },
+    "peak": 2013701428.0,
+    "peak_parts": {
+     "app": 169093100,
+     "app helpers": 117295852,
+     "other language servers": 925167464,
+     "web view (WebKit)": 963971772
+    },
+    "procs": 7.0,
+    "ready": 4.695,
+    "ready_mem": 1997964596.0,
+    "runs": 2,
+    "threads": 159.0,
+    "wakeups": 247.54454491691945,
+    "window": 1.0591295000049286,
+    "written": 18995200.0
+   },
+   "oxide": {
+    "cpu": 8.8245,
+    "energy": 30.256999999999998,
+    "idle_cpu": 0.026807997433071763,
+    "idle_mem": 1157561096.0,
+    "parts": {
+     "app": 722904540,
+     "app helpers": 22512504,
+     "other language servers": 412144052
+    },
+    "peak": 1161083656.0,
+    "peak_parts": {
+     "app": 749700512,
+     "app helpers": 24093560,
+     "other language servers": 412144052
+    },
+    "procs": 5.0,
+    "ready": 3.0599999999999996,
+    "ready_mem": 1161001712.0,
+    "runs": 2,
+    "threads": 89.0,
+    "wakeups": 14.280992683043927,
+    "window": 1.0539666249533184,
+    "written": 8208384.0
+   },
+   "pycharm": {
+    "cpu": 162.266,
+    "energy": 459.087,
+    "idle_cpu": 0.07171265562393925,
+    "idle_mem": 3231455952.0,
+    "parts": {
+     "app": 3207337348,
+     "app helpers": 24118604
+    },
+    "peak": 3316153028.0,
+    "peak_parts": {
+     "app": 3291952516,
+     "app helpers": 38004584
+    },
+    "procs": 4.0,
+    "ready": 17.4,
+    "ready_mem": 3316153028.0,
+    "runs": 2,
+    "threads": 202.5,
+    "wakeups": 110.79782204771323,
+    "window": 1.0664544370374642,
+    "written": 52174848.0
+   }
+  },
+  "reopen": {
+   "openidea": {
+    "cpu": 12.491,
+    "energy": 45.382,
+    "idle_cpu": 0.08325327149246317,
+    "idle_mem": 1899610520,
+    "parts": {
+     "app": 126945176,
+     "app helpers": 7799672,
+     "other language servers": 913566680,
+     "web view (WebKit)": 851298992
+    },
+    "peak": 2090237808,
+    "peak_parts": {
+     "app": 140183496,
+     "app helpers": 153686600,
+     "other language servers": 913566680,
+     "web view (WebKit)": 1035078320
+    },
+    "procs": 7,
+    "ready": 5.05,
+    "ready_mem": 1999421896,
+    "runs": 1,
+    "threads": 167,
+    "wakeups": 247.22544310087792,
+    "window": 1.0453625420341268,
+    "written": 3690496
+   },
+   "oxide": {
+    "cpu": 7.955,
+    "energy": 28.332,
+    "idle_cpu": 0.027576462765957457,
+    "idle_mem": 1205009448,
+    "parts": {
+     "app": 764806584,
+     "app helpers": 19874680,
+     "other language servers": 420328184
+    },
+    "peak": 1207991336,
+    "peak_parts": {
+     "app": 767215032,
+     "app helpers": 20792184,
+     "other language servers": 420328184
+    },
+    "procs": 5,
+    "ready": 3.06,
+    "ready_mem": 1207794680,
+    "runs": 1,
+    "threads": 89,
+    "wakeups": 14.178856382978722,
+    "window": 1.0590277500450611,
+    "written": 8081408
+   },
+   "pycharm": {
+    "cpu": 91.369,
+    "energy": 268.937,
+    "idle_cpu": 0.07434232434232439,
+    "idle_mem": 2776848984,
+    "parts": {
+     "app": 2751321320,
+     "app helpers": 25527664
+    },
+    "peak": 3148733064,
+    "peak_parts": {
+     "app": 3123418392,
+     "app helpers": 32344416
+    },
+    "procs": 4,
+    "ready": 10.89,
+    "ready_mem": 3086752392,
+    "runs": 1,
+    "threads": 191,
+    "wakeups": 114.28571428571428,
+    "window": 1.0536767080193385,
+    "written": 56877056
+   }
+  }
+ },
+ "ossido": {
+  "fresh": {
+   "openidea": {
+    "cpu": 138.5905,
+    "energy": 191.421,
+    "idle_cpu": 0.07494265604587788,
+    "idle_mem": 1772545204.0,
+    "parts": {
+     "app": 82724724,
+     "app helpers": 7857040,
+     "rust-analyzer": 1134252016,
+     "web view (WebKit)": 547711424
+    },
+    "peak": 3042086208.0,
+    "peak_parts": {
+     "app": 105342896,
+     "app helpers": 136531124,
+     "cargo / rustc": 1229162612,
+     "rust-analyzer": 1681477364,
+     "web view (WebKit)": 658901356
+    },
+    "procs": 9.0,
+    "ready": 19.985,
+    "ready_mem": 1820296408.0,
+    "runs": 2,
+    "threads": 165.5,
+    "wakeups": 244.72816848577514,
+    "window": 0.9698834994924255,
+    "written": 130711552.0
+   },
+   "oxide": {
+    "cpu": 22.593,
+    "energy": 81.0225,
+    "idle_cpu": 0.02856182852433111,
+    "idle_mem": 815282296.0,
+    "parts": {
+     "app": 714057168,
+     "app helpers": 19309420,
+     "other language servers": 81915708
+    },
+    "peak": 3652230716.0,
+    "peak_parts": {
+     "app": 716375480,
+     "app helpers": 19981188,
+     "cargo / rustc": 29819480,
+     "other language servers": 2918544640
+    },
+    "procs": 5.0,
+    "ready": 6.075,
+    "ready_mem": 1117116692.0,
+    "runs": 2,
+    "threads": 100.0,
+    "wakeups": 24.859532131945418,
+    "window": 0.9696624374482781,
+    "written": 315707392.0
+   },
+   "rustrover": {
+    "cpu": 165.1815,
+    "energy": 396.9815,
+    "idle_cpu": 0.07351913718216985,
+    "idle_mem": 3909346088.0,
+    "parts": {
+     "app": 3171105116,
+     "app helpers": 269536600,
+     "other language servers": 60269156,
+     "web view (JCEF)": 408435216
+    },
+    "peak": 5078309904.0,
+    "peak_parts": {
+     "app": 3706263900,
+     "app helpers": 339870596,
+     "cargo / rustc": 1098098288,
+     "other language servers": 79307388,
+     "web view (JCEF)": 923310548
+    },
+    "procs": 14.0,
+    "ready": 17.665,
+    "ready_mem": 4518096692.0,
+    "runs": 2,
+    "threads": 437.5,
+    "wakeups": 126.86000896511882,
+    "window": 0.9832174584735185,
+    "written": 448880640.0
+   }
+  },
+  "reopen": {
+   "openidea": {
+    "cpu": 19.382,
+    "energy": 56.127,
+    "idle_cpu": 0.07647350993377483,
+    "idle_mem": 1902437520,
+    "parts": {
+     "app": 88426368,
+     "app helpers": 7848848,
+     "rust-analyzer": 1290342360,
+     "web view (WebKit)": 515819944
+    },
+    "peak": 2726750288,
+    "peak_parts": {
+     "app": 95258520,
+     "app helpers": 141495896,
+     "cargo / rustc": 77759184,
+     "rust-analyzer": 1999491272,
+     "web view (WebKit)": 649775456
+    },
+    "procs": 10,
+    "ready": 4.54,
+    "ready_mem": 2002560864,
+    "runs": 1,
+    "threads": 193,
+    "wakeups": 247.28476821192052,
+    "window": 0.9687522921012715,
+    "written": 1798144
+   },
+   "oxide": {
+    "cpu": 6.755,
+    "energy": 20.129,
+    "idle_cpu": 0.027191235059760954,
+    "idle_mem": 781389424,
+    "parts": {
+     "app": 716932512,
+     "app helpers": 17957728,
+     "other language servers": 46499184
+    },
+    "peak": 983847256,
+    "peak_parts": {
+     "app": 720979360,
+     "app helpers": 18498376,
+     "cargo / rustc": 30622296,
+     "other language servers": 214025752
+    },
+    "procs": 5,
+    "ready": 2.2,
+    "ready_mem": 794480240,
+    "runs": 1,
+    "threads": 107,
+    "wakeups": 24.95019920318725,
+    "window": 0.9938468750333413,
+    "written": 54661120
+   },
+   "rustrover": {
+    "cpu": 94.279,
+    "energy": 277.879,
+    "idle_cpu": 0.07768911055694078,
+    "idle_mem": 3932177216,
+    "parts": {
+     "app": 3144079672,
+     "app helpers": 306088896,
+     "other language servers": 48497240,
+     "web view (JCEF)": 433511408
+    },
+    "peak": 4743564160,
+    "peak_parts": {
+     "app": 3622230232,
+     "app helpers": 330994784,
+     "other language servers": 64963184,
+     "web view (JCEF)": 1003264888
+    },
+    "procs": 13,
+    "ready": 10.28,
+    "ready_mem": 3999402904,
+    "runs": 1,
+    "threads": 407,
+    "wakeups": 135.79384871155446,
+    "window": 0.9780740829883143,
+    "written": 333635584
+   }
+  }
+ },
+ "vapor": {
+  "fresh": {
+   "openidea": {
+    "built": 317.355,
+    "cpu": 1987.92,
+    "energy": 3372.2475,
+    "idle_cpu": 0.5333882572780226,
+    "idle_mem": 1073774620.0,
+    "limit": 600.325,
+    "parts": {
+     "app": 168208748,
+     "app helpers": 7873436,
+     "other language servers": 372213872,
+     "web view (WebKit)": 525478564
+    },
+    "peak": 4367350512.0,
+    "peak_parts": {
+     "app": 448309600,
+     "app helpers": 41733684,
+     "builds": 3397000696,
+     "other language servers": 769608404,
+     "web view (WebKit)": 724626000
+    },
+    "procs": 8.0,
+    "ready": null,
+    "runs": 2,
+    "settled": false,
+    "threads": 105.5,
+    "wakeups": 402.08864415681376,
+    "window": 1.0505547494976781,
+    "written": 1136685056.0
+   },
+   "oxide": {
+    "cpu": 1454.0394999999999,
+    "energy": 1808.022,
+    "idle_cpu": 0.0277553194650429,
+    "idle_mem": 952520760.0,
+    "parts": {
+     "app": 696624508,
+     "app helpers": 15983444,
+     "other language servers": 239912808
+    },
+    "peak": 4525719364.0,
+    "peak_parts": {
+     "app": 699966832,
+     "app helpers": 146492488,
+     "builds": 3562720868,
+     "other language servers": 255928876
+    },
+    "procs": 6.0,
+    "ready": 310.08,
+    "ready_mem": 1330279380.0,
+    "runs": 2,
+    "threads": 64.0,
+    "wakeups": 14.41694843036322,
+    "window": 0.6244525624788366,
+    "written": 750168064.0
+   },
+   "xcode": {
+    "cpu": 1241.244,
+    "energy": 1059.6255,
+    "idle_cpu": 0.008293064586544444,
+    "idle_mem": 1076439048.0,
+    "parts": {
+     "app": 658958904,
+     "app helpers": 391944948,
+     "other language servers": 25535196
+    },
+    "peak": 4413149040.0,
+    "peak_parts": {
+     "app": 711502020,
+     "app helpers": 590845616,
+     "builds": 3197193072,
+     "other language servers": 28869700
+    },
+    "procs": 14.0,
+    "ready": 239.72,
+    "ready_mem": 1090603040.0,
+    "runs": 2,
+    "threads": 63.5,
+    "wakeups": 36.558723383848076,
+    "window": 3.3205938750179484,
+    "written": 383727616.0
+   }
+  },
+  "reopen": {
+   "openidea": {
+    "built": 15.25,
+    "cpu": 369.472,
+    "energy": 609.921,
+    "idle_cpu": 0.5421995313023094,
+    "idle_mem": 1207132104,
+    "limit": 600.22,
+    "parts": {
+     "app": 177047880,
+     "app helpers": 7963536,
+     "other language servers": 448055456,
+     "web view (WebKit)": 574065232
+    },
+    "peak": 1583308456,
+    "peak_parts": {
+     "app": 416418144,
+     "app helpers": 12256936,
+     "builds": 473795496,
+     "other language servers": 648907608,
+     "web view (WebKit)": 709741016
+    },
+    "procs": 8,
+    "ready": null,
+    "runs": 1,
+    "settled": false,
+    "threads": 104,
+    "wakeups": 406.37763642450614,
+    "window": 1.0486052080523223,
+    "written": 419319808
+   },
+   "oxide": {
+    "cpu": 29.995,
+    "energy": 54.308,
+    "idle_cpu": 0.025951671631909985,
+    "idle_mem": 835817360,
+    "parts": {
+     "app": 695764360,
+     "app helpers": 15926112,
+     "other language servers": 124126888
+    },
+    "peak": 1057391296,
+    "peak_parts": {
+     "app": 701547912,
+     "app helpers": 17171872,
+     "builds": 252130192,
+     "other language servers": 162023128
+    },
+    "procs": 7,
+    "ready": 12.31,
+    "ready_mem": 924734072,
+    "runs": 1,
+    "threads": 76,
+    "wakeups": 13.30685203574975,
+    "window": 0.2162207500077784,
+    "written": 62324736
+   },
+   "xcode": {
+    "cpu": 53.304,
+    "energy": 200.837,
+    "idle_cpu": 0.04456018518518519,
+    "idle_mem": 974857744,
+    "parts": {
+     "app": 575080944,
+     "app helpers": 385161600,
+     "other language servers": 14615200
+    },
+    "peak": 1044964832,
+    "peak_parts": {
+     "app": 873154696,
+     "app helpers": 416618880,
+     "builds": 111461048,
+     "other language servers": 14795424
+    },
+    "procs": 13,
+    "ready": 17.12,
+    "ready_mem": 1044129248,
+    "runs": 1,
+    "threads": 84,
+    "wakeups": 140.93915343915344,
+    "window": 2.3199038750026375,
+    "written": 10641408
+   }
+  }
+ },
+ "video-vault": {
+  "fresh": {
+   "openidea": {
+    "cpu": 1023.413,
+    "energy": 1532.5725,
+    "idle_cpu": 0.07618917246605736,
+    "idle_mem": 2311210452.0,
+    "parts": {
+     "app": 85526376,
+     "app helpers": 7938984,
+     "rust-analyzer": 1655107940,
+     "web view (WebKit)": 562637152
+    },
+    "peak": 3821210828.0,
+    "peak_parts": {
+     "app": 119728024,
+     "app helpers": 42108344,
+     "builds": 930794756,
+     "cargo / rustc": 2085033016,
+     "rust-analyzer": 2087358400,
+     "web view (WebKit)": 625068300
+    },
+    "procs": 9.0,
+    "ready": 73.865,
+    "ready_mem": 2324112852.0,
+    "runs": 2,
+    "threads": 142.5,
+    "wakeups": 245.098498798497,
+    "window": 1.036959437537007,
+    "written": 324052992.0
+   },
+   "oxide": {
+    "cpu": 30.506999999999998,
+    "energy": 101.22149999999999,
+    "idle_cpu": 0.0261023286053434,
+    "idle_mem": 833174320.0,
+    "parts": {
+     "app": 718529964,
+     "app helpers": 20136812,
+     "other language servers": 94507544
+    },
+    "peak": 4362043828.0,
+    "peak_parts": {
+     "app": 720242092,
+     "app helpers": 100249092,
+     "other language servers": 3588019852
+    },
+    "procs": 5.0,
+    "ready": 7.8,
+    "ready_mem": 1515092964.0,
+    "runs": 2,
+    "threads": 97.5,
+    "wakeups": 24.68800546058514,
+    "window": 0.19352991646155715,
+    "written": 401657856.0
+   },
+   "rustrover": {
+    "cpu": 989.904,
+    "energy": 1712.4009999999998,
+    "idle_cpu": 0.045110656913111655,
+    "idle_mem": 4536864656.0,
+    "parts": {
+     "app": 3641883416,
+     "app helpers": 386845688,
+     "other language servers": 56025688,
+     "rust-analyzer": 83839964,
+     "web view (JCEF)": 368269900
+    },
+    "peak": 6523043288.0,
+    "peak_parts": {
+     "app": 4136508196,
+     "app helpers": 1063384144,
+     "cargo / rustc": 2105800444,
+     "other language servers": 73826940,
+     "rust-analyzer": 83839964,
+     "web view (JCEF)": 864434776
+    },
+    "procs": 15.5,
+    "ready": 70.375,
+    "ready_mem": 5042328136.0,
+    "runs": 2,
+    "threads": 473.5,
+    "wakeups": 129.70705237261015,
+    "window": 0.9674528540344909,
+    "written": 694939648.0
+   }
+  },
+  "reopen": {
+   "openidea": {
+    "cpu": 21.388,
+    "energy": 72.662,
+    "idle_cpu": 0.07928748964374482,
+    "idle_mem": 2320901504,
+    "parts": {
+     "app": 83052416,
+     "app helpers": 7898000,
+     "rust-analyzer": 1701695808,
+     "web view (WebKit)": 528255280
+    },
+    "peak": 2795840944,
+    "peak_parts": {
+     "app": 103614336,
+     "app helpers": 7979920,
+     "cargo / rustc": 96125648,
+     "rust-analyzer": 2133594504,
+     "web view (WebKit)": 641386728
+    },
+    "procs": 9,
+    "ready": 6.24,
+    "ready_mem": 2370545024,
+    "runs": 1,
+    "threads": 179,
+    "wakeups": 247.52278376139188,
+    "window": 1.0470810410333797,
+    "written": 2170880
+   },
+   "oxide": {
+    "cpu": 9.331,
+    "energy": 26.421,
+    "idle_cpu": 0.02508327781479011,
+    "idle_mem": 795840208,
+    "parts": {
+     "app": 722404792,
+     "app helpers": 20529992,
+     "other language servers": 52905424
+    },
+    "peak": 1095537488,
+    "peak_parts": {
+     "app": 725370296,
+     "app helpers": 91113320,
+     "other language servers": 282003016
+    },
+    "procs": 5,
+    "ready": 2.34,
+    "ready_mem": 819793616,
+    "runs": 1,
+    "threads": 107,
+    "wakeups": 24.766822118587605,
+    "window": 0.19762966607231647,
+    "written": 63143936
+   },
+   "rustrover": {
+    "cpu": 84.431,
+    "energy": 259.774,
+    "idle_cpu": 0.07583141257820208,
+    "idle_mem": 3353394448,
+    "parts": {
+     "app": 2602751880,
+     "app helpers": 300583056,
+     "other language servers": 47530584,
+     "web view (JCEF)": 402528928
+    },
+    "peak": 4140549408,
+    "peak_parts": {
+     "app": 3076609928,
+     "app helpers": 325439696,
+     "other language servers": 64553560,
+     "web view (JCEF)": 857971192
+    },
+    "procs": 12,
+    "ready": 9.23,
+    "ready_mem": 4140549408,
+    "runs": 1,
+    "threads": 405,
+    "wakeups": 140.61573921633192,
+    "window": 0.9734348329948261,
+    "written": 344453120
+   }
+  }
+ },
+ "vscode": {
+  "fresh": {
+   "openidea": {
+    "cpu": 44.170500000000004,
+    "energy": 180.13049999999998,
+    "idle_cpu": 0.0867573451067154,
+    "idle_mem": 5604584888.0,
+    "parts": {
+     "app": 191080560,
+     "app helpers": 77927776,
+     "other language servers": 4750231020,
+     "web view (WebKit)": 585345532
+    },
+    "peak": 5707124188.0,
+    "peak_parts": {
+     "app": 251889800,
+     "app helpers": 99717776,
+     "other language servers": 4750231020,
+     "web view (WebKit)": 750062040
+    },
+    "procs": 11.0,
+    "ready": 23.11,
+    "ready_mem": 5707124188.0,
+    "runs": 2,
+    "threads": 159.0,
+    "wakeups": 256.1706358643153,
+    "window": 1.3656741044833325,
+    "written": 39880704.0
+   },
+   "oxide": {
+    "cpu": 24.124,
+    "energy": 96.116,
+    "idle_cpu": 0.03512272453133082,
+    "idle_mem": 4834850348.0,
+    "parts": {
+     "app": 739968500,
+     "app helpers": 104945016,
+     "other language servers": 3989936832
+    },
+    "peak": 4836324896.0,
+    "peak_parts": {
+     "app": 741574132,
+     "app helpers": 160167792,
+     "other language servers": 3989936832
+    },
+    "procs": 8.0,
+    "ready": 8.365,
+    "ready_mem": 4836300320.0,
+    "runs": 2,
+    "threads": 111.0,
+    "wakeups": 23.36515451356563,
+    "window": 1.030659478972666,
+    "written": 22493184.0
+   },
+   "webstorm": {
+    "cpu": 277.24350000000004,
+    "energy": 866.1175000000001,
+    "idle_cpu": 0.09309537285988684,
+    "idle_mem": 5214056052.0,
+    "parts": {
+     "app": 4572912420,
+     "app helpers": 443587156,
+     "web view (JCEF)": 197556476
+    },
+    "peak": 5465314112.0,
+    "peak_parts": {
+     "app": 4608047872,
+     "app helpers": 638909112,
+     "builds": 40996,
+     "other language servers": 264782188,
+     "web view (JCEF)": 665852144
+    },
+    "procs": 13.0,
+    "ready": 41.925,
+    "ready_mem": 5218644232.0,
+    "runs": 2,
+    "threads": 415.5,
+    "wakeups": 147.440830076471,
+    "window": 1.0565832915017381,
+    "written": 290545664.0
+   }
+  },
+  "reopen": {
+   "openidea": {
+    "cpu": 34.951,
+    "energy": 149.158,
+    "idle_cpu": 0.08756837394331181,
+    "idle_mem": 5514325144,
+    "parts": {
+     "app": 136136696,
+     "app helpers": 64525664,
+     "other language servers": 4747920792,
+     "web view (WebKit)": 565741992
+    },
+    "peak": 5642628272,
+    "peak_parts": {
+     "app": 223496208,
+     "app helpers": 90167896,
+     "other language servers": 4747920792,
+     "web view (WebKit)": 720488776
+    },
+    "procs": 11,
+    "ready": 24.07,
+    "ready_mem": 5642579120,
+    "runs": 1,
+    "threads": 150,
+    "wakeups": 255.72683573678106,
+    "window": 1.6756279999390244,
+    "written": 1626112
+   },
+   "oxide": {
+    "cpu": 22.007,
+    "energy": 93.17,
+    "idle_cpu": 0.0350991171081126,
+    "idle_mem": 4782044608,
+    "parts": {
+     "app": 703792568,
+     "app helpers": 93263080,
+     "other language servers": 3984988960
+    },
+    "peak": 4782372288,
+    "peak_parts": {
+     "app": 704120248,
+     "app helpers": 148592352,
+     "other language servers": 3984988960
+    },
+    "procs": 8,
+    "ready": 8.35,
+    "ready_mem": 4782372288,
+    "runs": 1,
+    "threads": 110,
+    "wakeups": 22.788605697151425,
+    "window": 1.0395107499789447,
+    "written": 22376448
+   },
+   "webstorm": {
+    "cpu": 64.599,
+    "energy": 196.044,
+    "idle_cpu": 0.0976844910877895,
+    "idle_mem": 3407987760,
+    "parts": {
+     "app": 2737706528,
+     "app helpers": 474240432,
+     "web view (JCEF)": 196040800
+    },
+    "peak": 3802189440,
+    "peak_parts": {
+     "app": 2801243680,
+     "app helpers": 575201304,
+     "web view (JCEF)": 669128776
+    },
+    "procs": 14,
+    "ready": 34.12,
+    "ready_mem": 3413591088,
+    "runs": 1,
+    "threads": 413,
+    "wakeups": 164.98417457937697,
+    "window": 1.068142457981594,
+    "written": 55238656
+   }
+  }
+ }
+}

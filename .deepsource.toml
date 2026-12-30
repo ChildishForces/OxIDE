@@ -27,6 +27,7 @@ exclude_patterns = [
   "**/*.jpeg",
   "**/*.gif",
   "**/*.webp",
+  "**/*.avif",
   "**/*.mp4",
   "**/*.mov",
   "**/*.ttf",

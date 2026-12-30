@@ -8,6 +8,7 @@ mod ios_app;
 mod merge_command;
 mod notices;
 mod pr_title;
+mod site;
 mod update;
 mod version;
 
@@ -87,6 +88,23 @@ cargo xtask merge-command run|dismiss
     workflow's approvals back. Reads REPO, PR, COMMENT_ID, COMMENT_AUTHOR,
     COMMENT_BODY and COMMENT_CREATED_AT, and GH_TOKEN for `gh api`.
 
+cargo xtask site pack --dmg FILE --rev REV --url URL [--date YYYY-MM-DD]
+                 [--channel NAME] [--out FILE]
+    Pack what the website (site/, ADR 0029) shows of a release (default
+    dist/website-data.tar.gz): the documentation, exported by the OxIDE in
+    the disk image FILE; when each page last changed, as of the commit REV;
+    and the download, its version, size and SHA-256 read from FILE and its
+    address URL. macOS only.
+cargo xtask site fetch [TAG]
+    Put a release's website data (the newest release's, unless TAG names
+    one) into site/, and make the search index and the code's colors from
+    it. Needs `gh`.
+cargo xtask site unpack FILE
+    The same from a file `site pack` made.
+cargo xtask site docs
+    Put this checkout's documentation into site/ instead, to see a change
+    to it on the site before it's released. Builds OxIDE.
+
 cargo xtask version
     Print the workspace's version.
 cargo xtask set-version VERSION
@@ -130,6 +148,7 @@ fn main() -> ExitCode {
         "coverage" => coverage::run(rest),
         "pr-title" => pr_title::run(rest),
         "merge-command" => merge_command::run(rest),
+        "site" => site::run(rest),
         "version" => version::print(),
         "set-version" => version::set(rest),
         "commit-version" => version::commit(rest),

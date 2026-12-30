@@ -1,0 +1,20 @@
+[package]
+name = "oxide-site-content"
+version = "0.0.1"
+edition = "2024"
+publish = false
+description = "The site's content: OxIDE's documentation (what `oxide docs export` writes, rendered to HTML) and the current release"
+
+[dependencies]
+ossido = "0.1.9"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "search-index"
+path = "src/bin/search_index.rs"
+
+[[bin]]
+name = "code-css"
+path = "src/bin/code_css.rs"

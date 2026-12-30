@@ -37,6 +37,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Whether anything outside the website (site/, ADR 0029) changed: it's a
+  # workspace of its own with its own checks (website.yml), so a change to it
+  # alone skips Clippy and the tests. A skipped job passes a required check,
+  # so they're skipped only on a clear "no": if this job fails or can't tell,
+  # they run.
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          # A pull request's base, or what main was before a push.
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          app=true
+          if [ -n "$BASE" ] && git diff --quiet "$BASE...HEAD" -- . ':(exclude)site'; then
+            app=false
+          fi
+          echo "app=$app" | tee -a "$GITHUB_OUTPUT"
+
   fmt:
     name: Formatting
     runs-on: ubuntu-latest
@@ -50,6 +77,8 @@ jobs:
 
   clippy:
     name: Clippy
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: macos-26
     timeout-minutes: 120
     steps:
@@ -72,6 +101,8 @@ jobs:
   # (D-1154); add a `cargo test --workspace --doc` step when it does.
   test:
     name: Tests and coverage
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: macos-26
     timeout-minutes: 150
     permissions:
