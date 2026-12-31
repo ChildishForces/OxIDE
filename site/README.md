@@ -15,6 +15,7 @@ npm run dev
 | `/` | What OxIDE is, a screenshot, highlights, languages, the download | `content/release.json`, the docs' own titles and summaries |
 | `/download` | The build, its SHA-256, installing, the tools to have | `content/release.json` |
 | `/changelog` | What changed in each release | `content/changelog.json`: the notes at the top of each GitHub release, or its pull requests' titles; up to 0.3.14, `src/lib/changelog.ts` |
+| `/benchmarks` | OxIDE beside other IDEs on the same projects | `content/benchmarks.json`, measured by [`tools/ide-bench`](../tools/ide-bench/README.md) |
 | `/docs` | Every page by group, and search | `content/docs.json` |
 | `/docs/<page>` | A page, the sidebar, On this page, previous and next | `content/docs.json` |
 
@@ -103,6 +104,8 @@ the shared pieces in `src/components/ui.tsx`. Change them together.
   page, and a page's body (its links go through the router).
 - `public/screenshots/home/`: the home page's recordings and pull request, made from the docs'
   pictures. Run `scripts/home-media.sh` after `npm run content` to bring them up to date (it needs ffmpeg).
+  A video is always a `.film`: a still, with the video fading in over it once it has a frame to
+  show (`src/lib/film.ts`), as a `poster` goes blank first.
   `phone.jpg` is the iPhone app in the simulator, paired with OxIDE's `fake-mac` example
   (`crates/oxide-companion`), its first session rewritten; it's retaken by hand.
 - `public/brand/`, `public/screenshots/`: OxIDE's icon and the home page's

@@ -127,7 +127,8 @@ const BenchmarksPage: OssidoPage<"/benchmarks"> = () => {
         language servers and the builds they ran.
       </p>
       <p className="type-caption mt-4 text-ox-muted">
-        Measured with OxIDE {VERSIONS.oxide} in December 2026.
+        Measured in December 2026: OxIDE {VERSIONS.oxide} on the 30th, the others on the
+        7th.
       </p>
 
       <div className="mt-16">
@@ -157,7 +158,7 @@ const BenchmarksPage: OssidoPage<"/benchmarks"> = () => {
 
       <Question
         title="How long until I can work?"
-        lead="Every window was on screen in about a second. Ready means more: the project loaded, its code analysed, and the IDE quiet again."
+        lead="Every window was on screen within a few seconds, and most in about one. Ready means more: the project loaded, its code analysed, and the IDE quiet again."
       >
         <Chart
           title="OxIDE was ready first everywhere but Vapor's first open, where Xcode was"
@@ -306,8 +307,7 @@ const BenchmarksPage: OssidoPage<"/benchmarks"> = () => {
               {whole(Math.max(...wakeups))} wake-ups a second. With ossido open
               it used about{" "}
               {(fresh("ossido", "oxide").idle_cpu * 100).toFixed(0)} % of one
-              core; RustRover and OpenIDEA used one and a half to three times
-              that.
+              core; RustRover and OpenIDEA used about three times that.
             </p>
           </Note>
           <Note title="What's left running">
@@ -491,10 +491,11 @@ const BenchmarksPage: OssidoPage<"/benchmarks"> = () => {
             </li>
             <li>
               Each IDE opened each project once to warm up, then twice from a
-              fresh copy at a new path and once more reopening, taking turns so
-              none had a quieter machine. One file was opened in each. OxIDE's
-              Rust runs were taken again the same evening, once Rust Glancer
-              became its Rust server.
+              fresh copy at a new path and once more reopening, with one file
+              opened in each. They first took turns, so none had a quieter
+              machine. When OxIDE {VERSIONS.oxide} came out we ran it again by
+              itself, on the same Mac and the same revisions of the projects,
+              without its phone companion.
             </li>
             <li>
               Every process counted: the IDE's own, everything it started, and

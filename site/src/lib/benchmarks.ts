@@ -1,8 +1,8 @@
 import data from '../../content/benchmarks.json';
 
 /**
- * The benchmarks' numbers: medians from content/benchmarks.json, measured on
- * one Mac (see the benchmarks page's "How we measured"). Every IDE is counted
+ * The benchmarks' numbers: medians from content/benchmarks.json, measured by
+ * OxIDE's tools/ide-bench on one Mac (see the benchmarks page's "How we measured"). Every IDE is counted
  * with everything it starts: its helpers, its web view, its language servers
  * and the builds they run.
  */
@@ -20,7 +20,7 @@ export const NAMES: Record<Ide, string> = {
   openidea: 'OpenIDEA',
 };
 export const VERSIONS: Record<Ide, string> = {
-  oxide: '0.2.0',
+  oxide: '0.3.16',
   rustrover: '2026.3.1',
   xcode: '27.2',
   pycharm: '2026.2.3',
@@ -29,7 +29,7 @@ export const VERSIONS: Record<Ide, string> = {
 };
 /** As the Finder counts the app bundle. (Xcode's platforms install apart from it, so it isn't compared.) */
 export const INSTALLED: Partial<Record<Ide, number>> = {
-  oxide: 173 * 2 ** 20,
+  oxide: 203 * 2 ** 20,
   rustrover: 3.7 * 2 ** 30,
   pycharm: 3.4 * 2 ** 30,
   webstorm: 2.9 * 2 ** 30,

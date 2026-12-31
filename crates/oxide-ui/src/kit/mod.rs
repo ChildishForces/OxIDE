@@ -12,6 +12,7 @@
 //! - Accessibility nodes are derived from widgets, 1:1.
 
 pub mod action;
+pub mod caret;
 pub mod focus;
 pub mod glass;
 pub mod menu;
@@ -29,6 +30,7 @@ pub use action::{
     Action, ActionInfo, ActionRegistry, Keymap, Keystroke, MouseShortcut, Resolved, Shortcut,
     actions,
 };
+pub use caret::Blink;
 pub use menu::{Menu, MenuBar, MenuItem, MenuRole, SystemItem};
 pub use native::{NativeLayer, PlacedLayer};
 pub use secondary::{SecondaryWindow, WinId, WindowFrame, WindowRequest, WindowSpec, WindowStyle};
@@ -36,7 +38,7 @@ pub use taffy;
 pub use tree::WidgetTree;
 pub use window::{KitWindow, WindowDelegate};
 
-use oxide_render::{Rect, Scene, TextSystem};
+use oxide_render::{Color, Quad, Rect, Scene, TextSystem};
 use winit::event::{Ime, KeyEvent, MouseButton};
 use winit::keyboard::ModifiersState;
 
@@ -536,6 +538,7 @@ pub struct DrawCx<'a> {
     pub(crate) id: WidgetId,
     pub(crate) timers: &'a mut Vec<(Instant, WidgetId)>,
     pub(crate) rect_timers: &'a mut Vec<(Instant, Rect)>,
+    pub(crate) carets: &'a mut Vec<caret::Caret>,
     pub(crate) child_frames: Vec<Rect>,
     /// Asked to be measured again (`set_needs_measure`).
     pub(crate) remeasure: bool,
@@ -580,7 +583,44 @@ impl DrawCx<'_> {
         }
     }
 
-    /// Redraw just `rect` (logical px) at `at`, e.g. only the caret.
+    /// Draw a caret: a bar of `color` at `rect` (logical px, put on whole
+    /// device pixels), blinking if `blink` says so. Its phases repaint only
+    /// it, and once the window is at rest the compositor shows it instead
+    /// (ADR 0030), so call this whenever it's drawn, in either phase.
+    /// Draw a frame around it before it, not after: what's drawn over a
+    /// caret keeps it from the compositor.
+    ///
+    /// It's above the text drawn so far, as the compositor's is, so draw it
+    /// after all the text beside it: quads drawn later cover that text.
+    pub fn caret(&mut self, rect: Rect, color: Color, blink: Option<Blink>) {
+        let bar = caret::snap(rect, self.scale);
+        self.scene.above_text();
+        let Some(blink) = blink else {
+            self.scene.quad(Quad::fill(bar, color));
+            return;
+        };
+        let now = Instant::now();
+        let on = blink.on(now);
+        if on {
+            self.scene.quad(Quad::fill(bar, color));
+        }
+        let shown = self.scene.current_clip().intersect(&bar);
+        // A popup drawn in a window of its own has an origin.
+        let here = self.scene.origin() == (0.0, 0.0);
+        self.carets.retain(|c| c.rect != bar);
+        self.carets.push(caret::Caret {
+            rect: bar,
+            shown,
+            color,
+            blink,
+            next: blink.next(now),
+            on,
+            mark: self.scene.mark().filter(|_| here),
+            fresh: true,
+        });
+    }
+
+    /// Redraw just `rect` (logical px) at `at`.
     pub fn set_needs_display_in_at(&mut self, rect: Rect, at: Instant) {
         if !self.rect_timers.contains(&(at, rect)) {
             self.rect_timers.push((at, rect));

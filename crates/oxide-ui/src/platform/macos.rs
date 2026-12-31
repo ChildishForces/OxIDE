@@ -41,6 +41,7 @@ fn window_key(w: &objc2_app_kit::NSWindow) -> usize {
 pub fn forget_title_bar(window: &winit::window::Window) {
     if let Some(w) = ns_window(window) {
         CONSTRAINTS.with(|c| c.borrow_mut().remove(&window_key(&w)));
+        CARETS.with(|c| c.borrow_mut().remove(&window_key(&w)));
     }
 }
 
@@ -1071,6 +1072,102 @@ pub fn sync_native_layers(window: &winit::window::Window, layers: &[crate::kit::
                 tx: 0.0,
                 ty: 0.0,
             });
+        }
+    });
+    CATransaction::commit();
+}
+
+// MARK: The caret at rest (ADR 0030)
+
+pub fn native_caret_supported() -> bool {
+    true
+}
+
+thread_local! {
+    /// Each window's caret layers, by its `NSWindow`.
+    static CARETS: std::cell::RefCell<
+        std::collections::HashMap<usize, Vec<objc2::rc::Retained<objc2_quartz_core::CALayer>>>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Show `caret` over `window`'s content (its place in window px), hidden
+/// in its off phase, or none. No frame of ours: Core Animation moves its
+/// own layers.
+pub fn sync_caret(window: &winit::window::Window, caret: Option<&crate::kit::caret::NativeCaret>) {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSColor, NSView};
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use objc2_quartz_core::{CALayer, CATransaction};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: winit's NSView for this window, alive while the window is.
+    let view: &NSView = unsafe { h.ns_view.cast().as_ref() };
+    let Some(ns_window) = view.window() else {
+        return;
+    };
+    // SAFETY: `-[NSView layer]`, the view's backing layer.
+    let root: Option<Retained<CALayer>> = unsafe { msg_send![view, layer] };
+    let Some(root) = root else { return };
+    let key = window_key(&ns_window);
+
+    let Some(caret) = caret else {
+        // In the event loop's own transaction, not one that lands now: the
+        // frame with our caret is presented in it too.
+        CATransaction::setDisableActions(true);
+        for l in CARETS
+            .with(|c| c.borrow_mut().remove(&key))
+            .unwrap_or_default()
+        {
+            l.removeFromSuperlayer();
+        }
+        return;
+    };
+
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    CARETS.with(|all| {
+        let mut all = all.borrow_mut();
+        let layers = all.entry(key).or_default();
+        while layers.len() > caret.carets.len() {
+            if let Some(l) = layers.pop() {
+                l.removeFromSuperlayer();
+            }
+        }
+        while layers.len() < caret.carets.len() {
+            let l = CALayer::new();
+            root.addSublayer(&l);
+            layers.push(l);
+        }
+        let height = root.bounds().size.height;
+        let flipped = root.contentsAreFlipped();
+        // Our frames have no color space of their own, so they're shown in
+        // the window's: the same numbers there give the same color.
+        let space = ns_window.colorSpace();
+        for (l, (r, c)) in layers.iter().zip(&caret.carets) {
+            let r = crate::zoom::rect_to_os(*r);
+            let (x, y, w, h) = (r.x as f64, r.y as f64, r.w as f64, r.h as f64);
+            let y = if flipped { y } else { height - y - h };
+            l.setFrame(CGRect::new(CGPoint::new(x, y), CGSize::new(w, h)));
+            if let Some(space) = &space {
+                let parts = [c.r as f64, c.g as f64, c.b as f64, c.a as f64];
+                // SAFETY: four components, as an RGB space with alpha has.
+                let color = unsafe {
+                    NSColor::colorWithColorSpace_components_count(
+                        space,
+                        std::ptr::NonNull::from(&parts).cast(),
+                        4,
+                    )
+                };
+                l.setBackgroundColor(Some(&color.CGColor()));
+            }
+            l.setHidden(!caret.on);
         }
     });
     CATransaction::commit();

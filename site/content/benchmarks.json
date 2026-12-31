@@ -29,29 +29,29 @@
     "written": 18995200.0
    },
    "oxide": {
-    "cpu": 8.8245,
-    "energy": 30.256999999999998,
-    "idle_cpu": 0.026807997433071763,
-    "idle_mem": 1157561096.0,
+    "cpu": 8.431000000000001,
+    "energy": 28.067500000000003,
+    "idle_cpu": 0.023931289447777823,
+    "idle_mem": 1224218704.0,
     "parts": {
-     "app": 722904540,
-     "app helpers": 22512504,
-     "other language servers": 412144052
+     "app": 790996444,
+     "app helpers": 20579096,
+     "other language servers": 412643164
     },
-    "peak": 1161083656.0,
+    "peak": 1233328208.0,
     "peak_parts": {
-     "app": 749700512,
-     "app helpers": 24093560,
-     "other language servers": 412144052
+     "app": 824370628,
+     "app helpers": 21709604,
+     "other language servers": 412643164
     },
     "procs": 5.0,
-    "ready": 3.0599999999999996,
-    "ready_mem": 1161001712.0,
+    "ready": 2.545,
+    "ready_mem": 1213821364.0,
     "runs": 2,
-    "threads": 89.0,
-    "wakeups": 14.280992683043927,
-    "window": 1.0539666249533184,
-    "written": 8208384.0
+    "threads": 92.5,
+    "wakeups": 14.451675026904184,
+    "window": 0.9933250414323993,
+    "written": 9181184.0
    },
    "pycharm": {
     "cpu": 162.266,
@@ -106,29 +106,29 @@
     "written": 3690496
    },
    "oxide": {
-    "cpu": 7.955,
-    "energy": 28.332,
-    "idle_cpu": 0.027576462765957457,
-    "idle_mem": 1205009448,
+    "cpu": 7.921,
+    "energy": 29.116,
+    "idle_cpu": 0.02421823020625415,
+    "idle_mem": 1273510688,
     "parts": {
-     "app": 764806584,
-     "app helpers": 19874680,
-     "other language servers": 420328184
+     "app": 838190568,
+     "app helpers": 17072920,
+     "other language servers": 418247200
     },
-    "peak": 1207991336,
+    "peak": 1281145656,
     "peak_parts": {
-     "app": 767215032,
-     "app helpers": 20792184,
-     "other language servers": 420328184
+     "app": 846202344,
+     "app helpers": 17662768,
+     "other language servers": 418247200
     },
     "procs": 5,
-    "ready": 3.06,
-    "ready_mem": 1207794680,
+    "ready": 2.95,
+    "ready_mem": 1281145632,
     "runs": 1,
-    "threads": 89,
-    "wakeups": 14.178856382978722,
-    "window": 1.0590277500450611,
-    "written": 8081408
+    "threads": 90,
+    "wakeups": 14.404524284763804,
+    "window": 0.9939385420875624,
+    "written": 8069120
    },
    "pycharm": {
     "cpu": 91.369,
@@ -186,30 +186,30 @@
     "written": 130711552.0
    },
    "oxide": {
-    "cpu": 22.593,
-    "energy": 81.0225,
-    "idle_cpu": 0.02856182852433111,
-    "idle_mem": 815282296.0,
+    "cpu": 19.408,
+    "energy": 63.320499999999996,
+    "idle_cpu": 0.024070480694794463,
+    "idle_mem": 881768220.0,
     "parts": {
-     "app": 714057168,
-     "app helpers": 19309420,
-     "other language servers": 81915708
+     "app": 784311736,
+     "app helpers": 16663344,
+     "other language servers": 80793140
     },
-    "peak": 3652230716.0,
+    "peak": 3855031628.0,
     "peak_parts": {
-     "app": 716375480,
-     "app helpers": 19981188,
-     "cargo / rustc": 29819480,
-     "other language servers": 2918544640
+     "app": 792479160,
+     "app helpers": 17539888,
+     "cargo / rustc": 30081672,
+     "other language servers": 3046749284
     },
     "procs": 5.0,
-    "ready": 6.075,
-    "ready_mem": 1117116692.0,
+    "ready": 6.79,
+    "ready_mem": 1185568708.0,
     "runs": 2,
-    "threads": 100.0,
-    "wakeups": 24.859532131945418,
-    "window": 0.9696624374482781,
-    "written": 315707392.0
+    "threads": 99.5,
+    "wakeups": 24.84227335877037,
+    "window": 0.9990184580674395,
+    "written": 328044544.0
    },
    "rustrover": {
     "cpu": 165.1815,
@@ -270,30 +270,30 @@
     "written": 1798144
    },
    "oxide": {
-    "cpu": 6.755,
-    "energy": 20.129,
-    "idle_cpu": 0.027191235059760954,
-    "idle_mem": 781389424,
+    "cpu": 5.73,
+    "energy": 14.789,
+    "idle_cpu": 0.026027397260273973,
+    "idle_mem": 838733280,
     "parts": {
-     "app": 716932512,
-     "app helpers": 17957728,
-     "other language servers": 46499184
+     "app": 777913760,
+     "app helpers": 15123248,
+     "other language servers": 45696272
     },
-    "peak": 983847256,
+    "peak": 1014272104,
     "peak_parts": {
-     "app": 720979360,
-     "app helpers": 18498376,
-     "cargo / rustc": 30622296,
-     "other language servers": 214025752
+     "app": 794559904,
+     "app helpers": 15647512,
+     "cargo / rustc": 29508232,
+     "other language servers": 174966056
     },
     "procs": 5,
-    "ready": 2.2,
-    "ready_mem": 794480240,
+    "ready": 2.19,
+    "ready_mem": 871337416,
     "runs": 1,
-    "threads": 107,
-    "wakeups": 24.95019920318725,
-    "window": 0.9938468750333413,
-    "written": 54661120
+    "threads": 109,
+    "wakeups": 29.938933817461628,
+    "window": 0.9990372089669108,
+    "written": 54542336
    },
    "rustrover": {
     "cpu": 94.279,
@@ -357,30 +357,30 @@
     "written": 1136685056.0
    },
    "oxide": {
-    "cpu": 1454.0394999999999,
-    "energy": 1808.022,
-    "idle_cpu": 0.0277553194650429,
-    "idle_mem": 952520760.0,
+    "cpu": 1500.5705,
+    "energy": 1889.738,
+    "idle_cpu": 0.025109498696654048,
+    "idle_mem": 1021775988.0,
     "parts": {
-     "app": 696624508,
-     "app helpers": 15983444,
-     "other language servers": 239912808
+     "app": 774972880,
+     "app helpers": 15352624,
+     "other language servers": 231450484
     },
-    "peak": 4525719364.0,
+    "peak": 4615164320.0,
     "peak_parts": {
-     "app": 699966832,
-     "app helpers": 146492488,
-     "builds": 3562720868,
-     "other language servers": 255928876
+     "app": 779249092,
+     "app helpers": 207300060,
+     "builds": 3598614852,
+     "other language servers": 240773148
     },
     "procs": 6.0,
-    "ready": 310.08,
-    "ready_mem": 1330279380.0,
+    "ready": 302.725,
+    "ready_mem": 1387107284.0,
     "runs": 2,
-    "threads": 64.0,
-    "wakeups": 14.41694843036322,
-    "window": 0.6244525624788366,
-    "written": 750168064.0
+    "threads": 67.0,
+    "wakeups": 12.820870385784147,
+    "window": 1.008581020461861,
+    "written": 659642368.0
    },
    "xcode": {
     "cpu": 1241.244,
@@ -441,30 +441,30 @@
     "written": 419319808
    },
    "oxide": {
-    "cpu": 29.995,
-    "energy": 54.308,
-    "idle_cpu": 0.025951671631909985,
-    "idle_mem": 835817360,
+    "cpu": 30.229,
+    "energy": 55.662,
+    "idle_cpu": 0.023803235391218223,
+    "idle_mem": 916819784,
     "parts": {
-     "app": 695764360,
-     "app helpers": 15926112,
-     "other language servers": 124126888
+     "app": 767755656,
+     "app helpers": 15942424,
+     "other language servers": 133121704
     },
-    "peak": 1057391296,
+    "peak": 1122687936,
     "peak_parts": {
-     "app": 701547912,
-     "app helpers": 17171872,
-     "builds": 252130192,
-     "other language servers": 162023128
+     "app": 776717704,
+     "app helpers": 16483144,
+     "builds": 237884888,
+     "other language servers": 164120280
     },
-    "procs": 7,
-    "ready": 12.31,
-    "ready_mem": 924734072,
+    "procs": 6,
+    "ready": 13.35,
+    "ready_mem": 1009570400,
     "runs": 1,
-    "threads": 76,
-    "wakeups": 13.30685203574975,
-    "window": 0.2162207500077784,
-    "written": 62324736
+    "threads": 87,
+    "wakeups": 13.700891383294815,
+    "window": 0.9989984160056338,
+    "written": 62820352
    },
    "xcode": {
     "cpu": 53.304,
@@ -526,29 +526,31 @@
     "written": 324052992.0
    },
    "oxide": {
-    "cpu": 30.506999999999998,
-    "energy": 101.22149999999999,
-    "idle_cpu": 0.0261023286053434,
-    "idle_mem": 833174320.0,
+    "cpu": 26.8305,
+    "energy": 89.02250000000001,
+    "idle_cpu": 0.02585666584863429,
+    "idle_mem": 894834988.0,
     "parts": {
-     "app": 718529964,
-     "app helpers": 20136812,
-     "other language servers": 94507544
+     "app": 787187176,
+     "app helpers": 15729456,
+     "other language servers": 91918356
     },
-    "peak": 4362043828.0,
+    "peak": 4385021800.0,
     "peak_parts": {
-     "app": 720242092,
-     "app helpers": 100249092,
-     "other language servers": 3588019852
+     "app": 795575784,
+     "app helpers": 84813672,
+     "builds": 21144536,
+     "cargo / rustc": 29868692,
+     "other language servers": 3573323332
     },
     "procs": 5.0,
-    "ready": 7.8,
-    "ready_mem": 1515092964.0,
+    "ready": 7.91,
+    "ready_mem": 1579776648.0,
     "runs": 2,
-    "threads": 97.5,
-    "wakeups": 24.68800546058514,
-    "window": 0.19352991646155715,
-    "written": 401657856.0
+    "threads": 102.5,
+    "wakeups": 25.234403468457415,
+    "window": 0.9879663754836656,
+    "written": 396363776.0
    },
    "rustrover": {
     "cpu": 989.904,
@@ -611,29 +613,31 @@
     "written": 2170880
    },
    "oxide": {
-    "cpu": 9.331,
-    "energy": 26.421,
-    "idle_cpu": 0.02508327781479011,
-    "idle_mem": 795840208,
+    "cpu": 8.329,
+    "energy": 24.524,
+    "idle_cpu": 0.025448803191489372,
+    "idle_mem": 857083384,
     "parts": {
-     "app": 722404792,
-     "app helpers": 20529992,
-     "other language servers": 52905424
+     "app": 787400120,
+     "app helpers": 15811376,
+     "other language servers": 53871888
     },
-    "peak": 1095537488,
+    "peak": 977276984,
     "peak_parts": {
-     "app": 725370296,
-     "app helpers": 91113320,
-     "other language servers": 282003016
+     "app": 795297208,
+     "app helpers": 85083984,
+     "builds": 83871784,
+     "cargo / rustc": 29573768,
+     "other language servers": 139232480
     },
     "procs": 5,
-    "ready": 2.34,
-    "ready_mem": 819793616,
+    "ready": 2.93,
+    "ready_mem": 877514232,
     "runs": 1,
-    "threads": 107,
-    "wakeups": 24.766822118587605,
-    "window": 0.19762966607231647,
-    "written": 63143936
+    "threads": 108,
+    "wakeups": 25.049867021276597,
+    "window": 0.9914022498996928,
+    "written": 63447040
    },
    "rustrover": {
     "cpu": 84.431,
@@ -694,29 +698,29 @@
     "written": 39880704.0
    },
    "oxide": {
-    "cpu": 24.124,
-    "energy": 96.116,
-    "idle_cpu": 0.03512272453133082,
-    "idle_mem": 4834850348.0,
+    "cpu": 20.599,
+    "energy": 87.2505,
+    "idle_cpu": 0.03229476135272187,
+    "idle_mem": 4889080968.0,
     "parts": {
-     "app": 739968500,
-     "app helpers": 104945016,
-     "other language servers": 3989936832
+     "app": 811959784,
+     "app helpers": 89150672,
+     "other language servers": 3987970512
     },
-    "peak": 4836324896.0,
+    "peak": 4901565576.0,
     "peak_parts": {
-     "app": 741574132,
-     "app helpers": 160167792,
-     "other language servers": 3989936832
+     "app": 854926824,
+     "app helpers": 146093744,
+     "other language servers": 3987978704
     },
     "procs": 8.0,
-    "ready": 8.365,
-    "ready_mem": 4836300320.0,
+    "ready": 8.035,
+    "ready_mem": 4829931068.0,
     "runs": 2,
-    "threads": 111.0,
-    "wakeups": 23.36515451356563,
-    "window": 1.030659478972666,
-    "written": 22493184.0
+    "threads": 113.0,
+    "wakeups": 23.030846733026262,
+    "window": 0.9887936245067976,
+    "written": 23715840.0
    },
    "webstorm": {
     "cpu": 277.24350000000004,
@@ -775,29 +779,29 @@
     "written": 1626112
    },
    "oxide": {
-    "cpu": 22.007,
-    "energy": 93.17,
-    "idle_cpu": 0.0350991171081126,
-    "idle_mem": 4782044608,
+    "cpu": 22.282,
+    "energy": 93.159,
+    "idle_cpu": 0.03151815181518152,
+    "idle_mem": 4948686920,
     "parts": {
-     "app": 703792568,
-     "app helpers": 93263080,
-     "other language servers": 3984988960
+     "app": 870630912,
+     "app helpers": 88184112,
+     "other language servers": 3989871896
     },
-    "peak": 4782372288,
+    "peak": 4962891872,
     "peak_parts": {
-     "app": 704120248,
-     "app helpers": 148592352,
-     "other language servers": 3984988960
+     "app": 884639232,
+     "app helpers": 142104336,
+     "other language servers": 3989871896
     },
     "procs": 8,
-    "ready": 8.35,
-    "ready_mem": 4782372288,
+    "ready": 8.14,
+    "ready_mem": 4933269600,
     "runs": 1,
-    "threads": 110,
-    "wakeups": 22.788605697151425,
-    "window": 1.0395107499789447,
-    "written": 22376448
+    "threads": 113,
+    "wakeups": 22.93729372937294,
+    "window": 1.0020469999872148,
+    "written": 22601728
    },
    "webstorm": {
     "cpu": 64.599,

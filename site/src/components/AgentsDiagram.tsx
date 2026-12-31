@@ -143,6 +143,8 @@ export function AgentsDiagram(): JSX.Element {
       const hub = at(hubNode);
       const agents = [...el.querySelectorAll('[data-node="agent"]')].map(at);
       const tools = [...el.querySelectorAll<HTMLElement>('[data-node="tool"]')].filter((t) => t.offsetWidth > 0).map(at);
+      // Hidden, as the page is while the next one loads: nothing to join.
+      if (agents.length === 0 || tools.length === 0) return;
       const agentRows = rowsOf(agents);
       const toolRows = rowsOf(tools);
       // The channels: the shared runs above and below OxIDE that the routes join.

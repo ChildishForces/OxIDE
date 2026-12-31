@@ -8150,6 +8150,7 @@ impl Widget for EditorView {
             .collect();
         let primary = self.buffer.caret();
         let mut extra_carets: Vec<Rect> = Vec::new();
+        let mut primary_caret: Option<Rect> = None;
         let now = Instant::now();
         let mut arriving_rows: Vec<ArrivingRow> = Vec::new();
         // The rows in view and the lines on them (folds skip lines, D-212).
@@ -8213,6 +8214,9 @@ impl Widget for EditorView {
             }
         }
         let text_clip = self.text_rect();
+        let blink = self
+            .caret_blink
+            .then(|| oxide_ui::kit::Blink::new(self.blink_epoch, BLINK));
         self.diag_hitboxes.clear();
         // Folds (D-212): the collapsed ones' first lines (and last), and
         // the blocks that can fold starting in view (their markers show
@@ -9322,23 +9326,7 @@ impl Widget for EditorView {
                     cxp += (vc - caret_col) as f32 * self.char_w;
                 }
                 self.caret_rect = Rect::new(cxp, y + 2.0, 2.0, self.line_h - 4.0);
-                // Blink while focused: each phase change repaints only the
-                // caret rectangle.
-                if focused && !self.caret_blink {
-                    cx.scene
-                        .quad(Quad::fill(self.caret_rect, theme::CARET.get()));
-                } else if focused {
-                    let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
-                    if phase.is_multiple_of(2) {
-                        cx.scene
-                            .quad(Quad::fill(self.caret_rect, theme::CARET.get()));
-                    }
-                    let r = self.caret_rect;
-                    cx.set_needs_display_in_at(
-                        Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0),
-                        self.blink_epoch + BLINK * (phase as u32 + 1),
-                    );
-                }
+                primary_caret = Some(self.caret_rect);
             }
             // The other carets on this line, blinking with the primary.
             for c in carets.iter().filter(|c| c.head != primary) {
@@ -9360,19 +9348,12 @@ impl Widget for EditorView {
             cx.scene.pop_clip();
         }
         if focused {
-            let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
-            let on = !self.caret_blink || phase.is_multiple_of(2);
             cx.scene.push_clip(text_clip);
-            for r in &extra_carets {
-                if on {
-                    cx.scene.quad(Quad::fill(*r, theme::CARET.get()));
-                }
-                if self.caret_blink {
-                    cx.set_needs_display_in_at(
-                        Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0),
-                        self.blink_epoch + BLINK * (phase as u32 + 1),
-                    );
-                }
+            // After every row, so they're above the text (and later rows'
+            // backgrounds aren't). Each phase change repaints only the
+            // carets, and at rest nothing (ADR 0030).
+            for r in primary_caret.iter().chain(&extra_carets) {
+                cx.caret(*r, theme::CARET.get(), blink);
             }
             cx.scene.pop_clip();
         }

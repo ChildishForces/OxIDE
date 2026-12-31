@@ -152,6 +152,8 @@ pub struct WidgetTree {
     full_redraw: bool,
     pub(crate) timers: Vec<(Instant, WidgetId)>,
     rect_timers: Vec<(Instant, Rect)>,
+    /// Blinking carets, and whether the compositor shows them (ADR 0030).
+    pub(super) carets: super::caret::Carets,
     /// Pixel moves to apply to the back buffer before this frame's damage.
     blits: Vec<Blit>,
     /// Popups above the main tree, bottom to top.
@@ -424,6 +426,7 @@ impl WidgetTree {
             full_redraw: true,
             timers: Vec::new(),
             rect_timers: Vec::new(),
+            carets: Default::default(),
             blits: Vec::new(),
             overlays: Vec::new(),
             closing: Vec::new(),
@@ -858,6 +861,53 @@ impl WidgetTree {
         if rect.w <= 0.0 || rect.h <= 0.0 {
             return;
         }
+        self.caret_back();
+        self.push_damage(rect);
+    }
+
+    /// Something in the window changes: the caret is drawn here again
+    /// (ADR 0030), and before the change, so its place is still right.
+    fn caret_back(&mut self) {
+        self.carets.changed = true;
+        if let Some(n) = self.carets.native.take() {
+            for (r, _) in n.carets {
+                self.push_damage(r);
+            }
+        }
+    }
+
+    /// The carets the compositor should show now, once a window that's
+    /// seen has allowed it.
+    pub(crate) fn sync_native_caret(&mut self) {
+        if self.carets.native != self.carets.applied
+            && let Some(w) = &self.window
+        {
+            if crate::host::trace_frames()
+                && self.carets.native.is_some() != self.carets.applied.is_some()
+            {
+                let to = self
+                    .carets
+                    .native
+                    .as_ref()
+                    .map_or("us", |_| "the compositor");
+                eprintln!("caret: to {to}");
+            }
+            crate::platform::sync_caret(w, self.carets.native.as_ref());
+            self.carets.taken_back = self.carets.native.is_none();
+            self.carets.applied = self.carets.native.clone();
+        }
+    }
+
+    /// Whether the frame just painted took the caret back (once).
+    pub(crate) fn caret_taken_back(&mut self) -> bool {
+        std::mem::take(&mut self.carets.taken_back)
+    }
+
+    pub(crate) fn allow_native_caret(&mut self) {
+        self.carets.allowed = super::caret::supported();
+    }
+
+    fn push_damage(&mut self, rect: Rect) {
         // Merge with every rect it overlaps (repeatedly, since the merged
         // rect may now overlap others).
         let mut rect = rect;
@@ -1817,6 +1867,7 @@ impl WidgetTree {
         if dx == 0.0 && dy == 0.0 {
             return;
         }
+        self.caret_back();
         if self.full_redraw || dx.abs() >= rect.w || dy.abs() >= rect.h {
             self.invalidate(rect);
             return;
@@ -1892,10 +1943,8 @@ impl WidgetTree {
     pub fn next_timer(&self) -> Option<Instant> {
         let a = self.timers.iter().map(|t| t.0).min();
         let b = self.rect_timers.iter().map(|t| t.0).min();
-        match (a, b) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let c = self.carets.next(Instant::now());
+        [a, b, c].into_iter().flatten().min()
     }
 
     // ── Layout ──────────────────────────────────────────────────────────
@@ -3302,6 +3351,9 @@ impl WidgetTree {
         for (_, r) in due {
             self.invalidate(r);
         }
+        for r in self.carets.due(now) {
+            self.push_damage(r);
+        }
         self.show_due_tooltip();
         self.show_due_expansion();
         for id in self.animating.clone() {
@@ -3321,7 +3373,15 @@ impl WidgetTree {
     /// drawn: `None` = the whole window; `Some(rects)` = only those rects
     /// (logical px; empty = nothing changed, so no frame is needed).
     pub fn paint(&mut self, scene: &mut Scene, text: &mut TextSystem) -> Option<Vec<Rect>> {
+        if self.full_redraw {
+            self.caret_back();
+        }
+        let only_carets = !std::mem::take(&mut self.carets.changed);
+        let drawing = self.has_damage();
         let regions = self.paint_damage(scene, text);
+        if drawing {
+            self.carets.after_frame(Instant::now(), only_carets, scene);
+        }
         // After drawing: many widgets place their links as they draw.
         if self.mouse.is_some() && regions.as_ref().is_none_or(|r| !r.is_empty()) {
             self.refresh_cursor();
@@ -3471,6 +3531,7 @@ impl WidgetTree {
             scene.push_group(area, c.opacity, c.offset);
         }
         let child_frames = self.child_frames(id);
+        let mut carets = std::mem::take(&mut self.carets.drawn);
         let mut cx = DrawCx {
             scene,
             text,
@@ -3482,12 +3543,14 @@ impl WidgetTree {
             id,
             timers,
             rect_timers,
+            carets: &mut carets,
             child_frames,
             remeasure: false,
         };
         let started = crate::host::trace_stalls().then(std::time::Instant::now);
         widget.draw(&mut cx);
         let remeasure = cx.remeasure;
+        self.carets.drawn = carets;
         if let Some(t) = started {
             let ms = t.elapsed().as_secs_f32() * 1000.0;
             if ms > SLOW_DRAW_MS {
@@ -3513,6 +3576,7 @@ impl WidgetTree {
         // Above the children (overlay scrollbars).
         if let Some(mut widget) = self.node_mut(id).and_then(|n| n.widget.take()) {
             let child_frames = self.child_frames(id);
+            let mut carets = std::mem::take(&mut self.carets.drawn);
             let mut cx = DrawCx {
                 scene,
                 text,
@@ -3524,10 +3588,12 @@ impl WidgetTree {
                 id,
                 timers,
                 rect_timers,
+                carets: &mut carets,
                 child_frames,
                 remeasure: false,
             };
             widget.draw_over(&mut cx);
+            self.carets.drawn = carets;
             self.node_mut(id).unwrap().widget = Some(widget);
         }
         if composite.is_some() {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type JSX, type KeyboardEvent, type ReactNode } from 'react';
 
 import { AgentsDiagram } from './AgentsDiagram.tsx';
+import { showWhenDrawn } from '../lib/film.ts';
 import { ArtPanel, Chip, CodeChip, MoreLink } from './art.tsx';
 import { Reveal } from './Reveal.tsx';
 
@@ -28,7 +29,7 @@ interface Slide {
   /** The picture on the art, and how it's laid out in it. */
   picture?: ReactNode;
   /** Or a recording of OxIDE (public/screenshots/home, from scripts/home-media.sh). */
-  clip?: string;
+  clip?: { name: string; width: number; height: number };
   body: string;
   links: ReadonlyArray<{ href: string; label: string }>;
 }
@@ -50,14 +51,14 @@ const SLIDES: ReadonlyArray<Slide> = [
   {
     title: 'SwiftUI previews, live',
     art: 'previews',
-    clip: 'swiftui-preview',
+    clip: { name: 'swiftui-preview', width: 1720, height: 1080 },
     body: 'Click the ▶ beside a preview and it renders in the Preview window, rebuilt as you edit, on the device you choose, in light or dark. It works, too: press its buttons and type in its fields.',
     links: [{ href: '/docs/live-preview', label: 'Live previews' }],
   },
   {
     title: 'Shaders, drawn as you type',
     art: 'shaders',
-    clip: 'shader-preview',
+    clip: { name: 'shader-preview', width: 1720, height: 1064 },
     body: 'WGSL, GLSL and Metal files open with the shader drawn live beside them, on a plane or a sphere, its uniforms editable under the picture. WebGL and Three.js shaders too, with their textures.',
     links: [{ href: '/docs/shader-preview', label: 'Shader previews' }],
   },
@@ -190,14 +191,16 @@ const TITLES = SLIDES.map((s) => s.title);
 
 /**
  * A recording of OxIDE, played through once each time its slide comes to
- * the middle, then left on its last frame. Its first frame alone for those
- * who ask for less motion.
+ * the middle, then left on its last frame. Its first frame, a picture under
+ * it, until it has one of its own to show, and alone for those who ask for
+ * less motion.
  */
-function Clip({ name, playing }: { name: string; playing: boolean }): JSX.Element {
+function Clip({ name, width, height, playing }: { name: string; width: number; height: number; playing: boolean }): JSX.Element {
   const video = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const el = video.current;
     if (!el || !playing || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const stopWaiting = showWhenDrawn(el);
     const seen = new IntersectionObserver(
       ([entry]) => {
         if (!entry.isIntersecting) return;
@@ -211,21 +214,23 @@ function Clip({ name, playing }: { name: string; playing: boolean }): JSX.Elemen
     seen.observe(el);
     return () => {
       seen.disconnect();
+      stopWaiting();
       el.pause();
     };
   }, [playing]);
   return (
-    <video
-      ref={video}
-      aria-hidden
-      muted
-      playsInline
-      preload="none"
-      poster={`/screenshots/home/${name}.jpg`}
-      src={`/screenshots/home/${name}.mp4`}
-      // On a phone, its right half: the preview, where the code would be too small to read.
-      className="h-full w-full rounded-snippet object-cover object-right shadow-window ring-1 ring-white/15 sm:h-auto"
-    />
+    // On a phone, its right half: the preview, where the code would be too small to read.
+    <div aria-hidden className="film h-full w-full rounded-snippet shadow-window ring-1 ring-white/15 sm:h-auto">
+      <img
+        src={`/screenshots/home/${name}.jpg`}
+        alt=""
+        width={width}
+        height={height}
+        decoding="async"
+        className="h-full w-full object-cover object-right sm:h-auto"
+      />
+      <video ref={video} muted playsInline preload="none" src={`/screenshots/home/${name}.mp4`} className="object-cover object-right" />
+    </div>
   );
 }
 
@@ -538,7 +543,7 @@ export function Standouts(): JSX.Element {
                     eager={near}
                     className="pointer-events-none flex aspect-[4/5] min-h-[380px] items-center justify-center rounded-panel p-4 sm:aspect-[16/10] sm:min-h-0 sm:p-6 lg:p-12"
                   >
-                    {s.clip ? <Clip name={s.clip} playing={on} /> : s.picture}
+                    {s.clip ? <Clip {...s.clip} playing={on} /> : s.picture}
                   </ArtPanel>
                   <div className="mt-6 grid gap-3 sm:mt-8 sm:gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-10">
                     <h3 className="type-feature text-white">{s.title}</h3>

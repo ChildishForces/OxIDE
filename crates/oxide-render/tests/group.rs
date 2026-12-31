@@ -273,3 +273,36 @@ fn bench_a_group() {
         );
     }
 }
+
+/// A caret (ADR 0030): text drawn before `above_text` doesn't cover what's
+/// drawn after it, as it does within a layer.
+#[test]
+fn a_quad_drawn_above_text_covers_it() {
+    let (gpu, mut text, mut renderer) = setup();
+    let style = TextStyle {
+        family: "Helvetica".into(),
+        size: 40.0,
+        line_height: 1.2,
+        cell_grid: false,
+        weight: 400.0,
+        ligatures: true,
+    };
+    let red = Color::rgba(1.0, 0.0, 0.0, 1.0);
+    let bar = Rect::new(20.0, 10.0, 30.0, 40.0);
+    let mut not_red = |above: bool| {
+        let mut s = Scene::new(1.0);
+        let line = text.shape_line("MMM", &[], Color::rgba(1.0, 1.0, 1.0, 1.0), &style, 1.0);
+        text.paint_line(&mut s, &line, (5.0, 5.0));
+        if above {
+            s.above_text();
+        }
+        s.quad(Quad::fill(bar, red));
+        let rgba = renderer.snapshot(&gpu, &s, &mut text, (W, H), BG);
+        (20..50)
+            .flat_map(|x| (10..50).map(move |y| (x, y)))
+            .filter(|&(x, y)| px(&rgba, x, y) != [255, 0, 0, 255])
+            .count()
+    };
+    assert!(not_red(false) > 0, "glyphs are above a layer's quads");
+    assert_eq!(not_red(true), 0);
+}
