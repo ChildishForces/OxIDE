@@ -589,8 +589,12 @@ impl DrawCx<'_> {
     /// (ADR 0030), so call this whenever it's drawn, in either phase.
     /// Draw a frame around it before it, not after: what's drawn over a
     /// caret keeps it from the compositor.
+    ///
+    /// It's above the text drawn so far, as the compositor's is, so draw it
+    /// after all the text beside it: quads drawn later cover that text.
     pub fn caret(&mut self, rect: Rect, color: Color, blink: Option<Blink>) {
         let bar = caret::snap(rect, self.scale);
+        self.scene.above_text();
         let Some(blink) = blink else {
             self.scene.quad(Quad::fill(bar, color));
             return;

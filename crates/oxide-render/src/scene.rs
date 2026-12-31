@@ -368,6 +368,19 @@ impl Scene {
         });
     }
 
+    /// Draw what follows above the text drawn so far: within a layer, glyphs
+    /// are above every quad, whichever came first. A new layer, unless this
+    /// one has no text yet.
+    pub fn above_text(&mut self) {
+        if self
+            .layers
+            .last()
+            .is_some_and(|l| !l.sprites.is_empty() || !l.color_sprites.is_empty())
+        {
+            self.push_layer();
+        }
+    }
+
     /// Draw what follows, until [`pop_group`](Self::pop_group), as one
     /// image composited at `opacity`, moved by `offset` (logical px), and
     /// shown only within `bounds` (see [`Group`]). Groups nest.

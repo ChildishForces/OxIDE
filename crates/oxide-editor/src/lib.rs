@@ -8150,6 +8150,7 @@ impl Widget for EditorView {
             .collect();
         let primary = self.buffer.caret();
         let mut extra_carets: Vec<Rect> = Vec::new();
+        let mut primary_caret: Option<Rect> = None;
         let now = Instant::now();
         let mut arriving_rows: Vec<ArrivingRow> = Vec::new();
         // The rows in view and the lines on them (folds skip lines, D-212).
@@ -9325,11 +9326,7 @@ impl Widget for EditorView {
                     cxp += (vc - caret_col) as f32 * self.char_w;
                 }
                 self.caret_rect = Rect::new(cxp, y + 2.0, 2.0, self.line_h - 4.0);
-                // Blinks while focused: each phase change repaints only the
-                // caret, and at rest nothing (ADR 0030).
-                if focused {
-                    cx.caret(self.caret_rect, theme::CARET.get(), blink);
-                }
+                primary_caret = Some(self.caret_rect);
             }
             // The other carets on this line, blinking with the primary.
             for c in carets.iter().filter(|c| c.head != primary) {
@@ -9352,7 +9349,10 @@ impl Widget for EditorView {
         }
         if focused {
             cx.scene.push_clip(text_clip);
-            for r in &extra_carets {
+            // After every row, so they're above the text (and later rows'
+            // backgrounds aren't). Each phase change repaints only the
+            // carets, and at rest nothing (ADR 0030).
+            for r in primary_caret.iter().chain(&extra_carets) {
                 cx.caret(*r, theme::CARET.get(), blink);
             }
             cx.scene.pop_clip();
