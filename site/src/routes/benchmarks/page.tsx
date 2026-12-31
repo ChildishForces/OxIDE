@@ -127,7 +127,7 @@ const BenchmarksPage: OssidoPage<"/benchmarks"> = () => {
         language servers and the builds they ran.
       </p>
       <p className="type-caption mt-4 text-ox-muted">
-        Measured in December 2026: OxIDE {VERSIONS.oxide} on the 30th, the others on the
+        Measured in December 2026: OxIDE {VERSIONS.oxide} on the 31st, the others on the
         7th.
       </p>
 
@@ -211,7 +211,7 @@ const BenchmarksPage: OssidoPage<"/benchmarks"> = () => {
               there is. OxIDE took{" "}
               {ready(fresh("vscode", "oxide").ready)} to open it and{" "}
               {ready(reopen("vscode", "oxide").ready)} to reopen it, and
-              OpenIDEA was no quicker the second time either. Both run
+              OpenIDEA was no quicker the second time. Both run
               TypeScript's own server.
             </p>
           </Note>
@@ -223,7 +223,7 @@ const BenchmarksPage: OssidoPage<"/benchmarks"> = () => {
         lead="Into three things: the IDE itself, the web view some of them draw with, and the language servers that understand your code. How they share it out differs a lot."
       >
         <Chart
-          title="OxIDE settled lowest on all five, but peaked higher than OpenIDEA on Rust and Swift"
+          title="OxIDE settled lowest on all five, but peaked higher than OpenIDEA on Rust"
           note="Memory after a minute at rest, first open, all on one scale. The upright mark is the most it reached on the way there."
         >
           <Memory projects={ALL} mode="fresh" />
@@ -231,10 +231,14 @@ const BenchmarksPage: OssidoPage<"/benchmarks"> = () => {
         <Notes>
           <Note title="The interface">
             <p>
-              OxIDE's took about {gb(fresh("ossido", "oxide").parts.app)} with
+              OxIDE's took about {mb(fresh("ossido", "oxide").parts.app)} with
               ossido open, all of it native. OpenIDEA's own process is under 100
-              MB there, but its interface is a WebKit web view: together, a
-              little less than OxIDE's. RustRover's Java process took{" "}
+              MB there, but its interface is a WebKit web view: together, about{" "}
+              {mb(
+                fresh("ossido", "openidea").parts.app +
+                  fresh("ossido", "openidea").parts["web view (WebKit)"],
+              )}
+              . RustRover's Java process took{" "}
               {gb(fresh("ossido", "rustrover").parts.app)}, with its analysis
               inside it.
             </p>
@@ -307,7 +311,7 @@ const BenchmarksPage: OssidoPage<"/benchmarks"> = () => {
               {whole(Math.max(...wakeups))} wake-ups a second. With ossido open
               it used about{" "}
               {(fresh("ossido", "oxide").idle_cpu * 100).toFixed(0)} % of one
-              core; RustRover and OpenIDEA used about three times that.
+              core; RustRover and OpenIDEA used nearly four times that.
             </p>
           </Note>
           <Note title="What's left running">

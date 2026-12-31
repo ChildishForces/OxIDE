@@ -20,7 +20,7 @@ export const NAMES: Record<Ide, string> = {
   openidea: 'OpenIDEA',
 };
 export const VERSIONS: Record<Ide, string> = {
-  oxide: '0.3.16',
+  oxide: '0.3.17',
   rustrover: '2026.3.1',
   xcode: '27.2',
   pycharm: '2026.2.3',
