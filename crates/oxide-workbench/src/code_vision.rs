@@ -261,9 +261,8 @@ impl CodeVision {
                 if !v.shown.is_empty() {
                     v.shown.clear();
                     v.built = None;
-                    if e.set_line_hints(Vec::new()) {
-                        let f = tree.frame(*editor);
-                        tree.invalidate(f);
+                    for r in e.set_line_hints(Vec::new()) {
+                        tree.invalidate(r);
                     }
                 }
                 continue;
@@ -411,9 +410,8 @@ impl CodeVision {
                 .collect();
             if hints != v.shown {
                 v.shown = hints.clone();
-                if e.set_line_hints(hints) {
-                    let f = tree.frame(*editor);
-                    tree.invalidate(f);
+                for r in e.set_line_hints(hints) {
+                    tree.invalidate(r);
                 }
             }
         }

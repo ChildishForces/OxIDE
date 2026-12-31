@@ -4250,21 +4250,35 @@ impl EditorView {
 
     /// The hints over lines (D-481): each line and its pieces (none yet:
     /// an empty row, kept for them), replacing any before. Lines not
-    /// given have none. Returns whether they
-    /// changed: repaint the editor then (rows move).
-    pub fn set_line_hints(&mut self, hints: Vec<(usize, Vec<HintPart>)>) -> bool {
-        let now: Vec<(usize, &Vec<HintPart>)> = self
+    /// given have none. Returns what to repaint: everything when rows
+    /// move, else only the changed hints' own rows, those in view (none
+    /// for a count that lands out of sight: a frame drawn for it would
+    /// show nothing new; D-1798680518).
+    pub fn set_line_hints(&mut self, hints: Vec<(usize, Vec<HintPart>)>) -> Vec<Rect> {
+        let now: Vec<Option<usize>> = self
             .line_hints
             .iter()
-            .filter_map(|(m, p)| Some((self.hint_line(*m)?, p)))
+            .map(|(m, _)| self.hint_line(*m))
             .collect();
-        if now.len() == hints.len()
-            && now
-                .iter()
-                .zip(&hints)
-                .all(|(a, b)| a.0 == b.0 && *a.1 == b.1)
-        {
-            return false;
+        if now.iter().copied().eq(hints.iter().map(|h| Some(h.0))) {
+            let view = self.text_rect();
+            let mut rects = Vec::new();
+            for (i, (line, parts)) in hints.into_iter().enumerate() {
+                if self.line_hints[i].1 == parts {
+                    continue;
+                }
+                self.line_hints[i].1 = parts;
+                // Where its pieces were drawn, for the mouse.
+                self.hint_spans.borrow_mut().remove(&line);
+                if self.hint_hover.is_some_and(|(l, _)| l == line) {
+                    self.hint_hover = None;
+                }
+                let row = self.hint_row_rect(line).intersect(&view);
+                if row.w > 0.0 && row.h > 0.0 {
+                    rects.push(row);
+                }
+            }
+            return rects;
         }
         for (m, _) in std::mem::take(&mut self.line_hints) {
             self.buffer.remove_marker(m);
@@ -4283,7 +4297,7 @@ impl EditorView {
         self.hint_generation += 1;
         self.hint_spans.borrow_mut().clear();
         self.hint_hover = None;
-        true
+        vec![self.bounds]
     }
 
     /// Tables in the text (D-1092): the language's finder (none: no
@@ -11820,17 +11834,12 @@ mod tests {
                 text: t.into(),
                 icon: None,
             };
-            assert!(e.set_line_hints(vec![
+            let hints = vec![
                 (2, vec![part("3 usages"), part("Ann Lee")]),
                 (3, vec![part("no usages")]),
-            ]));
-            assert!(
-                !e.set_line_hints(vec![
-                    (2, vec![part("3 usages"), part("Ann Lee")]),
-                    (3, vec![part("no usages")]),
-                ]),
-                "the same again"
-            );
+            ];
+            assert_eq!(e.set_line_hints(hints.clone()), [e.bounds], "rows move");
+            assert!(e.set_line_hints(hints).is_empty(), "the same again");
             assert_eq!(e.row_count(), 7, "five lines and two hint rows");
             assert_eq!((e.row_of(2), e.row_of(3)), (3, 5));
         }
@@ -11867,6 +11876,43 @@ mod tests {
         e.buffer.insert("// new\n");
         assert_eq!(e.row_of(3), 4, "line 3 (was 2) under its hint row");
         assert_eq!(e.folded().hint_at(3).map(|h| h.0), Some(3));
+    }
+
+    /// A count that lands repaints its own row, and nothing when that's
+    /// out of view: usages are counted beyond it, one by one, and each
+    /// frame drawn in a window at rest takes the GPU driver's memory back
+    /// (D-1798680518).
+    #[test]
+    fn a_hint_repaints_only_its_own_row_in_view() {
+        let src: String = (0..200).map(|i| format!("fn f{i}() {{}}\n")).collect();
+        let (mut tree, id) = in_tree(&src);
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        let hints = |a: &str, b: &str| {
+            [(1, a), (150, b)]
+                .map(|(l, t)| {
+                    let icon = None;
+                    (
+                        l,
+                        vec![HintPart {
+                            text: t.into(),
+                            icon,
+                        }],
+                    )
+                })
+                .to_vec()
+        };
+        assert_eq!(e.set_line_hints(hints("", "")), [e.bounds], "rows move");
+        assert!(!e.visible_lines().contains(&150));
+        assert!(e.set_line_hints(hints("", "2 usages")).is_empty());
+        let row = e.hint_row_rect(1);
+        assert_eq!(e.set_line_hints(hints("1 usage", "2 usages")), [row]);
+        // The unseen one is there once scrolled to, on the same row.
+        assert_eq!(e.line_hints[1].1[0].text, "2 usages");
+        assert_eq!(e.folded().hint_at(151).map(|h| h.0), Some(150));
+        // An edit moved the hints' lines since: rows move again.
+        e.buffer.set_caret(0, false);
+        e.buffer.insert("\n");
+        assert_eq!(e.set_line_hints(hints("1 usage", "2 usages")), [e.bounds]);
     }
 
     /// With a scroll sink (D-300), up and down scrolling goes to it, not

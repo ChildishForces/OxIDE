@@ -308,12 +308,14 @@ impl Review {
     pub fn apply_hints(&self, tree: &mut WidgetTree, path: &str, panes: [WidgetId; 2]) {
         for (pane, side) in [(panes[0], "LEFT"), (panes[1], "RIGHT")] {
             let hints = self.hints(path, side);
-            if let Some(e) = tree.get_mut::<oxide_editor::EditorView>(pane)
-                && e.set_line_hints(hints)
-            {
-                let f = tree.frame(pane);
-                tree.invalidate(f);
-                tree.set_needs_layout();
+            if let Some(e) = tree.get_mut::<oxide_editor::EditorView>(pane) {
+                let changed = e.set_line_hints(hints);
+                if !changed.is_empty() {
+                    tree.set_needs_layout();
+                }
+                for r in changed {
+                    tree.invalidate(r);
+                }
             }
         }
     }
