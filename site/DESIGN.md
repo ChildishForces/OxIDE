@@ -133,6 +133,7 @@ hairline and no shadow.
 | The header's glass, the menu | 200 ms |
 | The hero, on load | `rise`: 18 px up over 0.9 s, parts 60–80 ms apart |
 | Scrolled into view | `<Reveal>`: 20 px up over 0.8 s, once; neighbours 90 ms apart |
+| A recording | Fades in over its still in 0.3 s, once it has a frame to show |
 | The carousel | A critically damped spring, following the pointer |
 
 Everything arrives on `ease-arrive`. Only `transform` and `opacity` move. Everything is still for

@@ -1,6 +1,8 @@
 import { useEffect, type JSX } from 'react';
 import { useRouter } from '@ossido-labs/ossido';
 
+import { showWhenDrawn } from '../../lib/film.ts';
+
 /**
  * A page's rendered Markdown. Links to the site's other pages go through
  * the router (no full reload); a link with a section scrolls to it once the
@@ -18,7 +20,8 @@ export function DocBody({ id, html }: { id: string; html: string }): JSX.Element
 
   // Videos of features working (OxIDE's D-1064): the docs' theme's one
   // plays while it's in view, silent and looping; the other theme's isn't
-  // loaded. For less motion they stay on their poster, with controls.
+  // loaded. Each fades in over its still once it has a frame to show. For
+  // less motion they stay on the still, with controls.
   useEffect(() => {
     const videos = [...document.querySelectorAll<HTMLVideoElement>('.prose .shot video')];
     if (videos.length === 0) return;
@@ -45,12 +48,14 @@ export function DocBody({ id, html }: { id: string; html: string }): JSX.Element
       sync();
     });
     for (const v of videos) seen.observe(v);
+    const waiting = videos.map(showWhenDrawn);
     // The docs' theme switch changes which one is shown.
     const theme = new MutationObserver(sync);
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-docs-theme'] });
     still.addEventListener('change', sync);
     return () => {
       seen.disconnect();
+      for (const stop of waiting) stop();
       theme.disconnect();
       still.removeEventListener('change', sync);
     };

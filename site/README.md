@@ -103,6 +103,8 @@ the shared pieces in `src/components/ui.tsx`. Change them together.
   page, and a page's body (its links go through the router).
 - `public/screenshots/home/`: the home page's recordings and pull request, made from the docs'
   pictures. Run `scripts/home-media.sh` after `npm run content` to bring them up to date (it needs ffmpeg).
+  A video is always a `.film`: a still, with the video fading in over it once it has a frame to
+  show (`src/lib/film.ts`), as a `poster` goes blank first.
   `phone.jpg` is the iPhone app in the simulator, paired with OxIDE's `fake-mac` example
   (`crates/oxide-companion`), its first session rewritten; it's retaken by hand.
 - `public/brand/`, `public/screenshots/`: OxIDE's icon and the home page's

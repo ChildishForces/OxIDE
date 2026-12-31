@@ -211,8 +211,8 @@ fn screenshots_show_each_themes_picture() {
     assert_eq!(shot_names("![a](screenshot:x) and ![b](pic.png)"), ["x"]);
 }
 
-/// A shot with a video shows both themes' videos, their pictures as the
-/// posters, at the pictures' logical size, not loaded until played.
+/// A shot with a video has both themes' videos over their pictures, which
+/// have their logical size, the videos not loaded until played.
 #[test]
 fn a_shot_with_a_video_shows_it() {
     let shots = [Shot {
@@ -225,16 +225,20 @@ fn a_shot_with_a_video_shows_it() {
     let (html, _, _) = render_with("![A shader, live](screenshot:shader-preview)", &shots, &[]);
     assert!(
         html.contains(&format!(
-            "src=\"{SHOTS}/shader-preview.light.mp4\" poster=\"{SHOTS}/shader-preview.light.png\""
+            "<img src=\"{SHOTS}/shader-preview.light.png\" alt=\"\" width=\"854\" height=\"656\" loading=\"lazy\" decoding=\"async\"><video src=\"{SHOTS}/shader-preview.light.mp4\""
         )),
         "{html}"
     );
     assert!(
-        html.contains("shader-preview.dark.mp4") && html.contains("class=\"shot-dark\""),
+        html.contains("shader-preview.dark.mp4") && html.contains("class=\"film shot-dark\""),
         "{html}"
     );
-    assert!(html.contains("aria-label=\"A shader, live\" width=\"854\" height=\"656\" muted loop playsinline preload=\"none\""), "{html}");
-    assert!(!html.contains("<img"), "{html}");
+    assert!(
+        html.contains("aria-label=\"A shader, live\" muted loop playsinline preload=\"none\""),
+        "{html}"
+    );
+    // A poster would go blank before the first frame (Safari).
+    assert!(!html.contains("poster="), "{html}");
 }
 
 /// Every screenshot a page names came with the export, its pictures (and
