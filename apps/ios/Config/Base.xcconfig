@@ -26,7 +26,8 @@ SDKROOT = iphoneos
 SUPPORTED_PLATFORMS = iphoneos iphonesimulator
 SUPPORTS_MACCATALYST = NO
 SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO
-TARGETED_DEVICE_FAMILY = 1
+// iPhone and iPad.
+TARGETED_DEVICE_FAMILY = 1,2
 IPHONEOS_DEPLOYMENT_TARGET = 26.0
 // The Rust core is built for arm64 only (devices, and the simulator on
 // Apple silicon).
@@ -53,8 +54,11 @@ GENERATE_INFOPLIST_FILE = YES
 INFOPLIST_FILE = Config/Info.plist
 INFOPLIST_KEY_CFBundleDisplayName = OxIDE
 INFOPLIST_KEY_LSApplicationCategoryType = public.app-category.developer-tools
-INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES
+// Not generated: a generated one allows several windows (`Info.plist`).
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO
 INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+// All four: the App Store requires them of an iPad app whose window resizes.
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
 INFOPLIST_KEY_NSCameraUsageDescription = Scans the pairing code OxIDE shows on your Mac.
 INFOPLIST_KEY_NSFaceIDUsageDescription = Unlocks the app, and confirms each answer, prompt and stop you send to your Mac.
 INFOPLIST_KEY_NSLocalNetworkUsageDescription = Connects to OxIDE on your Mac over your network.

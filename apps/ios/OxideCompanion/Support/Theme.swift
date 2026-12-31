@@ -111,6 +111,7 @@ enum Oxide {
     /// Registers Inter's faces for this process (they're in the app's
     /// `Fonts` folder), and gives UIKit's bars the same type.
     @MainActor static func install() {
+        Device.install()
         if let urls = Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: "Fonts") {
             CTFontManagerRegisterFontURLs(urls as CFArray, .process, true, nil)
         }

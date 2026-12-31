@@ -57,7 +57,7 @@ struct AskCard: View {
                 Text("Sending…").font(Oxide.small).foregroundStyle(Oxide.textGrey)
             }
         } else if !app.scopes.answer {
-            Note(text: "This iPhone isn't allowed to answer.")
+            Note(text: "This \(Device.name) isn't allowed to answer.")
         } else {
             HStack(spacing: 8) {
                 if let allow = ask.allow { button(allow, allows: true) }

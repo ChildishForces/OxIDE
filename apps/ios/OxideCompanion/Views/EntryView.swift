@@ -656,7 +656,7 @@ struct PermissionCard: View {
                         Text("Sending…").font(Oxide.small).foregroundStyle(Oxide.textGrey)
                     }
                 } else if !app.scopes.answer {
-                    Note(text: "This iPhone isn't allowed to answer.")
+                    Note(text: "This \(Device.name) isn't allowed to answer.")
                 } else {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) { buttons }

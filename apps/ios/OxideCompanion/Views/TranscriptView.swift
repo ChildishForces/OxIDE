@@ -231,7 +231,7 @@ struct ComposerView: View {
                 QueuedPrompts(ref: ref, editing: editing?.id, edit: edit)
                 ChoicesRow(ref: ref)
                 if !app.scopes.prompt {
-                    Text("This iPhone may answer but not send prompts.")
+                    Text("This \(Device.name) may answer but not send prompts.")
                         .font(Oxide.small).foregroundStyle(Oxide.textGrey)
                         .padding(.horizontal, 16).padding(.vertical, 10)
                         .glassEffect(.regular, in: .capsule)

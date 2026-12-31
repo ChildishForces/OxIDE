@@ -569,7 +569,7 @@ final class AppModel {
         forgetLocally(id)
         message = Message(
             title: "Access revoked",
-            text: "\(name) revoked this iPhone's access. Its keys and cached transcripts have been erased from this iPhone. To use it again, pair again.")
+            text: "\(name) revoked this \(Device.name)'s access. Its keys and cached transcripts have been erased from this \(Device.name). To use it again, pair again.")
     }
 
     /// The core is about to acknowledge a revocation: drop what's shown.

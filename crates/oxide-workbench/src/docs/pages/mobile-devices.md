@@ -3,13 +3,13 @@ id: mobile-devices
 title: Mobile devices
 group: Agents
 order: 72
-summary: Following and answering your coding agents' sessions from the OxIDE app on your phone: turning it on, pairing a phone, what a phone may do, revoking it, the audit log, and how it's kept safe.
+summary: Following and answering your coding agents' sessions from the OxIDE app on your phone or iPad: turning it on, pairing a phone, what a phone may do, revoking it, the audit log, and how it's kept safe.
 ---
-The OxIDE app on your iPhone lists your coding agents' sessions in every recent project, open here or not, shows their transcripts as they work, and lets you answer their permission requests and questions, send prompts, stop them and start new ones. Your phone connects directly to your Mac, over your local network or your VPN: nothing goes through anyone else's server.
+The OxIDE app on your iPhone or iPad lists your coding agents' sessions in every recent project, open here or not, shows their transcripts as they work, and lets you answer their permission requests and questions, send prompts, stop them and start new ones. Your phone connects directly to your Mac, over your local network or your VPN: nothing goes through anyone else's server.
 
-> **iOS only for now:** the app runs on iPhone. An Android app is planned, but isn't available yet.
+> **iOS only for now:** the app runs on iPhone and iPad. An Android app is planned, but isn't available yet.
 
-It's off until you turn it on, and only phones you pair here can connect.
+It's off until you turn it on, and only phones you pair here can connect. An iPad pairs and works as a phone does, and this page says "phone" for both.
 
 ## Turn it on
 
@@ -59,6 +59,8 @@ Whatever the permissions, a phone never switches a session to a mode that skips 
 ## Find a session
 
 The app lists the sessions Agent Sessions lists here: those open in a tab and those closed, of the open project and your other recent ones, grouped by project with the last used first. It keeps the list, so the sessions are there as soon as you open the app, and brings it up to date when it has connected. While your Mac can't be reached, the list doesn't say what each session is doing.
+
+On an iPad the list is on the left and the session you choose is on the right. Tap the sidebar button at the top to hide the list or show it again. In a narrow window, a session opens over the list, as on an iPhone.
 
 To find one, type in the search field at the bottom of the list. It shows the sessions with every word you type in their title, project or agent, in any order. It searches the list, not what was said in the sessions, and works while your Mac can't be reached too. Tap × beside the field to see the whole list again.
 

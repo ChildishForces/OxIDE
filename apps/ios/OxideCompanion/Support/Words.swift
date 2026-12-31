@@ -1,6 +1,20 @@
 // What the core's errors and the Mac's refusals say, in plain words.
 
-import Foundation
+import UIKit
+
+/// The device the app runs on.
+enum Device {
+    /// Whether it's an iPad. Written once, as the app launches
+    /// (`Oxide.install`), as UIKit says it only on the main thread and the
+    /// words below are asked for on others.
+    nonisolated(unsafe) fileprivate(set) static var isPad = false
+    /// What the app calls it.
+    static var name: String { isPad ? "iPad" : "iPhone" }
+
+    @MainActor static func install() {
+        isPad = UIDevice.current.userInterfaceIdiom == .pad
+    }
+}
 
 extension Error {
     /// A sentence for the user.
@@ -21,7 +35,7 @@ extension CompanionError {
         case .Unreachable(let message):
             "Couldn't reach your Mac. Check that it's awake, on the same network or VPN, and that Mobile Devices is on. (\(message))"
         case .WrongMac:
-            "Something answered at your Mac's address, but it isn't the Mac this iPhone paired with. Nothing was sent."
+            "Something answered at your Mac's address, but it isn't the Mac this \(Device.name) paired with. Nothing was sent."
         case .Protocol(let message):
             "The connection was closed because of an unexpected message (\(message))."
         case .MacTooNew:
@@ -31,9 +45,9 @@ extension CompanionError {
         case .Closed(let reason):
             reason.plainWords
         case .Revoked:
-            "Your Mac revoked this iPhone's access."
+            "Your Mac revoked this \(Device.name)'s access."
         case .Key(let message):
-            "This iPhone's key for your Mac can't be used (\(message)). Forget the Mac in Settings and pair again."
+            "This \(Device.name)'s key for your Mac can't be used (\(message)). Forget the Mac in Settings and pair again."
         case .Refused:
             "Pairing was refused on the Mac."
         case .Canceled:
@@ -47,7 +61,7 @@ extension CompanionError {
 extension ByeReason {
     var plainWords: String {
         switch self {
-        case .revoked: "Your Mac revoked this iPhone's access."
+        case .revoked: "Your Mac revoked this \(Device.name)'s access."
         case .turnedOff: "Mobile Devices was turned off on your Mac."
         case .quitting: "OxIDE quit on your Mac."
         case .pairingRefused: "Pairing was refused on the Mac."
@@ -61,11 +75,11 @@ extension Refusal {
     var plainWords: String {
         switch self {
         case .scope(let needed):
-            "This iPhone isn't allowed to \(needed.plainWords). You can allow it on your Mac in Settings ▸ Tools ▸ Mobile Devices."
+            "This \(Device.name) isn't allowed to \(needed.plainWords). You can allow it on your Mac in Settings ▸ Tools ▸ Mobile Devices."
         case .notAllowed:
             "OxIDE doesn't take this from a phone. For example, the session may be in a mode that skips approvals."
         case .badSignature:
-            "Your Mac couldn't verify this iPhone's signature. Pair again."
+            "Your Mac couldn't verify this \(Device.name)'s signature. Pair again."
         case .staleNonce:
             "It took too long to confirm. Try again."
         case .unknownSession:

@@ -66,6 +66,8 @@ struct OpenedFileView: View {
             }
         }
         .oxideStyle()
+        // Room to read on an iPad, where a sheet is a small form.
+        .presentationSizing(.page)
         // The app's own cover is under this sheet.
         .overlay {
             if phase != .active { PrivacyCover() }

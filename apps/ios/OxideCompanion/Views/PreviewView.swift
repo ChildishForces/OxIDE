@@ -94,6 +94,8 @@ struct PreviewView: View {
             }
         }
         .oxideStyle()
+        // Room to read on an iPad, where a sheet is a small form.
+        .presentationSizing(.page)
         // The app's own cover is under this sheet.
         .overlay {
             if phase != .active { PrivacyCover() }
@@ -208,7 +210,7 @@ struct PreviewView: View {
                 }
                 .disabled(!canChange)
             } else {
-                Note(text: "This iPhone isn't allowed to change the preview.")
+                Note(text: "This \(Device.name) isn't allowed to change the preview.")
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 12)

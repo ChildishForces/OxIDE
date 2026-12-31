@@ -41,6 +41,8 @@ struct PairingView: View {
                     }
                 }
             }
+            .frame(maxWidth: 600, maxHeight: 800)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle("Pair with OxIDE")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
