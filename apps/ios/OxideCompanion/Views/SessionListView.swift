@@ -11,8 +11,6 @@ struct SessionListView: View {
     @Environment(AppModel.self) private var app
     @State private var showSettings = false
     @State private var newSession = false
-    /// The project whose preview is open.
-    @State private var previewed: PreviewedProject?
     /// The file an agent opened that's being read.
     @State private var reading: OpenedFile?
     /// The open session, or none.
@@ -34,7 +32,6 @@ struct SessionListView: View {
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $newSession) { NewSessionView() }
-        .sheet(item: $previewed) { PreviewView(project: $0.id) }
         .sheet(item: $reading) { OpenedFileView(file: $0) }
         // A session this device started: opened once the agent has, and
         // the New Session sheet closed. The sheet can't watch for this
@@ -50,7 +47,6 @@ struct SessionListView: View {
         .onChange(of: app.destination) { _, to in
             showSettings = false
             newSession = false
-            previewed = nil
             reading = nil
             if let session = to.session {
                 path = [session]
@@ -87,7 +83,6 @@ struct SessionListView: View {
             }
         }
         .onChange(of: app.asks) { DebugLaunch.answerAskIfAsked(app) }
-        .onChange(of: app.previews) { DebugLaunch.openPreviewIfAsked(app, show: &previewed) }
         .onChange(of: app.projects) { DebugLaunch.newSessionIfAsked(app, show: &newSession) }
         #endif
     }
@@ -189,17 +184,6 @@ struct SessionListView: View {
     private var rows: some View {
         let words = SessionSearch.words(search)
         if words.isEmpty { askCards }
-        if words.isEmpty, !app.previews.isEmpty {
-            Section {
-                ForEach(app.previews, id: \.project) { p in
-                    Button { previewed = PreviewedProject(id: p.project) } label: { PreviewRow(preview: p) }
-                }
-            } header: {
-                Text("Previews").font(Oxide.smallBold).foregroundStyle(Oxide.text).textCase(nil)
-            }
-            .listRowBackground(rowFill)
-            .listRowSeparatorTint(Oxide.fill)
-        }
         let files = app.otherFiles
         if words.isEmpty, !files.isEmpty {
             Section {
@@ -269,7 +253,7 @@ struct SessionListView: View {
 
     /// Whether a session or a sheet is open over the list.
     private var covered: Bool {
-        (!beside && !path.isEmpty) || showSettings || newSession || previewed != nil || reading != nil
+        (!beside && !path.isEmpty) || showSettings || newSession || reading != nil
     }
 
     private func keyboard(_ name: Notification.Name) -> NotificationCenter.Publisher {

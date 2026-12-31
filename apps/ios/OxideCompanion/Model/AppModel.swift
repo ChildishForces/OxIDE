@@ -56,14 +56,6 @@ struct SessionQueue: Equatable {
     var more: UInt32
 }
 
-/// A picture of a preview, as the Mac last sent it.
-struct PreviewImage: Equatable {
-    var id: UInt64
-    /// What it's a picture of: not shown for another file's preview.
-    var file: String
-    var image: UIImage
-}
-
 /// What the Mac sent to show of a message's picture or video.
 enum Thumbnail {
     case image(UIImage)
@@ -120,10 +112,6 @@ final class AppModel {
     var projects: [ProjectSummary] = []
     /// What OxIDE asks before it does something for an agent, oldest first.
     var asks: [Ask] = []
-    /// What the projects' Preview windows show.
-    var previews: [Preview] = []
-    /// The last picture of each project's preview: in memory only.
-    var pictures: [String: PreviewImage] = [:]
     /// A session this iPhone started, to open once it's ready (the list
     /// takes it and clears it, so only the list may watch it).
     var started: SessionRef?
@@ -183,10 +171,6 @@ final class AppModel {
     static let quietFor: Duration = .milliseconds(1500)
     private var opened: Set<SessionRef> = []
     private var pages: [SessionRef: [Entry]] = [:]
-    /// Preview screens open: the Mac makes pictures only meanwhile.
-    private(set) var previewScreens = 0
-    /// Pictures asked for, by id: whose they are.
-    private var askedPictures: [UInt64: Preview] = [:]
     /// Open sessions whose transcript this connection has given: only of
     /// those does the Mac send pictures.
     private var live: Set<SessionRef> = []
@@ -340,7 +324,6 @@ final class AppModel {
             }
             c.listSessions()
             for s in opened { c.open(session: s) }
-            if previewScreens > 0 { c.watchPreviews(on: true) }
         case .failure(CompanionError.Revoked(let acknowledged)):
             revoked(mac: id, acknowledged: acknowledged)
         case .failure(let e):
@@ -379,10 +362,6 @@ final class AppModel {
         queues = [:]
         files = []
         fileTexts = [:]
-        previews = []
-        // The Mac counts its pictures again when it starts again.
-        pictures = [:]
-        askedPictures = [:]
         live = []
         for v in videos.values { v.lost() }
         thumbnailQueue = []
@@ -430,19 +409,6 @@ final class AppModel {
         case .queue(let ref, let queue):
             // Not of one closed meanwhile: it's told again when opened.
             if opened.contains(ref) { queues[ref] = queue }
-        case .previews(let list):
-            previews = list
-            pictures = pictures.filter { p in
-                list.contains { $0.project == p.key && $0.file == p.value.file }
-            }
-            askPictures()
-        case .picture(let id, let data):
-            guard let of = askedPictures.removeValue(forKey: id), let image = UIImage(data: data),
-                previews.contains(where: { $0.project == of.project && $0.file == of.file })
-            else { return }
-            // Not over a newer one that came first.
-            if let held = pictures[of.project], held.id > id { return }
-            pictures[of.project] = PreviewImage(id: id, file: of.file, image: image)
         case .sessions(let list):
             took(list)
         case .changed(let s):
@@ -583,8 +549,6 @@ final class AppModel {
         asks = []
         files = []
         fileTexts = [:]
-        previews = []
-        pictures = [:]
         transcripts = [:]
         queues = [:]
         forgetThumbnails()
@@ -651,8 +615,6 @@ final class AppModel {
         asks = []
         files = []
         fileTexts = [:]
-        previews = []
-        pictures = [:]
         started = nil
         newSession = nil
         transcripts = [:]
@@ -957,44 +919,6 @@ final class AppModel {
         "choice:\(s.project):\(s.session)"
     }
 
-    // MARK: Previews
-
-    func preview(of project: String) -> Preview? { previews.first { $0.project == project } }
-
-    /// A preview's screen opened or closed.
-    func watchPreviews(_ on: Bool) {
-        previewScreens = max(0, previewScreens + (on ? 1 : -1))
-        if previewScreens == (on ? 1 : 0) { connection?.watchPreviews(on: on) }
-        askPictures()
-    }
-
-    /// Asks for the pictures not here yet, while a preview's screen is open.
-    private func askPictures() {
-        guard previewScreens > 0, let connection else { return }
-        for p in previews {
-            guard let id = p.picture?.id, pictures[p.project]?.id != id, askedPictures[id] == nil
-            else { continue }
-            // Only its newest is wanted.
-            askedPictures = askedPictures.filter { $0.value.project != p.project }
-            askedPictures[id] = p
-            connection.getPicture(id: id)
-        }
-    }
-
-    /// Changes what the Mac's Preview window shows.
-    func change(_ preview: Preview, _ change: PreviewChange) {
-        act(
-            .changePreview(project: preview.project, file: preview.file, change: change),
-            session: nil, request: Self.previewRequest(preview.project), label: "Preview",
-            quiet: true)
-    }
-
-    func isChangingPreview(of project: String) -> Bool {
-        isPending(request: Self.previewRequest(project))
-    }
-
-    private static func previewRequest(_ project: String) -> String { "preview:\(project)" }
-
     /// The projects a session may be started in: those with an agent
     /// that can start.
     var startable: [ProjectSummary] {
@@ -1052,8 +976,6 @@ fileprivate enum News {
     case mediaRange(UInt64, UInt64, UInt64, Data)
     case choices(SessionRef, SessionChoices)
     case queue(SessionRef, SessionQueue)
-    case previews([Preview])
-    case picture(UInt64, Data)
     case sessions([SessionSummary])
     case changed(SessionSummary)
     case transcript(SessionRef, [Entry], first: Bool, last: Bool)
@@ -1095,8 +1017,9 @@ private final class Listener: ConnectionListener, @unchecked Sendable {
     func queue(session: SessionRef, prompts: [QueuedPrompt], more: UInt32) {
         tell(.queue(session, SessionQueue(prompts: prompts, more: more)))
     }
-    func previews(previews: [Preview]) { tell(.previews(previews)) }
-    func picture(id: UInt64, data: Data) { tell(.picture(id, data)) }
+    // The app doesn't show the Mac's Preview window.
+    func previews(previews: [Preview]) {}
+    func picture(id: UInt64, data: Data) {}
     func sessions(sessions: [SessionSummary]) { tell(.sessions(sessions)) }
     func sessionChanged(summary: SessionSummary) { tell(.changed(summary)) }
     func transcript(session: SessionRef, entries: [Entry], first: Bool, last: Bool) {
