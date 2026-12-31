@@ -133,6 +133,7 @@ hairline and no shadow.
 | The header's glass, the menu | 200 ms |
 | The hero, on load | `rise`: 18 px up over 0.9 s, parts 60–80 ms apart |
 | Scrolled into view | `<Reveal>`: 20 px up over 0.8 s, once; neighbours 90 ms apart |
+| A slow page (over 0.1 s) | Fades in over 0.3 s. The site: the icon with light passing over it (1.8 s), a line running under it (1.2 s). The documentation: the page's shape, breathing (1.8 s) |
 | A recording | Fades in over its still in 0.3 s, once it has a frame to show |
 | The carousel | A critically damped spring, following the pointer |
 
