@@ -1957,10 +1957,13 @@ impl ServiceProvider for DockerProvider {
                             }
                         }
                     }
-                    if self.selected.as_deref() == Some("docker") {
-                        self.details_dirty = true;
+                    // The same answer again (a poll, every few seconds)
+                    // changes nothing: rebuilding the details would lay the
+                    // window out again, even with Services closed.
+                    if before.as_ref() != Some(&s) {
+                        self.changed = true;
+                        self.details_dirty |= self.selected.as_deref() == Some("docker");
                     }
-                    self.changed |= before.as_ref() != Some(&s);
                     self.snapshot = Some(s);
                 }
                 Out::Notice(e) => self.requests.push(ServiceRequest::Notice(e)),
@@ -2178,6 +2181,27 @@ mod tests {
                 r#"{"Driver":"bridge","ID":"n1","Labels":"","Name":"bridge"}"#,
             ),
             volumes: cli::parse_volumes(r#"{"Driver":"local","Labels":"","Name":"data"}"#),
+        }
+    }
+
+    /// The poll every few seconds, answered as before, changes nothing:
+    /// the window isn't laid out again for it.
+    #[test]
+    fn the_same_answer_again_changes_nothing() {
+        let mut tree = WidgetTree::new();
+        for answer in [Ok(snapshot()), Err("no daemon".to_string())] {
+            let mut p = DockerProvider::new();
+            p.details("docker");
+            let mut poll = |p: &mut DockerProvider, s: Result<Snapshot, String>| {
+                p.out_tx.send(Out::Snapshot(s)).unwrap();
+                p.poll(&mut tree);
+                (p.nodes().is_some(), p.details_changed())
+            };
+            assert_eq!(poll(&mut p, answer.clone()), (true, true));
+            assert_eq!(poll(&mut p, answer.clone()), (false, false));
+            // A different one does.
+            let other = Err("gone".to_string());
+            assert_eq!(poll(&mut p, other), (true, true));
         }
     }
 
