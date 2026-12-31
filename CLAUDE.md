@@ -78,7 +78,7 @@ These rules apply to anyone (human or agent) working in this repo.
 | `wit/` | The plugin interface (`oxide:plugin`) |
 | `fixtures/` | Sample projects to measure against (e.g. `axum-service`), each its own Cargo workspace, excluded from ours |
 | `xtask/` | Build and release tasks, the same locally and on CI (`cargo xtask help`; D-1130): the macOS app and DMG, the iOS companion's Rust core and its App Store build, the third-party notices, the version, the update feeds. Put a new CI or release task here, in Rust, not in a script or a workflow's shell |
-| `tools/` | Helper scripts for measurements (e.g. `coretext-sample.js`, the native text reference), and `docs-screenshots/`, which takes the documentation's screenshots (D-1045) |
+| `tools/` | Helper scripts for measurements (e.g. `coretext-sample.js`, the native text reference), `docs-screenshots/`, which takes the documentation's screenshots (D-1045), and `ide-bench/`, which measures the website's IDE benchmarks |
 | `docs/` | `decisions/` (one file per decision), `contributing/` (the guides), `adr/`, and how-it-works docs |
 
 **Keep the how-it-works docs current when you change the code they describe:**

@@ -15,6 +15,7 @@ npm run dev
 | `/` | What OxIDE is, a screenshot, highlights, languages, the download | `content/release.json`, the docs' own titles and summaries |
 | `/download` | The build, its SHA-256, installing, the tools to have | `content/release.json` |
 | `/changelog` | What changed in each release | `content/changelog.json`: the notes at the top of each GitHub release, or its pull requests' titles; up to 0.3.14, `src/lib/changelog.ts` |
+| `/benchmarks` | OxIDE beside other IDEs on the same projects | `content/benchmarks.json`, measured by [`tools/ide-bench`](../tools/ide-bench/README.md) |
 | `/docs` | Every page by group, and search | `content/docs.json` |
 | `/docs/<page>` | A page, the sidebar, On this page, previous and next | `content/docs.json` |
 
