@@ -16,7 +16,7 @@ use taffy::{Dimension, Style};
 
 use crate::kit::widgets::basic::ui_style;
 use crate::kit::widgets::text_field::TextCallback;
-use crate::kit::{AccessCx, DrawCx, Event, EventCx, Widget};
+use crate::kit::{AccessCx, Blink, DrawCx, Event, EventCx, Widget};
 use crate::text_input::{InputResult, TextInput};
 use crate::theme;
 
@@ -511,11 +511,11 @@ impl Widget for SearchField {
             let caret_rect = Rect::new(t.x + x, top, 1.5, h);
             self.caret_rect = Some(caret_rect);
             if focused {
-                let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
-                if phase.is_multiple_of(2) {
-                    cx.scene.quad(Quad::fill(caret_rect, theme::CARET.get()));
-                }
-                cx.set_needs_display_at(self.blink_epoch + BLINK * (phase as u32 + 1));
+                cx.caret(
+                    caret_rect,
+                    theme::CARET.get(),
+                    Some(Blink::new(self.blink_epoch, BLINK)),
+                );
             }
         }
         cx.scene.pop_clip();

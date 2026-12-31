@@ -2622,43 +2622,32 @@ impl Widget for TerminalView {
             );
             cx.scene.quad(Quad::fill(r, theme::TERMINAL_LINK.get()));
         }
-        // The cursor, unless scrolled away or hidden; blinking while focused
-        // (timed redraws of its cell only).
+        // The cursor, unless scrolled away or hidden; blinking while focused.
         let row = cursor.point.line.0 + offset;
-        let shown = (first..=last).contains(&row);
-        let visible = if focused {
-            let elapsed = self.blink_epoch.elapsed();
-            let phase = elapsed.as_millis() / BLINK.as_millis();
-            if shown {
-                let next = self.blink_epoch + BLINK * (phase as u32 + 1);
-                let x = x0 + cursor.point.column.0 as f32 * self.char_w;
-                let y = top + row as f32 * lh;
-                cx.set_needs_display_in_at(Rect::new(x, y, self.char_w, self.line_h), next);
-            }
-            phase.is_multiple_of(2)
-        } else {
-            true
-        };
-        if visible && cursor.shape != CursorShape::Hidden && shown {
+        if cursor.shape != CursorShape::Hidden && (first..=last).contains(&row) {
             let x = x0 + cursor.point.column.0 as f32 * self.char_w;
             let y = top + row as f32 * lh;
             let r = Rect::new(x, y, self.char_w, self.line_h);
             let caret = theme::CARET;
+            let blink = focused.then(|| oxide_ui::kit::Blink::new(self.blink_epoch, BLINK));
             match (cursor.shape, focused) {
                 (CursorShape::Beam, _) => {
-                    cx.scene.quad(Quad::fill(
-                        Rect::new(x, y, 2.0 / s.max(1.0) * 1.0, self.line_h),
-                        caret.get(),
-                    ));
+                    let bar = Rect::new(x, y, 2.0 / s.max(1.0), self.line_h);
+                    cx.caret(bar, caret.get(), blink);
                 }
                 (CursorShape::Underline, _) => {
-                    cx.scene.quad(Quad::fill(
-                        Rect::new(x, y + self.line_h - 2.0, self.char_w, 2.0),
-                        caret.get(),
-                    ));
+                    let bar = Rect::new(x, y + self.line_h - 2.0, self.char_w, 2.0);
+                    cx.caret(bar, caret.get(), blink);
                 }
+                // A block is under its character, where the compositor
+                // can't draw: it blinks through frames (ADR 0030).
                 (_, true) => {
-                    cx.scene.quad(Quad::fill(r, caret.with_alpha(0.75)));
+                    let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
+                    if phase.is_multiple_of(2) {
+                        cx.scene.quad(Quad::fill(r, caret.with_alpha(0.75)));
+                    }
+                    let next = self.blink_epoch + BLINK * (phase as u32 + 1);
+                    cx.set_needs_display_in_at(r, next);
                 }
                 (_, false) => {
                     cx.scene.quad(

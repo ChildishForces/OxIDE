@@ -3361,18 +3361,11 @@ impl Widget for TreeView {
             let ty = fy + (SEARCH_HEIGHT - label.height / s) / 2.0;
             cx.text.paint_line(cx.scene, &label, (bounds.x + 8.0, ty));
             // The caret blinks while the tree has the focus (D-1797036962).
-            let mut show_caret = false;
             if focused && !self.search_drawn_focused {
                 // Back from another window or app: the caret shows solid.
                 self.blink_epoch = std::time::Instant::now();
             }
             self.search_drawn_focused = focused;
-            if focused {
-                let blink = theme::motion::CARET_BLINK;
-                let phase = self.blink_epoch.elapsed().as_millis() / blink.as_millis();
-                show_caret = phase.is_multiple_of(2);
-                cx.set_needs_display_in_at(field, self.blink_epoch + blink * (phase as u32 + 1));
-            }
             search.paint_with_caret(
                 cx.scene,
                 cx.text,
@@ -3380,8 +3373,12 @@ impl Widget for TreeView {
                 (bounds.x + 16.0 + label.width / s, ty),
                 &self.style,
                 theme::TEXT.get(),
-                show_caret,
+                false,
             );
+            if focused {
+                let blink = crate::kit::Blink::new(self.blink_epoch, theme::motion::CARET_BLINK);
+                cx.caret(search.caret_rect, theme::CARET.get(), Some(blink));
+            }
         }
 
         let rows_rect = self.rows_rect();

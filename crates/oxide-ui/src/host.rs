@@ -96,7 +96,7 @@ fn since_start() -> f32 {
 
 /// `OXIDE_TRACE_FRAMES=1`: log each step of the frame loop with a
 /// timestamp (input, redraw request, frame, damage, present).
-fn trace_frames() -> bool {
+pub(crate) fn trace_frames() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OXIDE_TRACE_FRAMES").is_some())
 }
@@ -488,6 +488,14 @@ pub trait View: 'static {
         let _ = (id, cx, event);
     }
 
+    /// The frame just painted (window `id`'s, or the main one's) goes with
+    /// a change to the native layers over it (the caret, ADR 0030): both
+    /// must reach the screen at once. Asked once a frame.
+    fn frame_with_layers(&mut self, id: Option<crate::kit::WinId>) -> bool {
+        let _ = id;
+        false
+    }
+
     /// Draw a secondary window (retained, as the main one).
     fn window_paint(&mut self, id: crate::kit::WinId, cx: &mut PaintCx, ui: &Cx) {
         let _ = (id, cx, ui);
@@ -694,6 +702,9 @@ struct Secondary {
     /// Being resized: frames present in Core Animation's transaction until
     /// then (D-048, as the main window's).
     resizing_until: Option<Instant>,
+    /// The last frame was presented with a change to native layers
+    /// (`View::frame_with_layers`).
+    with_layers: bool,
     /// Timed redraw it asked for.
     redraw_at: Option<Instant>,
     /// The size its system shadow was last worked out for (from its
@@ -758,6 +769,9 @@ struct Top {
     /// While set, a live resize is (probably) in progress: presents are
     /// synchronized with Core Animation until this time passes.
     resizing_until: Option<Instant>,
+    /// The last frame was presented with a change to native layers
+    /// (`View::frame_with_layers`).
+    with_layers: bool,
     /// A zoom under way (D-358): since when, from and to which frame.
     zooming: Option<(
         Instant,
@@ -1057,6 +1071,7 @@ impl Host {
             occluded: false,
             redraw_at: None,
             resizing_until: None,
+            with_layers: false,
             zoom: crate::zoom::zoom(),
             zooming: None,
             paced_until: None,
@@ -1940,6 +1955,11 @@ impl Host {
 
         // Blocks until a swapchain image is free (vsync); excluded from CPU time.
         let acquire = Instant::now();
+        let together = top.view.frame_with_layers(None);
+        if top.resizing_until.is_none() && together != top.with_layers {
+            crate::platform::set_presents_with_transaction(&top.surface, together);
+        }
+        top.with_layers = together;
         let texture = top.surface.get_current_texture();
         report_stall("acquiring a swapchain image", acquire);
         let texture = match texture {
@@ -2244,6 +2264,7 @@ impl Host {
             scratch: None,
             present_pending: false,
             resizing_until: None,
+            with_layers: false,
             redraw_at: None,
             shadow_size: (0, 0),
             corner: None,
@@ -2382,6 +2403,11 @@ impl Host {
             }
             return;
         }
+        let together = top.view.frame_with_layers(Some(w.id));
+        if w.resizing_until.is_none() && together != w.with_layers {
+            crate::platform::set_presents_with_transaction(&w.surface, together);
+        }
+        w.with_layers = together;
         let texture = match w.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,

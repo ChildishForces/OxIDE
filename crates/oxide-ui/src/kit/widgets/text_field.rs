@@ -26,7 +26,7 @@ use taffy::{Dimension, Style};
 use winit::window::CursorIcon;
 
 use crate::kit::widgets::basic::ui_style;
-use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
+use crate::kit::{AccessCx, Blink, DrawCx, Event, EventCx, MeasureCx, Widget};
 use crate::text_input::{InputResult, TextInput};
 use crate::theme;
 
@@ -839,13 +839,11 @@ impl Widget for TextField {
             };
             self.caret_rect = Some(caret_rect);
             if focused {
-                // Blink: draw in even phases, and ask to redraw at the
-                // next phase change.
-                let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
-                if phase.is_multiple_of(2) {
-                    cx.scene.quad(Quad::fill(caret_rect, theme::CARET.get()));
-                }
-                cx.set_needs_display_at(self.blink_epoch + BLINK * (phase as u32 + 1));
+                cx.caret(
+                    caret_rect,
+                    theme::CARET.get(),
+                    Some(Blink::new(self.blink_epoch, BLINK)),
+                );
             }
         }
         cx.scene.pop_clip();
