@@ -344,6 +344,15 @@ mod other {
     pub fn native_layers_supported() -> bool {
         false
     }
+    /// Not here yet (ADR 0030): carets blink through frames.
+    pub fn native_caret_supported() -> bool {
+        false
+    }
+    pub fn sync_caret(
+        _window: &winit::window::Window,
+        _caret: Option<&crate::kit::caret::NativeCaret>,
+    ) {
+    }
     pub fn sync_native_layers(
         _window: &winit::window::Window,
         _layers: &[crate::kit::PlacedLayer],

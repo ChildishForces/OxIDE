@@ -146,6 +146,7 @@ The framework is AppKit-style retained widgets, chosen by the maintainer. A Swif
 - **Text-accepting widgets** return `accepts_text_input() = true` and an `ime_cursor_rect()`.
 
 **Energy:**
+- **An idle window draws no frames:** any frame makes macOS's GPU driver hold about 390 MB. Draw carets with `DrawCx::caret`, and never invalidate or lay out for a poll that found nothing new (ADR 0030).
 - **Idle must stay near 0% CPU.** Use timed redraws (`set_needs_display_at` / `_in_at`), never polling animations.
 - **Never call `request_redraw()` from `about_to_wait` to wait for something.** It spins at 100% CPU (D-046).
 - **The workbench's `will_draw` runs every frame:** nothing in it may ask the system anything (the disk, a process's state) or do work that grows with the project unless something changed (D-367). Key such work by what it depends on, or do it on a wake.

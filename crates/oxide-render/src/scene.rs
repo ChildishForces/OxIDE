@@ -272,6 +272,15 @@ pub(crate) struct Layer {
     pub group: Option<u32>,
 }
 
+/// A place in a [`Scene`]: what's drawn after it is above what was drawn
+/// before (see [`Scene::covered_since`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneMark {
+    layer: usize,
+    quads: usize,
+    surfaces: usize,
+}
+
 /// One frame's worth of primitives, organised into back-to-front layers.
 pub struct Scene {
     pub(crate) layers: Vec<Layer>,
@@ -563,6 +572,61 @@ impl Scene {
             AtlasKind::Mask => layer.sprites.push(sprite),
             AtlasKind::Color => layer.color_sprites.push(sprite),
         }
+    }
+
+    /// This point in the frame. `None` inside a group: what's drawn there
+    /// isn't in the frame itself yet.
+    pub fn mark(&self) -> Option<SceneMark> {
+        let l = self.layers.last()?;
+        self.group_stack.is_empty().then_some(SceneMark {
+            layer: self.layers.len() - 1,
+            quads: l.quads.len(),
+            surfaces: l.surfaces.len(),
+        })
+    }
+
+    /// Whether anything with an area of its own (a fill, a border, a
+    /// picture, a blur; not glyphs) was drawn over `area` (logical px)
+    /// since `mark`.
+    pub fn covered_since(&self, mark: SceneMark, area: Rect) -> bool {
+        let quad = |q: &Quad| {
+            let b = q.blur;
+            let grown = Rect::new(
+                q.bounds.x - b,
+                q.bounds.y - b,
+                q.bounds.w + 2.0 * b,
+                q.bounds.h + 2.0 * b,
+            );
+            if !overlap(&grown.intersect(&q.clip), &area) {
+                return false;
+            }
+            // A frame around it (a field's focus border) isn't over it.
+            let w = q.border_width;
+            let inside = area.x >= q.bounds.x + w
+                && area.y >= q.bounds.y + w
+                && area.x + area.w <= q.bounds.x + q.bounds.w - w
+                && area.y + area.h <= q.bounds.y + q.bounds.h - w;
+            q.background.a > 0.0 || (w > 0.0 && q.border_color.a > 0.0 && !inside)
+        };
+        self.layers[mark.layer.min(self.layers.len())..]
+            .iter()
+            .enumerate()
+            .any(|(i, l)| {
+                let (q, s) = if i == 0 {
+                    (mark.quads, mark.surfaces)
+                } else {
+                    (0, 0)
+                };
+                l.quads.iter().skip(q).any(quad)
+                    || l.surfaces
+                        .iter()
+                        .skip(s)
+                        .any(|(_, s)| overlap(&s.bounds.intersect(&s.clip), &area))
+                    || (i > 0
+                        && l.backdrops
+                            .iter()
+                            .any(|b| overlap(&b.bounds.intersect(&b.clip), &area)))
+            })
     }
 
     pub fn quad_count(&self) -> usize {

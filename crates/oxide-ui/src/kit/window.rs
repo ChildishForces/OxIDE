@@ -753,6 +753,7 @@ impl<D: WindowDelegate> View for KitWindow<D> {
     fn update(&mut self, cx: &mut Cx, dt: f32) -> bool {
         if self.tree.window.is_none() {
             self.tree.window = Some(cx.window.clone());
+            self.tree.allow_native_caret();
         }
         // Actions the app's settings make, added or gone (D-818).
         if self
@@ -838,6 +839,7 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         self.tree.layout(cx.size, cx.scale, cx.text);
         let t2 = Instant::now();
         let regions = self.tree.paint(cx.scene, cx.text);
+        self.tree.sync_native_caret();
         self.sync_overlay_windows(cx.scale);
         // Native layers follow the layout just made (D-347).
         if let Some(w) = self.tree.window.clone() {
@@ -1336,6 +1338,7 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         };
         let w = &mut self.tree.windows[i];
         w.tree.window = Some(window.clone());
+        w.tree.allow_native_caret();
         w.native = Some(window);
         self.sync_window_frame(i);
     }
@@ -1551,10 +1554,21 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         }
         w.tree.layout(cx.size, cx.scale, cx.text);
         let regions = w.tree.paint(cx.scene, cx.text);
+        w.tree.sync_native_caret();
         cx.blits = w.tree.take_blits();
         cx.damage = regions;
         if let Some(at) = w.tree.next_timer() {
             cx.redraw_at(at);
+        }
+    }
+
+    fn frame_with_layers(&mut self, id: Option<super::WinId>) -> bool {
+        match id {
+            None => self.tree.caret_taken_back(),
+            Some(id) => self
+                .tree
+                .window_tree(id)
+                .is_some_and(|t| t.caret_taken_back()),
         }
     }
 
