@@ -1856,6 +1856,39 @@ mod verify {
                 }
             }),
         ));
+        // Hints over lines (D-481): their rows appearing, a count landing
+        // on one in view (only its row repaints) and on one out of view
+        // (nothing does, D-1798680518), then gone.
+        for (name, seen, unseen, repaints) in [
+            ("hints over lines appear", Some(""), "", 1),
+            ("a hint's count lands", Some("3 usages"), "", 1),
+            ("a hint's count changes", Some("12 usages"), "", 1),
+            ("a count lands out of view", Some("12 usages"), "1 usage", 0),
+            ("hints over lines gone", None, "", 1),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                    let near = e.visible_lines().start + 5;
+                    let far = e.buffer.line_count() - 1;
+                    assert!(!e.visible_lines().contains(&far));
+                    let part = |text: &str| {
+                        vec![oxide_editor::HintPart {
+                            text: text.into(),
+                            icon: None,
+                        }]
+                    };
+                    let hints =
+                        seen.map_or(Vec::new(), |s| vec![(near, part(s)), (far, part(unseen))]);
+                    let rects = e.set_line_hints(hints);
+                    assert_eq!(rects.len(), repaints, "{name}");
+                    for r in rects {
+                        t.invalidate(r);
+                    }
+                }),
+            ));
+        }
         // The maintainer's report (D-067): runs of single-character caret and
         // selection steps along a line, one frame each.
         steps.push((
