@@ -26,15 +26,21 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +53,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -54,6 +62,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.navigation3.runtime.NavEntry
@@ -121,6 +130,7 @@ private sealed interface Stop {
 private val WIDE = 840.dp
 private val TALL = 480.dp
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Main(app: AppModel, nav: Navigator) {
     val links = remember { LinkGuard() }
@@ -133,10 +143,11 @@ private fun Main(app: AppModel, nav: Navigator) {
             if (chat != null && !beside) add(Stop.Chat(chat))
             nav.over.mapTo(this) { Stop.Over(it) }
         }
+        val motion = MaterialTheme.motionScheme
         CompositionLocalProvider(LocalLinks provides links) {
             NavDisplay(
                 stops, Modifier.fillMaxSize(), onBack = nav::back,
-                transitionSpec = { forward() }, popTransitionSpec = { backward() },
+                transitionSpec = { motion.aside(1) }, popTransitionSpec = { motion.aside(-1) },
                 predictivePopTransitionSpec = { pulled() },
                 entryProvider = { stop ->
                     NavEntry(stop, stop.name) {
@@ -154,14 +165,12 @@ private fun Main(app: AppModel, nav: Navigator) {
 
 private const val MOVE = 300
 
-/** Material's shared axis: a step to the side, fading through. */
-private fun forward() =
-    (slideInHorizontally(tween(MOVE)) { it / 8 } + fadeIn(tween(MOVE))) togetherWith
-        (slideOutHorizontally(tween(MOVE)) { -it / 8 } + fadeOut(tween(MOVE / 2)))
-
-private fun backward() =
-    (slideInHorizontally(tween(MOVE)) { -it / 8 } + fadeIn(tween(MOVE))) togetherWith
-        (slideOutHorizontally(tween(MOVE)) { it / 8 } + fadeOut(tween(MOVE / 2)))
+/** Material's shared axis on the theme's springs: a step to the side, fading through. */
+private fun MotionScheme.aside(way: Int): ContentTransform {
+    val move = defaultSpatialSpec<IntOffset>()
+    return (slideInHorizontally(move) { way * it / 6 } + fadeIn(defaultEffectsSpec())) togetherWith
+        (slideOutHorizontally(move) { -way * it / 6 } + fadeOut(fastEffectsSpec()))
+}
 
 /**
  * Going back under the finger: the screen shrinks at once, then slides off.
@@ -173,16 +182,17 @@ private fun pulled() = ContentTransform(
         slideOutHorizontally(tween(MOVE, easing = CubicBezierEasing(0.4f, 0f, 1f, 0.6f))) { it })
 
 /** A wide window's: the list on one side and the session on the other. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Beside(app: AppModel, nav: Navigator) {
-    Row(Modifier.fillMaxSize()) {
+    Row(Modifier.fillMaxSize().background(Oxide.colors.shell)) {
         val chat = nav.chat
         // With no session open there's nothing to give its room to.
-        if (nav.listShown || chat == null) {
-            Box(Modifier.width(380.dp)) { SessionListScreen(app, nav) }
-            VerticalDivider(color = Oxide.colors.line)
-        }
-        Box(Modifier.weight(1f)) {
+        val list = nav.listShown || chat == null
+        if (list) Box(Modifier.width(400.dp)) { SessionListScreen(app, nav) }
+        // The session is a sheet beside the list.
+        val sheet = if (list) RoundedCornerShape(topStart = 32.dp, bottomStart = 32.dp) else RectangleShape
+        Box(Modifier.weight(1f).clip(sheet)) {
             if (chat != null) {
                 // Its own view for each.
                 key(chat) { ChatScreen(chat, app, nav) }
@@ -191,8 +201,10 @@ private fun Beside(app: AppModel, nav: Navigator) {
                     Modifier.fillMaxSize().background(Oxide.colors.background).padding(24.dp),
                     Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
                 ) {
-                    OxideIcon(R.drawable.ic_tool_window_agents, 40.dp)
-                    Text("Choose a session from the list.", color = Oxide.colors.textGrey)
+                    ShapedSign(MaterialShapes.Cookie9Sided, 120.dp, Oxide.colors.scheme.primaryContainer) {
+                        Sign(R.drawable.sym_agents, 48.dp, tint = Oxide.colors.scheme.onPrimaryContainer)
+                    }
+                    Text("Choose a session from the list.", style = Oxide.heading, color = Oxide.colors.textSecondary)
                 }
             }
         }
@@ -235,7 +247,7 @@ private fun LinkDialog(url: String, done: () -> Unit) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     AlertDialog(
-        done, title = { Text("Open this link?") },
+        done, title = { Text("Open this link?", style = Oxide.title) },
         text = { Text("It came from the agent's transcript and goes to:\n\n$url", style = Oxide.small) },
         confirmButton = {
             TextButton({
@@ -269,10 +281,11 @@ private fun LaunchScreen(spins: Boolean) {
         Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = "Starting…" }, Alignment.Center,
     ) {
         Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(160.dp))
-        if (spins && slow) Spinner(28.dp, Modifier.offset(y = 110.dp))
+        if (spins && slow) Spinner(48.dp, Modifier.offset(y = 120.dp))
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun LockScreen(lock: AppLock) {
     val activity = LocalActivity.current
@@ -281,8 +294,10 @@ private fun LockScreen(lock: AppLock) {
         Modifier.fillMaxSize().padding(24.dp), Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         Alignment.CenterHorizontally,
     ) {
-        OxideIcon(R.drawable.ic_lock, 40.dp)
-        Text("OxIDE Companion is locked", style = Oxide.bodyBold)
+        ShapedSign(MaterialShapes.Cookie9Sided, 160.dp, Oxide.colors.scheme.primaryContainer) {
+            Sign(R.drawable.sym_lock, 64.dp, tint = Oxide.colors.scheme.onPrimaryContainer)
+        }
+        Text("OxIDE Companion is locked", style = Oxide.title, textAlign = TextAlign.Center)
         val state = lock.state
         if (state == AppLock.State.NoScreenLock) {
             Text(
@@ -291,8 +306,9 @@ private fun LockScreen(lock: AppLock) {
         } else if (state is AppLock.State.Failed) {
             Text(state.why, color = Oxide.colors.textSecondary, textAlign = TextAlign.Center)
         }
-        Button({ activity?.let(lock::unlock) }) {
-            Text(if (state == AppLock.State.NoScreenLock) "Try Again" else "Unlock")
-        }
+        Button(
+            { activity?.let(lock::unlock) }, ButtonDefaults.shapesFor(64.dp), Modifier.height(64.dp),
+            contentPadding = ButtonDefaults.contentPaddingFor(64.dp),
+        ) { Text(if (state == AppLock.State.NoScreenLock) "Try Again" else "Unlock", style = Oxide.heading) }
     }
 }

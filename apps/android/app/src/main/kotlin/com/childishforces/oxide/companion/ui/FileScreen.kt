@@ -44,7 +44,7 @@ fun FileScreen(file: OpenedFile, app: AppModel, back: () -> Unit) {
                 held?.text != null -> Lines(held, file.line?.toInt(), padding)
                 held != null -> EmptyNote("This file isn't text. You can see it on your Mac.")
                 !app.canAct -> EmptyNote("Your Mac can't be reached right now.")
-                app.files.any { it.id == file.id } -> Spinner(40.dp, Modifier.align(Alignment.Center))
+                app.files.any { it.id == file.id } -> Spinner(64.dp, Modifier.align(Alignment.Center))
                 else -> EmptyNote("Your Mac no longer offers this file.")
             }
         }
@@ -76,14 +76,14 @@ private fun Lines(held: FileText, at: Int?, padding: PaddingValues) {
                 val n = first + i
                 Row(
                     Modifier.fillMaxWidth()
-                        .background(if (n == at) Oxide.colors.fillStrong else Color.Transparent)
+                        .background(if (n == at) Oxide.colors.chosen else Color.Transparent)
                         .padding(horizontal = 12.dp, vertical = 1.dp),
                     Arrangement.spacedBy(10.dp),
                 ) {
                     androidx.compose.foundation.text.selection.DisableSelection {
                         Text(
                             n.toString().padStart(digits), Modifier.clearAndSetSemantics {}, style = style,
-                            color = Oxide.colors.textSubtle)
+                            color = Oxide.colors.textSecondary)
                     }
                     Text(
                         line.ifEmpty { " " },

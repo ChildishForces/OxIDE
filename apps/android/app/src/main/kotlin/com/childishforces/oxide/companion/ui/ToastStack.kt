@@ -10,7 +10,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -31,11 +30,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -167,10 +168,10 @@ fun ToastStack(toaster: Toaster) {
                 Surface(
                     Modifier.align(Alignment.TopCenter).offset(y = (at.bottom - MORE).dp).requiredHeight(MORE.dp)
                         .clickable { toaster.expand(true) },
-                    CircleShape, Oxide.colors.popup, border = BorderStroke(1.dp, Oxide.colors.popupBorder),
+                    CircleShape, Oxide.colors.chosen, Oxide.colors.scheme.onSecondaryContainer,
                 ) {
                     Box(Modifier.padding(horizontal = 12.dp), Alignment.Center) {
-                        Text("+${at.waiting} more", style = Oxide.captionMedium, color = Oxide.colors.textSecondary)
+                        Text("+${at.waiting} more", style = Oxide.captionMedium)
                     }
                 }
             }
@@ -220,7 +221,7 @@ private fun ToastCard(card: Toaster.Card, place: Place, toaster: Toaster) {
         else if (toast.action != null) toaster.act(card.id)
     }
     val tapped by rememberUpdatedState(tap)
-    val shape = RoundedCornerShape(24.dp)
+    val shape = OxideShape.card
     val height = at.height.value
     Surface(
         Modifier.fillMaxWidth()
@@ -247,7 +248,6 @@ private fun ToastCard(card: Toaster.Card, place: Place, toaster: Toaster) {
             },
         // Solid, so one never shows through another.
         shape, Oxide.colors.popup, Oxide.colors.text, shadowElevation = 6.dp,
-        border = BorderStroke(1.dp, Oxide.colors.popupBorder),
     ) {
         Row(
             Modifier.wrapContentHeight(Alignment.Top, unbounded = true)
@@ -255,19 +255,8 @@ private fun ToastCard(card: Toaster.Card, place: Place, toaster: Toaster) {
                 .alpha(at.content.value).padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
             Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
         ) {
-            Row(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.padding(top = 1.dp)) {
-                    OxideIcon(
-                        when {
-                            toast.agent != null -> agentIcon(toast.agent)
-                            toast.document -> R.drawable.ic_doc_read
-                            toast.level == Toast.Level.Done -> R.drawable.ic_test_passed
-                            toast.level == Toast.Level.Error -> R.drawable.ic_status_error
-                            else -> R.drawable.ic_status_info
-                        }, 18.dp)
-                    // As in the session list: something waits for the user.
-                    if (toast.level == Toast.Level.Attention) AttentionDot(Oxide.colors.popup)
-                }
+            Row(Modifier.weight(1f), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                ToastSign(toast)
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(toast.title, style = Oxide.smallBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (toast.body.isNotEmpty()) {
@@ -278,7 +267,31 @@ private fun ToastCard(card: Toaster.Card, place: Place, toaster: Toaster) {
                 }
             }
             if (toast.action != null) {
-                TextButton({ toaster.act(card.id) }) { Text(toast.action.title, color = Oxide.colors.link) }
+                CardButton(toast.action.title) { toaster.act(card.id) }
+            }
+        }
+    }
+}
+
+/** What a toast is about, on a shape that goes with it. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ToastSign(toast: Toast) {
+    val s = Oxide.colors.scheme
+    val (shape, color, on) = when (toast.level) {
+        Toast.Level.Attention -> Triple(MaterialShapes.SoftBurst, s.tertiaryContainer, s.onTertiaryContainer)
+        Toast.Level.Error -> Triple(MaterialShapes.Cookie4Sided, s.errorContainer, s.onErrorContainer)
+        Toast.Level.Done -> Triple(MaterialShapes.Cookie9Sided, s.primaryContainer, s.onPrimaryContainer)
+        else -> Triple(MaterialShapes.Circle, s.secondaryContainer, s.onSecondaryContainer)
+    }
+    ShapedSign(shape, 40.dp, color) {
+        CompositionLocalProvider(LocalContentColor provides on) {
+            when {
+                toast.agent != null -> AgentLogo(toast.agent, 20.dp)
+                toast.document -> Sign(R.drawable.sym_read, 20.dp)
+                toast.level == Toast.Level.Done -> Sign(R.drawable.sym_check, 22.dp)
+                toast.level == Toast.Level.Error -> Sign(R.drawable.sym_error, 22.dp)
+                else -> Sign(R.drawable.sym_info, 22.dp)
             }
         }
     }

@@ -199,7 +199,9 @@ fn resources(root: &Path, res: &Path) -> Result {
         ),
     ];
     let map = icon_map(&light);
-    for (name, source) in ICONS {
+    // The others' places are taken by Material Symbols, in the app's own
+    // resources (D-1798837226).
+    for (name, source) in ICONS.iter().filter(|(name, _)| name.starts_with("agent")) {
         let svg = read(root.join(source))?;
         let name = format!("ic_{}.xml", snake(name));
         let vector = |svg: &str| vector(svg).map_err(|e| format!("{source}: {e}"));
@@ -268,10 +270,24 @@ fn snake(name: &str) -> String {
     out
 }
 
-/// A theme's `<color>`s: `oxide_background`, as `#AARRGGBB`.
+/// The colors that mean something by themselves, by their names' start: the
+/// rest of the app's are the phone's own palette (D-1798837226).
+const MEANINGS: &[&str] = &[
+    "success",
+    "warning",
+    "attention",
+    "added",
+    "removed",
+    "projectIcon",
+];
+
+/// A theme's `<color>`s: `oxide_success`, as `#AARRGGBB`.
 fn colors(theme: &Theme) -> Result<String> {
     let mut s = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n");
-    for (name, key) in COLORS {
+    for (name, key) in COLORS
+        .iter()
+        .filter(|(name, _)| MEANINGS.iter().any(|m| name.starts_with(m)))
+    {
         let [r, g, b, a] = theme
             .colour(key)?
             .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
@@ -520,7 +536,7 @@ mod tests {
         for f in [
             "values/oxide_colors.xml",
             "values-night/oxide_colors.xml",
-            "drawable/ic_general_settings.xml",
+            "drawable/ic_agent_codex.xml",
             "drawable-night/ic_agent_claude.xml",
             "font/inter_regular.ttf",
             "mipmap-anydpi/ic_launcher.xml",

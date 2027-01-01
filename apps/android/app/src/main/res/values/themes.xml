@@ -2,7 +2,7 @@
 <resources>
     <!-- Before Compose draws: the launch screen, and the window behind it. -->
     <style name="Companion" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@color/oxide_background</item>
-        <item name="android:windowSplashScreenBackground">@color/oxide_background</item>
+        <item name="android:windowBackground">@color/window</item>
+        <item name="android:windowSplashScreenBackground">@color/window</item>
     </style>
 </resources>

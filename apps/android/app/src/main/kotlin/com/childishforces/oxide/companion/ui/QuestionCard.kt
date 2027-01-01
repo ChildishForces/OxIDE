@@ -8,8 +8,9 @@
 
 package com.childishforces.oxide.companion.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,9 +27,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -71,7 +74,7 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /** The card's padding, which the questions slide across. */
-private val PADDING = 12.dp
+private val PADDING = 14.dp
 
 /** How much further in its text is, level with the other cards'. */
 private val INSET = 8.dp
@@ -96,11 +99,11 @@ fun QuestionCard(b: EntryBody.Question, chat: ChatState, app: AppModel) {
             change { it.copy(step = next) }
         }
     }
-    OxideCard(padding = PaddingValues(top = 16.dp, bottom = PADDING), spacing = 16.dp) {
+    OxideCard(padding = PaddingValues(top = 20.dp, bottom = PADDING), spacing = 16.dp) {
         val inset = Modifier.padding(horizontal = PADDING + INSET)
         // The form's title is its first question's text.
         if (b.fields.none { it.label == b.title }) {
-            SelectionContainer(inset) { Text(b.title, style = Oxide.bodyBold) }
+            SelectionContainer(inset) { Text(b.title, style = Oxide.heading) }
         }
         if (app.isPending(b.request)) {
             Sending(inset)
@@ -136,27 +139,31 @@ private const val FOLLOW = 700L
  * A bar for each question, the one shown and those answered colored, and which
  * one this is. Tapping a bar goes to its question.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Steps(fields: List<Field>, draft: QuestionDraft, step: Int, go: (Int) -> Unit, modifier: Modifier) {
     val c = Oxide.colors
     Row(modifier, Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
         fields.forEachIndexed { i, field ->
             val answered = draft.answers(field)
+            // The one shown is the longest.
+            val part by animateFloatAsState(
+                if (i == step) 2.5f else 1f, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "bar")
             Box(
-                Modifier.weight(1f).clip(CircleShape)
+                Modifier.weight(maxOf(part, 0.1f)).clip(CircleShape)
                     .selectable(i == step, role = Role.Tab) { go(i) }
                     .semantics {
                         contentDescription = "Question ${i + 1} of ${fields.size}: ${field.header ?: field.label}"
                         stateDescription = if (answered) "Answered" else "Not answered"
                     }
-                    .height(28.dp).padding(vertical = 12.dp)
+                    .height(32.dp).padding(vertical = 11.dp)
                     .background(
-                        if (i == step) c.accent else if (answered) c.accent.copy(alpha = 0.45f) else c.fillStrong,
+                        if (i == step) c.accent else if (answered) c.accent.copy(alpha = 0.5f) else c.fill,
                         CircleShape))
         }
         Text(
             "${step + 1} / ${fields.size}", Modifier.padding(start = 6.dp).clearAndSetSemantics {},
-            style = Oxide.caption, color = c.textMuted)
+            style = Oxide.caption, color = c.textSecondary)
     }
 }
 
@@ -247,16 +254,21 @@ private fun Input(
  * An option: a radio button or a check box, its label, "Recommended", and what
  * choosing it means.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun OptionRow(
     label: String, description: String?, recommended: Boolean, multiple: Boolean, on: Boolean,
     enabled: Boolean, tap: () -> Unit,
 ) {
     val c = Oxide.colors
+    // The chosen one is rounder, and in the palette's second color.
+    val corner by animateDpAsState(
+        if (on) 28.dp else 12.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = "corner")
+    val color by animateColorAsState(
+        if (on) c.scheme.secondaryContainer else c.row, MaterialTheme.motionScheme.fastEffectsSpec(), label = "option")
     Surface(
-        Modifier.fillMaxWidth(), OxideShape.box, c.fillSubtle, c.text,
-        border = if (on) BorderStroke(1.dp, c.accent) else null,
+        Modifier.fillMaxWidth(), RoundedCornerShape(corner.coerceAtLeast(0.dp)), color,
+        if (on) c.scheme.onSecondaryContainer else c.text,
     ) {
         val act = if (multiple) {
             Modifier.toggleable(on, enabled, Role.Checkbox) { tap() }
@@ -264,7 +276,7 @@ private fun OptionRow(
             Modifier.selectable(on, enabled, Role.RadioButton, onClick = tap)
         }
         Row(
-            act.heightIn(min = 48.dp).padding(start = 12.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
+            act.heightIn(min = 56.dp).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
             Arrangement.spacedBy(12.dp),
         ) {
             Box(Modifier.padding(top = 1.dp)) {
@@ -275,21 +287,21 @@ private fun OptionRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(label)
+                    Text(label, style = Oxide.bodyMedium)
                     if (recommended) Tag("Recommended")
                 }
-                if (description != null) Text(description, style = Oxide.small, color = c.textMuted)
+                if (description != null) Text(description, style = Oxide.small, color = c.textSecondary)
             }
         }
     }
 }
 
-/** A small grey tag: a question's header, "Recommended". */
+/** A small tag: a question's header, "Recommended". */
 @Composable
 private fun Tag(text: String, modifier: Modifier = Modifier) {
     val c = Oxide.colors
-    Surface(modifier, CircleShape, c.fill, c.textMuted, border = BorderStroke(1.dp, c.borderStrong)) {
-        Text(text, Modifier.padding(horizontal = 9.dp, vertical = 2.dp), style = Oxide.caption)
+    Surface(modifier, CircleShape, c.scheme.tertiaryContainer, c.scheme.onTertiaryContainer) {
+        Text(text, Modifier.padding(horizontal = 10.dp, vertical = 3.dp), style = Oxide.captionMedium)
     }
 }
 

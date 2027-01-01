@@ -1,7 +1,6 @@
 // The prompt's field and its buttons under the transcript: the prompts
 // waiting for the agent to be done, the session's model and permission mode,
-// then the field with what's attached, and Stop while the agent works. The
-// text, the icons and the send button's blue are the desktop composer's.
+// then the field with what's attached, and Stop while the agent works.
 
 package com.childishforces.oxide.companion.ui
 
@@ -29,6 +28,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,17 +39,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AssistChip
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Surface
@@ -110,7 +111,7 @@ fun Composer(chat: ChatState, app: AppModel) {
     Column(
         Modifier.widthIn(max = COLUMN).fillMaxWidth()
             .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
-        Arrangement.spacedBy(4.dp),
+        Arrangement.spacedBy(8.dp),
     ) {
         QueuedPrompts(chat, app) { q ->
             // Its text goes in the field. It stays in the queue, and in its
@@ -183,7 +184,7 @@ private fun send(chat: ChatState, app: AppModel) {
     app.act(ActKind.Prompt(typed, media.map { it.sent }), chat.ref, label = "Prompt", media = media)
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun PromptRow(chat: ChatState, app: AppModel, field: FocusRequester) {
     val c = Oxide.colors
@@ -229,27 +230,29 @@ private fun PromptRow(chat: ChatState, app: AppModel, field: FocusRequester) {
             rest
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
+    // Stop brings its own gap, so the field slides over as it goes.
+    Row(verticalAlignment = Alignment.Bottom) {
         // Its turn is still under way while it waits for an answer.
         AnimatedVisibility(
             app.isWorking(chat.ref), enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut(),
         ) {
             FilledTonalIconButton(
                 { app.act(ActKind.Stop, chat.ref, label = "Stop") },
-                Modifier.size(48.dp).semantics { contentDescription = "Stop" },
+                IconButtonDefaults.shapes(),
+                Modifier.padding(end = 8.dp).size(56.dp).semantics { contentDescription = "Stop" },
                 enabled = app.canAct && !app.isPending(chat.ref),
-                colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = c.fillSubtle),
-            ) { OxideIcon(R.drawable.ic_run_stop, 22.dp) }
+                colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = c.scheme.errorContainer, contentColor = c.scheme.onErrorContainer),
+            ) { Sign(R.drawable.sym_stop, 26.dp) }
         }
         Surface(
-            Modifier.weight(1f), RoundedCornerShape(24.dp), c.fillSubtle, c.text,
+            Modifier.weight(1f), OxideShape.card, c.card, c.text,
         ) {
             Column(Modifier.animateContentSize()) {
                 if (editing != null) EditingQueued(editing.attached.toInt()) {
                     chat.stopEditing()
                     focus.clearFocus()
                 } else if (chat.media.isNotEmpty()) ComposerMediaRow(chat)
-                Row(verticalAlignment = Alignment.Bottom) {
+                Row(Modifier.padding(4.dp), verticalAlignment = Alignment.Bottom) {
                     ToolButton(
                         "Add pictures or videos",
                         {
@@ -259,7 +262,7 @@ private fun PromptRow(chat: ChatState, app: AppModel, field: FocusRequester) {
                             else one.launch(PickVisualMediaRequest(both))
                         },
                         enabled = editing == null && chat.media.size < ComposerMedia.MOST,
-                    ) { OxideIcon(R.drawable.ic_attach, 22.dp) }
+                    ) { Sign(R.drawable.sym_add) }
                     BasicTextField(
                         chat.text,
                         Modifier.weight(1f).contentReceiver(receive).focusRequester(field)
@@ -267,10 +270,10 @@ private fun PromptRow(chat: ChatState, app: AppModel, field: FocusRequester) {
                         textStyle = Oxide.body.copy(color = c.text),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         lineLimits = TextFieldLineLimits.MultiLine(1, 6),
-                        cursorBrush = SolidColor(c.checked),
+                        cursorBrush = SolidColor(c.accent),
                         decorator = { inner ->
                             Box(Modifier.heightIn(min = 48.dp).padding(vertical = 12.dp), Alignment.CenterStart) {
-                                if (chat.text.text.isEmpty()) Text("Describe a task", color = c.textGrey)
+                                if (chat.text.text.isEmpty()) Text("Describe a task", color = c.textSecondary)
                                 inner()
                             }
                         })
@@ -284,10 +287,11 @@ private fun PromptRow(chat: ChatState, app: AppModel, field: FocusRequester) {
                                     send(chat, app)
                                     focus.clearFocus()
                                 },
-                                Modifier.size(40.dp)
+                                IconButtonDefaults.shapes(),
+                                Modifier.size(48.dp)
                                     .semantics { contentDescription = if (editing == null) "Send" else "Save" },
                                 enabled = app.canAct,
-                            ) { Sign(R.drawable.ic_arrow_up, 20.dp) }
+                            ) { Sign(R.drawable.sym_send) }
                         }
                     }
                 }
@@ -307,7 +311,7 @@ private fun ComposerMediaRow(chat: ChatState) {
         Arrangement.spacedBy(8.dp),
     ) {
         for (m in chat.media) {
-            Box(Modifier.size(72.dp).clip(OxideShape.box).background(Oxide.colors.fillStrong)) {
+            Box(Modifier.size(72.dp).clip(OxideShape.box).background(Oxide.colors.chosen)) {
                 m.thumbnail?.let {
                     Image(
                         it, if (m.isVideo) "Video" else "Picture", Modifier.fillMaxSize(),
@@ -324,7 +328,7 @@ private fun ComposerMediaRow(chat: ChatState) {
                     Alignment.Center,
                 ) {
                     Box(Modifier.size(22.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), Alignment.Center) {
-                        Sign(R.drawable.ic_close_small, 14.dp, tint = Color.White)
+                        Sign(R.drawable.sym_close, 14.dp, tint = Color.White)
                     }
                 }
             }
@@ -347,9 +351,9 @@ private fun EditingQueued(attached: Int, cancel: () -> Unit) {
                 1 -> "1 attachment kept"
                 else -> "$attached attachments kept"
             },
-            Modifier.weight(1f), style = Oxide.small, color = Oxide.colors.textGrey, maxLines = 1,
+            Modifier.weight(1f), style = Oxide.small, color = Oxide.colors.textSecondary, maxLines = 1,
             overflow = TextOverflow.Ellipsis)
-        ToolButton("Cancel editing", cancel) { OxideIcon(R.drawable.ic_close_small, 18.dp) }
+        ToolButton("Cancel editing", cancel) { Sign(R.drawable.sym_close, 18.dp) }
     }
 }
 
@@ -374,17 +378,22 @@ private fun ChoicesRow(ref: SessionRef, app: AppModel) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ChoiceMenu(choices: Choices, label: String, enabled: Boolean, pick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        AssistChip(
-            { open = true }, { Text(choices.name, style = Oxide.small, maxLines = 1) },
-            Modifier.semantics {
+        FilledTonalButton(
+            { open = true }, ButtonDefaults.shapes(),
+            Modifier.heightIn(min = 36.dp).semantics {
                 contentDescription = label
                 stateDescription = choices.name
             },
-            enabled, trailingIcon = { OxideIcon(R.drawable.ic_chevron_down, 14.dp) }, shape = CircleShape)
+            enabled, contentPadding = PaddingValues(start = 16.dp, end = 10.dp),
+        ) {
+            Text(choices.name, style = Oxide.smallMedium, maxLines = 1)
+            Sign(R.drawable.sym_down, 18.dp, Modifier.padding(start = 2.dp))
+        }
         DropdownMenu(open, { open = false }, Modifier.widthIn(max = 320.dp), shape = OxideShape.menu) {
             for (o in choices.options) {
                 ChoiceItem(o.name, o.id == choices.current, o.description) {
@@ -405,7 +414,7 @@ private fun ChoiceMenu(choices: Choices, label: String, enabled: Boolean, pick: 
 @Composable
 private fun QueuedPrompts(chat: ChatState, app: AppModel, edit: (QueuedPrompt) -> Unit) {
     val queue = app.queues[chat.ref]?.takeIf { it.prompts.isNotEmpty() } ?: return
-    Surface(Modifier.fillMaxWidth(), RoundedCornerShape(24.dp), Oxide.colors.fillSubtle, Oxide.colors.text) {
+    Surface(Modifier.fillMaxWidth(), OxideShape.card, Oxide.colors.scheme.surfaceContainerLow, Oxide.colors.text) {
         // About three and a half lines, so that a longer queue shows it
         // scrolls.
         Column(Modifier.heightIn(max = 168.dp).verticalScroll(rememberScrollState()).animateContentSize()) {
@@ -413,7 +422,7 @@ private fun QueuedPrompts(chat: ChatState, app: AppModel, edit: (QueuedPrompt) -
             if (queue.more > 0) {
                 Text(
                     "and ${queue.more} more", Modifier.padding(start = 40.dp, bottom = 10.dp),
-                    style = Oxide.caption, color = Oxide.colors.textGrey)
+                    style = Oxide.caption, color = Oxide.colors.textSecondary)
             }
         }
     }
@@ -425,7 +434,7 @@ private fun QueuedRow(q: QueuedPrompt, chat: ChatState, app: AppModel, edit: (Qu
     val key = "queued:${q.id}"
     // Shown whole, not only its first line.
     val whole = key in chat.open
-    Row(Modifier.background(if (chat.editing?.id == q.id) c.fillStrong else Color.Transparent)) {
+    Row(Modifier.background(if (chat.editing?.id == q.id) c.chosen else Color.Transparent)) {
         Row(
             Modifier.weight(1f)
                 .clickable(onClickLabel = if (whole) "Show its first line" else "Show all of it") {
@@ -435,12 +444,12 @@ private fun QueuedRow(q: QueuedPrompt, chat: ChatState, app: AppModel, edit: (Qu
                 .padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = if (app.scopes.prompt) 0.dp else 16.dp),
             Arrangement.spacedBy(8.dp),
         ) {
-            OxideIcon(R.drawable.ic_queued, 16.dp, Modifier.padding(top = 2.dp))
+            Sign(R.drawable.sym_queued, 16.dp, Modifier.padding(top = 2.dp))
             Text(
                 if (whole) q.text + (if (q.truncated) "…" else "") else q.firstLine,
                 Modifier.weight(1f).semantics { contentDescription = "Queued: ${q.text}" },
                 style = Oxide.small, maxLines = if (whole) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
-            if (q.attached > 0u) Text("+${q.attached}", style = Oxide.small, color = c.textGrey)
+            if (q.attached > 0u) Text("+${q.attached}", style = Oxide.small, color = c.textSecondary)
         }
         if (!app.scopes.prompt) return@Row
         Box {

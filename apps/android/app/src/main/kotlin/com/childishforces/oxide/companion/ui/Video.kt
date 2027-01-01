@@ -228,7 +228,10 @@ fun GalleryVideo(
         }
         val failed = playback.failed
         when {
-            failed != null -> Note(failed, Modifier.padding(24.dp))
+            // On a surface of its own: the picture behind may be any color.
+            failed != null -> Surface(
+                Modifier.padding(24.dp), CircleShape, Oxide.colors.popup, Oxide.colors.text,
+            ) { Text(failed, Modifier.padding(20.dp, 12.dp), style = Oxide.small) }
             playback.waiting -> Spinner(44.dp)
             !playback.playing && chrome -> FilledTonalIconButton(
                 playback::toggle, Modifier.size(72.dp).semantics { contentDescription = "Play" },

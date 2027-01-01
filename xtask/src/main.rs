@@ -65,8 +65,8 @@ cargo xtask android-core [--abi arm64-v8a|x86_64]... [--release]
     Build the Android companion app's Rust core (apps/core, ADR 0026) for
     phones and the emulator (or the ABIs given, as the Gradle build does),
     into apps/android/Generated/, with its Kotlin bindings (UniFFI), the
-    desktop's colors, icons and font as Android resources, the launcher
-    icon and the core's third-party notices. Needs Android's NDK
+    agents' logos, the colors with a meaning and the font as Android
+    resources, the launcher icon and the core's third-party notices. Needs Android's NDK
     (ANDROID_NDK_HOME, or the newest under ANDROID_HOME) and the Rust
     targets aarch64-linux-android and x86_64-linux-android.
 

@@ -7,6 +7,8 @@
 
 package com.childishforces.oxide.companion.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,14 +39,22 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ListItemShapes
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -59,8 +69,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -93,23 +104,36 @@ import com.childishforces.oxide.companion.model.stateOf
 import com.childishforces.oxide.companion.support.Device
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SessionListScreen(app: AppModel, nav: Navigator) {
     var search by rememberSaveable { mutableStateOf("") }
-    val scroll = TopAppBarDefaults.pinnedScrollBehavior()
+    val list = rememberLazyListState()
+    // What's found is read from its top.
+    val find = { text: String ->
+        search = text
+        list.requestScrollToItem(0)
+    }
+    val focused = LocalFocusManager.current
+    BackHandler(search.isNotEmpty()) {
+        find("")
+        focused.clearFocus()
+    }
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
+        Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
-            TopAppBar(
+            LargeFlexibleTopAppBar(
                 title = {
                     Text(
                         app.macName ?: app.mac?.name ?: "OxIDE", Modifier.semantics { heading() },
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
+                subtitle = { Text(doing(app)) },
                 actions = {
                     ConnectionButton(app)
                     ToolButton("Settings", { nav.show(Screen.Settings) }) {
-                        OxideIcon(R.drawable.ic_general_settings, 22.dp)
+                        Sign(R.drawable.sym_settings)
                     }
                 },
                 windowInsets = Insets.top,
@@ -117,12 +141,11 @@ fun SessionListScreen(app: AppModel, nav: Navigator) {
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Oxide.colors.shell, scrolledContainerColor = Oxide.colors.shell))
         },
-        bottomBar = { SearchBar(search, { search = it }, app, nav) },
+        bottomBar = { SearchBar(search, find, app, nav) },
         containerColor = Oxide.colors.shell,
         contentWindowInsets = WindowInsets(0),
     ) { padding ->
         val focus = LocalFocusManager.current
-        val list = rememberLazyListState()
         // At the top it stays at the top, whatever comes in above its rows.
         val shown = listOf(app.otherAsks, app.previews, app.otherFiles, app.listed)
         val last = remember { arrayOf(shown) }
@@ -139,21 +162,38 @@ fun SessionListScreen(app: AppModel, nav: Navigator) {
             delay(if (app.link == LinkState.Connecting) 10_000 else 400)
             pulled = false
         }
+        val pull = rememberPullToRefreshState()
         PullToRefreshBox(
             pulled,
             {
                 pulled = true
                 app.retryNow()
             },
-            Modifier.fillMaxSize().padding(padding)
-                .windowInsetsPadding(Insets.sides),
-            contentAlignment = Alignment.TopCenter,
+            Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).windowInsetsPadding(Insets.sides),
+            pull, contentAlignment = Alignment.TopCenter,
+            indicator = {
+                PullToRefreshDefaults.LoadingIndicator(pull, pulled, Modifier.align(Alignment.TopCenter))
+            },
         ) {
             LazyColumn(
-                Modifier.fillMaxSize(), list, PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
+                Modifier.fillMaxSize(), list, // The rows go on under the search field.
+                PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = padding.calculateBottomPadding() + 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) { rows(app, nav, search) }
         }
+    }
+}
+
+/** What goes on, under the Mac's name. */
+private fun doing(app: AppModel): String {
+    val link = app.shownLink
+    if (link != LinkState.Connected) return link.title
+    val waiting = app.listed.count { it.state == SessionState.WAITING } + app.otherAsks.size
+    val working = app.listed.count { it.state == SessionState.WORKING }
+    return when {
+        waiting > 0 -> if (waiting == 1) "1 thing needs your input" else "$waiting things need your input"
+        working > 0 -> if (working == 1) "1 agent working" else "$working agents working"
+        else -> link.title
     }
 }
 
@@ -162,14 +202,14 @@ private fun LazyListScope.rows(app: AppModel, nav: Navigator, search: String) {
     if (words.isEmpty()) askCards(app)
     if (words.isEmpty() && app.previews.isNotEmpty()) {
         item("previews") { SectionTitle("Previews") }
-        group(app.previews, { "preview:${it.project}" }) { p, shape ->
-            PreviewRow(p, shape) { nav.show(Screen.Preview(p.project)) }
+        group(app.previews, { "preview:${it.project}" }) { p, shapes ->
+            PreviewRow(p, shapes) { nav.show(Screen.Preview(p.project)) }
         }
     }
     val files = app.otherFiles
     if (words.isEmpty() && files.isNotEmpty()) {
         item("files") { SectionTitle("Opened for you") }
-        group(files, { "file:${it.id}" }) { f, shape -> OpenedFileRow(f, shape) { nav.show(Screen.File(f)) } }
+        group(files, { "file:${it.id}" }) { f, shapes -> OpenedFileRow(f, shapes) { nav.show(Screen.File(f)) } }
     }
     val all = app.listed
     val found = if (words.isEmpty()) all else all.filter { SessionSearch.matches(it, words) }
@@ -190,8 +230,8 @@ private fun LazyListScope.rows(app: AppModel, nav: Navigator, search: String) {
                     if (words.isEmpty()) ({ app.toggleCollapsed(project) }) else null, Modifier.animateItem())
             }
             if (!collapsed) {
-                group(its, { "session:${it.id.project}:${it.id.session}" }) { s, shape ->
-                    SessionRow(s, shape, nav.beside && nav.chat?.ref == s.id) { nav.open(s.id) }
+                group(its, { "session:${it.id.project}:${it.id.session}" }) { s, shapes ->
+                    SessionRow(s, shapes, nav.beside && nav.chat?.ref == s.id) { nav.open(s.id) }
                 }
             }
         }
@@ -214,27 +254,37 @@ private fun LazyListScope.askCards(app: AppModel) {
 
 /**
  * Rows that belong together, as Android's own lists show them: close to each
- * other, rounded where the group ends.
+ * other, rounded where the group ends and where one's pressed or chosen.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 private fun <T : Any> LazyListScope.group(
-    rows: List<T>, key: (T) -> String, row: @Composable LazyItemScope.(T, RoundedCornerShape) -> Unit,
+    rows: List<T>, key: (T) -> String, row: @Composable LazyItemScope.(T, ListItemShapes) -> Unit,
 ) {
     rows.forEachIndexed { i, r ->
         item(key(r), "row") {
-            val top = if (i == 0) 20.dp else 4.dp
-            val bottom = if (i == rows.lastIndex) 20.dp else 4.dp
-            Box(Modifier.animateItem().widthIn(max = COLUMN).padding(bottom = 2.dp)) {
-                row(r, RoundedCornerShape(top, top, bottom, bottom))
+            Box(Modifier.animateItem().widthIn(max = COLUMN).padding(bottom = ListItemDefaults.SegmentedGap)) {
+                row(r, rowShapes(i, rows.size))
             }
         }
     }
 }
 
+/** A row's shapes as the [i]th of [count]. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun rowShapes(i: Int, count: Int): ListItemShapes {
+    val ends = 24.dp
+    val top = if (i == 0) ends else 6.dp
+    val bottom = if (i == count - 1) ends else 6.dp
+    return ListItemDefaults.segmentedShapes(
+        i, count, ListItemDefaults.shapes(shape = RoundedCornerShape(top, top, bottom, bottom)))
+}
+
 @Composable
 private fun EmptyGroup(text: String, more: @Composable () -> Unit = {}) {
-    Surface(Modifier.widthIn(max = COLUMN).fillMaxWidth().padding(top = 8.dp), RoundedCornerShape(20.dp), Oxide.colors.background) {
-        Column(Modifier.padding(20.dp, 16.dp), Arrangement.spacedBy(12.dp)) {
-            Text(text, style = Oxide.small, color = Oxide.colors.textGrey)
+    Surface(Modifier.widthIn(max = COLUMN).fillMaxWidth().padding(top = 8.dp), OxideShape.card, Oxide.colors.row) {
+        Column(Modifier.padding(24.dp), Arrangement.spacedBy(12.dp)) {
+            Text(text, color = Oxide.colors.textSecondary)
             more()
         }
     }
@@ -251,9 +301,9 @@ private fun emptyText(app: AppModel): String = when {
 fun SectionTitle(text: String) {
     Text(
         text,
-        Modifier.widthIn(max = COLUMN).fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 18.dp, bottom = 8.dp)
+        Modifier.widthIn(max = COLUMN).fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 24.dp, bottom = 10.dp)
             .semantics { heading() },
-        style = Oxide.smallBold, color = Oxide.colors.text)
+        style = Oxide.smallBold, color = Oxide.colors.accent)
 }
 
 // MARK: Search and New Session
@@ -264,32 +314,33 @@ private fun SearchBar(text: String, change: (String) -> Unit, app: AppModel, nav
     val focus = LocalFocusManager.current
     var focused by remember { mutableStateOf(false) }
     Box(
-        Modifier.fillMaxWidth().background(c.shell)
+        Modifier.fillMaxWidth()
+            .background(Brush.verticalGradient(0f to c.shell.copy(alpha = 0f), 0.4f to c.shell, 1f to c.shell))
             .windowInsetsPadding(Insets.bottom.union(Insets.sides)),
         Alignment.Center,
     ) {
         Row(
-            Modifier.widthIn(max = COLUMN).padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.widthIn(max = COLUMN).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
             Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
         ) {
-            Surface(Modifier.weight(1f), CircleShape, c.background, c.text) {
+            Surface(Modifier.weight(1f), CircleShape, c.scheme.surfaceContainerHighest, c.text) {
                 Row(
-                    Modifier.heightIn(min = 56.dp).padding(start = 18.dp, end = 4.dp), Arrangement.spacedBy(12.dp),
+                    Modifier.heightIn(min = 64.dp).padding(start = 20.dp, end = 4.dp), Arrangement.spacedBy(12.dp),
                     Alignment.CenterVertically,
                 ) {
-                    OxideIcon(R.drawable.ic_general_search, 20.dp)
+                    Sign(R.drawable.sym_search, tint = c.textSecondary)
                     BasicTextField(
                         text, change,
                         Modifier.weight(1f).onFocusChanged { focused = it.isFocused }
                             .semantics { contentDescription = "Search sessions" },
                         textStyle = Oxide.body.copy(color = c.text), singleLine = true,
-                        cursorBrush = SolidColor(c.checked),
+                        cursorBrush = SolidColor(c.accent),
                         keyboardOptions = KeyboardOptions(
                             KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions { focus.clearFocus() },
                         decorationBox = { inner ->
                             Box(Modifier.padding(vertical = 14.dp)) {
-                                if (text.isEmpty()) Text("Search sessions", color = c.textGrey, maxLines = 1)
+                                if (text.isEmpty()) Text("Search sessions", color = c.textSecondary, maxLines = 1)
                                 inner()
                             }
                         })
@@ -297,15 +348,16 @@ private fun SearchBar(text: String, change: (String) -> Unit, app: AppModel, nav
                         ToolButton("Close Search", {
                             change("")
                             focus.clearFocus()
-                        }) { OxideIcon(R.drawable.ic_close_small, 20.dp) }
+                        }) { Sign(R.drawable.sym_close, tint = c.textSecondary) }
                     }
                 }
             }
             if (app.offersStart) {
                 FloatingActionButton(
                     { if (app.canStart) nav.show(Screen.NewSession) },
-                    Modifier.semantics { contentDescription = "New Session" },
-                ) { Sign(R.drawable.ic_general_add, 22.dp, tint = c.buttonDefaultText) }
+                    Modifier.size(64.dp).semantics { contentDescription = "New Session" },
+                    RoundedCornerShape(22.dp), c.scheme.primary, c.scheme.onPrimary,
+                ) { Sign(R.drawable.sym_add, 28.dp) }
             }
         }
     }
@@ -325,7 +377,7 @@ private fun ConnectionButton(app: AppModel) {
         ToolButton("Connection", { open = true }, Modifier.semantics { stateDescription = link.title }) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 ConnectionDot(link)
-                OxideIcon(R.drawable.ic_chevron_down, 14.dp)
+                Sign(R.drawable.sym_down, 18.dp)
             }
         }
         DropdownMenu(open, { open = false }, shape = OxideShape.menu) {
@@ -350,7 +402,7 @@ private fun ConnectionButton(app: AppModel) {
 }
 
 @Composable
-private fun Detail(text: String) = Text(text, style = Oxide.small, color = Oxide.colors.textGrey)
+private fun Detail(text: String) = Text(text, style = Oxide.small, color = Oxide.colors.textSecondary)
 
 /**
  * Filled when connected, a ring when not (told apart without color), a
@@ -376,27 +428,25 @@ private fun ConnectionDot(link: LinkState) {
  * it's doing.
  */
 @Composable
-private fun SessionRow(s: SessionSummary, shape: RoundedCornerShape, chosen: Boolean, open: () -> Unit) {
+private fun SessionRow(s: SessionSummary, shapes: ListItemShapes, chosen: Boolean, open: () -> Unit) {
     val c = Oxide.colors
-    ListRow(shape, open, chosen, { AgentIcon(s.agent, s.state) }) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(s.shownTitle, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (s.updated > 0u) {
-                Text(ago(s.updated, now()), Modifier.padding(top = 2.dp), style = Oxide.small, color = c.textGrey)
+    ListRow(
+        shapes, open, chosen, { AgentIcon(s.agent, s.state) },
+        end = if (s.updated > 0u) ({ Text(ago(s.updated, now()), style = Oxide.caption) }) else null,
+        under = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(s.agent, style = Oxide.small)
+                val (text, color) = when (s.state) {
+                    SessionState.WORKING -> "· Working" to c.accent
+                    SessionState.WAITING ->
+                        (if (s.waiting > 1u) "· ${s.waiting} need input" else "· Needs input") to c.scheme.tertiary
+                    SessionState.FAILED -> "· Failed" to c.error
+                    SessionState.IDLE -> return@Row
+                }
+                Text(text, style = Oxide.smallBold, color = color)
             }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(s.agent, style = Oxide.small, color = c.textSecondary)
-            val (text, color) = when (s.state) {
-                SessionState.WORKING -> "· Working" to c.textSecondary
-                SessionState.WAITING ->
-                    (if (s.waiting > 1u) "· ${s.waiting} need input" else "· Needs input") to c.attention
-                SessionState.FAILED -> "· Failed" to c.error
-                SessionState.IDLE -> return@Row
-            }
-            Text(text, style = Oxide.small, color = color)
-        }
-    }
+        },
+    ) { Text(s.shownTitle, style = Oxide.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis) }
 }
 
 /** The time in seconds, a minute at a time: what "5m" is counted from. */
@@ -412,50 +462,61 @@ private fun now(): Long {
     return now
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ListRow(
-    shape: RoundedCornerShape, open: () -> Unit, chosen: Boolean = false, icon: @Composable () -> Unit,
-    content: @Composable () -> Unit,
+    shapes: ListItemShapes, open: () -> Unit, chosen: Boolean = false, icon: @Composable () -> Unit,
+    end: (@Composable () -> Unit)? = null, under: @Composable () -> Unit, content: @Composable () -> Unit,
 ) {
-    Surface(
-        open, Modifier.fillMaxWidth().semantics { selected = chosen }, shape = shape,
-        color = if (chosen) Oxide.colors.fillStrong else Oxide.colors.background, contentColor = Oxide.colors.text,
-    ) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.spacedBy(14.dp)) {
-            Box(Modifier.padding(top = 2.dp)) { icon() }
-            Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) { content() }
-        }
+    SegmentedListItem(
+        selected = chosen, onClick = open, shapes = shapes, leadingContent = icon, trailingContent = end,
+        supportingContent = under, verticalAlignment = Alignment.CenterVertically,
+        colors = ListItemDefaults.segmentedColors(containerColor = Oxide.colors.row),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp), content = content)
+}
+
+/** What a row that isn't a session is, on a shape of its own. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun RowSign(@DrawableRes sign: Int, failed: Boolean = false) {
+    val s = Oxide.colors.scheme
+    ShapedSign(MaterialShapes.Cookie4Sided, 44.dp, if (failed) s.errorContainer else s.secondaryContainer) {
+        Sign(sign, 22.dp, tint = if (failed) s.onErrorContainer else s.onSecondaryContainer)
     }
 }
 
 /** A project's preview. */
 @Composable
-private fun PreviewRow(p: Preview, shape: RoundedCornerShape, open: () -> Unit) {
+private fun PreviewRow(p: Preview, shapes: ListItemShapes, open: () -> Unit) {
     val c = Oxide.colors
-    ListRow(shape, open, icon = { OxideIcon(R.drawable.ic_preview, 20.dp) }) {
-        Text(p.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                p.projectName, Modifier.weight(1f, fill = false), style = Oxide.small, color = c.textSecondary,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            when (p.state) {
-                is PreviewState.Working -> Text("· Building", style = Oxide.small, color = c.textSecondary)
-                is PreviewState.Failed -> Text("· Failed", style = Oxide.small, color = c.error)
-                is PreviewState.Idle, is PreviewState.Ready -> {}
+    ListRow(
+        shapes, open, icon = { RowSign(R.drawable.sym_preview, p.state is PreviewState.Failed) },
+        under = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    p.projectName, Modifier.weight(1f, fill = false), style = Oxide.small, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+                when (p.state) {
+                    is PreviewState.Working -> Text("· Building", style = Oxide.smallBold, color = c.accent)
+                    is PreviewState.Failed -> Text("· Failed", style = Oxide.smallBold, color = c.error)
+                    is PreviewState.Idle, is PreviewState.Ready -> {}
+                }
             }
-        }
-    }
+        },
+    ) { Text(p.name, style = Oxide.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis) }
 }
 
 /** A file an agent opened for the user to see. */
 @Composable
-private fun OpenedFileRow(f: OpenedFile, shape: RoundedCornerShape, open: () -> Unit) {
-    ListRow(shape, open, icon = { OxideIcon(R.drawable.ic_doc_read, 20.dp) }) {
-        Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(
-            "${f.projectName} · ${f.path}", style = Oxide.small, color = Oxide.colors.textSecondary, maxLines = 1,
-            overflow = TextOverflow.MiddleEllipsis)
-    }
+private fun OpenedFileRow(f: OpenedFile, shapes: ListItemShapes, open: () -> Unit) {
+    ListRow(
+        shapes, open, icon = { RowSign(R.drawable.sym_read) },
+        under = {
+            Text(
+                "${f.projectName} · ${f.path}", style = Oxide.small, maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis)
+        },
+    ) { Text(f.name, style = Oxide.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
 
 /**
@@ -464,6 +525,7 @@ private fun OpenedFileRow(f: OpenedFile, shape: RoundedCornerShape, open: () -> 
  * them again; collapsed, it says how many there are and whether one works,
  * failed or waits for you.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ProjectHeader(
     name: String, sessions: List<SessionSummary>, collapsed: Boolean,
@@ -472,9 +534,10 @@ private fun ProjectHeader(
 ) {
     val c = Oxide.colors
     val state = if (collapsed) stateOf(sessions) else null
+    val (tile, onTile) = c.project(name)
     val count = if (sessions.size == 1) "1 session" else "${sessions.size} sessions"
     Row(
-        modifier.widthIn(max = COLUMN).fillMaxWidth().padding(top = if (collapsed) 2.dp else 10.dp)
+        modifier.widthIn(max = COLUMN).fillMaxWidth().padding(top = if (collapsed) 4.dp else 16.dp, bottom = 4.dp)
             .clip(RoundedCornerShape(16.dp))
             .then(
                 if (toggle == null) Modifier else Modifier.clickable(
@@ -486,31 +549,29 @@ private fun ProjectHeader(
                         if (collapsed) listOfNotNull("Collapsed", count, state?.second).joinToString() else "Expanded"
                 }
             }
-            .heightIn(min = 48.dp).padding(horizontal = 12.dp),
-        Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+            .heightIn(min = 52.dp).padding(horizontal = 8.dp),
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(22.dp).background(c.project(name), RoundedCornerShape(6.dp)).clearAndSetSemantics {},
+            Modifier.size(32.dp).background(tile, MaterialShapes.Cookie9Sided.toShape()).clearAndSetSemantics {},
             Alignment.Center,
-        ) {
-            Text(initials(name), style = Oxide.captionMedium.copy(fontSize = 9.5.sp, lineHeight = 12.sp), color = Color.White)
-        }
+        ) { Text(initials(name), style = Oxide.captionMedium.copy(fontSize = 11.sp), color = onTile) }
         Text(
-            name, Modifier.weight(1f), style = Oxide.smallBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            name, Modifier.weight(1f), style = Oxide.bodyBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (collapsed) {
             if (state != null) {
                 val color = when (state.first) {
-                    SessionState.WAITING -> c.attention
+                    SessionState.WAITING -> c.scheme.tertiary
                     SessionState.FAILED -> c.error
                     else -> c.textSecondary
                 }
                 Text(state.second, Modifier.clearAndSetSemantics {}, style = Oxide.small, color = color, maxLines = 1)
             }
-            Text("${sessions.size}", Modifier.clearAndSetSemantics {}, style = Oxide.small, color = c.textGrey)
+            Text("${sessions.size}", Modifier.clearAndSetSemantics {}, style = Oxide.small, color = c.textSecondary)
         }
         if (toggle != null) {
             val turn by animateFloatAsState(if (collapsed) 0f else 90f, label = "chevron")
-            OxideIcon(R.drawable.ic_chevron_right, 16.dp, Modifier.rotate(turn))
+            Sign(R.drawable.sym_next, 20.dp, Modifier.rotate(turn), tint = c.textSecondary)
         }
     }
 }

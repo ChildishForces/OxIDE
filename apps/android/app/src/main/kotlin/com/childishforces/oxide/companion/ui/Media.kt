@@ -141,7 +141,7 @@ private fun MediaTile(media: EntryMedia, session: SessionRef, app: AppModel, alo
             Arrangement.spacedBy(6.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
         ) {
             if (held == null && live) Spinner()
-            else Sign(if (media.video) R.drawable.sym_video else R.drawable.sym_picture, 20.dp, tint = Oxide.colors.textGrey)
+            else Sign(if (media.video) R.drawable.sym_video else R.drawable.sym_picture, 20.dp, tint = Oxide.colors.textSecondary)
             Text(
                 media.name, style = Oxide.caption, color = Oxide.colors.textSecondary, maxLines = 1,
                 overflow = TextOverflow.MiddleEllipsis)

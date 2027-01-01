@@ -15,6 +15,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -41,6 +42,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,6 +59,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -126,7 +132,7 @@ fun EntryView(entry: Entry, chat: ChatState, app: AppModel, folds: Folds, actor:
 fun ActorLabel(name: String) {
     Text(
         name, Modifier.padding(top = 6.dp).semantics { heading() }, style = Oxide.smallBold,
-        color = Oxide.colors.text)
+        color = Oxide.colors.accent)
 }
 
 /**
@@ -139,12 +145,11 @@ private fun UserMessage(b: EntryBody.User, session: SessionRef, app: AppModel) {
         if (b.media.isNotEmpty()) MessageMedia(b.media, session, app, Alignment.End)
         b.files.forEach { AttachedFile(it) }
         if (b.text.isNotEmpty() || (b.media.isEmpty() && b.files.isEmpty())) {
+            val s = Oxide.colors.scheme
             Box(
-                Modifier.background(Oxide.colors.fillSubtle, OxideShape.bubble)
-                    .padding(horizontal = 14.dp, vertical = 9.dp)
-            ) {
-                MarkdownText(b.text, lines = Oxide.colors.borderStrong)
-            }
+                Modifier.background(s.primaryContainer, OxideShape.bubble)
+                    .padding(horizontal = 18.dp, vertical = 12.dp)
+            ) { MarkdownText(b.text, s.onPrimaryContainer, lines = s.onPrimaryContainer.copy(alpha = 0.3f)) }
         }
     }
 }
@@ -161,7 +166,7 @@ private fun AttachedFile(name: String) {
             .clearAndSetSemantics { contentDescription = "Attached: $name" },
         Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
     ) {
-        OxideIcon(R.drawable.ic_attach)
+        Sign(R.drawable.sym_read, 18.dp)
         Text(name, style = Oxide.small, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
     }
 }
@@ -180,31 +185,41 @@ fun interface Folds {
  * A line that opens (`FoldLine`): a chevron, the kind's icon, the text, and
  * the status at the end; opened, its body indented behind a rule.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun FoldLine(
     open: Boolean, toggle: () -> Unit, folds: Folds, opens: Boolean = true, running: Boolean = false,
-    @DrawableRes icon: Int? = null, @DrawableRes status: Int? = null,
+    @DrawableRes icon: Int? = null, status: ToolStatus? = null,
+    /** A line of its own in the transcript, not one among a run's steps. */
+    pill: Boolean = false,
     label: @Composable RowScope.() -> Unit, content: @Composable () -> Unit,
 ) {
     Column {
         Row(
             Modifier.fillMaxWidth().clip(OxideShape.block)
+                .background(if (pill) Oxide.colors.scheme.surfaceContainerLow else Color.Transparent)
                 .clickable(enabled = opens, onClickLabel = if (open) "Collapse" else "Expand") {
                     folds.changed(true)
                     toggle()
                 }
                 .semantics { if (opens) stateDescription = if (open) "Expanded" else "Collapsed" }
-                .heightIn(min = 36.dp),
-            Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+                .heightIn(min = if (pill) 48.dp else 40.dp).padding(horizontal = if (pill) 14.dp else 4.dp),
+            Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
         ) {
-            OxideIcon(
-                if (open) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, 14.dp,
-                Modifier.alpha(if (opens) 0.8f else 0f))
-            if (icon != null) OxideIcon(icon)
+            val turn by animateFloatAsState(
+                if (open) 90f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "chevron")
+            Sign(
+                R.drawable.sym_next, 18.dp, Modifier.alpha(if (opens) 1f else 0f).rotate(turn),
+                tint = Oxide.colors.textSecondary)
+            if (icon != null) Sign(icon, 18.dp, tint = Oxide.colors.textSecondary)
             Row(
                 Modifier.weight(1f).shimmering(running), Arrangement.spacedBy(8.dp),
                 Alignment.CenterVertically, label)
-            if (status != null) OxideIcon(status)
+            when (status) {
+                ToolStatus.DONE -> Sign(R.drawable.sym_done, 18.dp, label = "Done", tint = Oxide.colors.success)
+                ToolStatus.FAILED -> Sign(R.drawable.sym_failed, 18.dp, label = "Failed", tint = Oxide.colors.error)
+                else -> {}
+            }
         }
         // Uncovered from its top down, and covered again: what's in it never
         // moves or fades.
@@ -217,10 +232,10 @@ private fun FoldLine(
             }
             androidx.compose.runtime.DisposableEffect(Unit) { onDispose { folds.changed(false) } }
             Row(
-                Modifier.padding(start = 6.dp, top = 6.dp).height(IntrinsicSize.Min),
+                Modifier.padding(start = if (pill) 22.dp else 12.dp, top = 6.dp).height(IntrinsicSize.Min),
                 Arrangement.spacedBy(12.dp),
             ) {
-                Box(Modifier.width(1.dp).fillMaxHeight().background(Oxide.colors.fill))
+                Box(Modifier.width(2.dp).fillMaxHeight().background(Oxide.colors.line, CircleShape))
                 Box(Modifier.weight(1f)) { content() }
             }
         }
@@ -239,8 +254,8 @@ private fun ThoughtLine(text: String, key: String, chat: ChatState, folds: Folds
     val first = text.lineSequence().firstOrNull { it.isNotEmpty() }
     FoldLine(
         key in chat.open, { chat.toggle(key) }, folds, opens = text.isNotEmpty(),
-        label = { LineText(first ?: "Thinking", Oxide.colors.textMuted) },
-    ) { MarkdownText(text, color = Oxide.colors.textMuted) }
+        label = { LineText(first ?: "Thinking", Oxide.colors.textSecondary) },
+    ) { MarkdownText(text, color = Oxide.colors.textSecondary) }
 }
 
 @Composable
@@ -259,24 +274,20 @@ private fun ToolLine(b: EntryBody.Tool, key: String, chat: ChatState, folds: Fol
     FoldLine(
         key in chat.open, { chat.toggle(key) }, folds, opens = !b.detail.isNullOrEmpty(),
         running = b.status == ToolStatus.RUNNING, icon = toolIcon(b.tool),
-        status = when (b.status) {
-            ToolStatus.DONE -> R.drawable.ic_test_passed
-            ToolStatus.FAILED -> R.drawable.ic_test_error
-            ToolStatus.PENDING, ToolStatus.RUNNING -> null
-        },
-        label = { LineText(b.title, Oxide.colors.textLabel) },
+        status = b.status,
+        label = { LineText(b.title, Oxide.colors.textSecondary) },
     ) { CodeText(b.detail.orEmpty()) }
 }
 
 /** The call's kind's icon, as the desktop's (`kind_icon`). */
 private fun toolIcon(tool: ToolKind): Int = when (tool) {
-    ToolKind.READ -> R.drawable.ic_doc_read
-    ToolKind.EDIT -> R.drawable.ic_doc_edit
-    ToolKind.SEARCH -> R.drawable.ic_general_search
-    ToolKind.EXECUTE -> R.drawable.ic_shell
-    ToolKind.FETCH -> R.drawable.ic_inline_browse
-    ToolKind.SUBAGENT -> R.drawable.ic_tool_window_agents
-    ToolKind.THINK, ToolKind.OTHER -> R.drawable.ic_config
+    ToolKind.READ -> R.drawable.sym_read
+    ToolKind.EDIT -> R.drawable.sym_edit
+    ToolKind.SEARCH -> R.drawable.sym_search
+    ToolKind.EXECUTE -> R.drawable.sym_shell
+    ToolKind.FETCH -> R.drawable.sym_web
+    ToolKind.SUBAGENT -> R.drawable.sym_agents
+    ToolKind.THINK, ToolKind.OTHER -> R.drawable.sym_tool
 }
 
 /**
@@ -295,10 +306,10 @@ fun StepsView(run: ChatRow.Run, chat: ChatState, app: AppModel, folds: Folds) {
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
         if (run.actor != null) ActorLabel(run.actor)
         FoldLine(
-            run.key in chat.open, { chat.toggle(run.key) }, folds, running = working,
+            run.key in chat.open, { chat.toggle(run.key) }, folds, running = working, pill = true,
             label = {
-                LineText(run.summary, Oxide.colors.textMuted, first = now != null)
-                if (now != null) LineText(now, Oxide.colors.textSubtle)
+                LineText(run.summary, Oxide.colors.textSecondary, first = now != null)
+                if (now != null) LineText(now, Oxide.colors.textSecondary)
             },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -314,8 +325,9 @@ fun StepsView(run: ChatRow.Run, chat: ChatState, app: AppModel, folds: Folds) {
  */
 @Composable
 fun WorkingLine(label: String) {
-    Box(Modifier.heightIn(min = 30.dp), Alignment.CenterStart) {
-        Text(label, Modifier.shimmering(true), style = Oxide.small, color = Oxide.colors.textMuted)
+    Row(Modifier.heightIn(min = 40.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Spinner(32.dp)
+        Text(label, Modifier.shimmering(true), style = Oxide.smallMedium, color = Oxide.colors.textSecondary)
     }
 }
 
@@ -326,7 +338,7 @@ fun WorkingLine(label: String) {
 @Composable
 private fun Modifier.shimmering(on: Boolean): Modifier {
     if (!on) return this
-    val glow = Oxide.colors.shimmerGlow
+    val glow = Oxide.colors.accent
     val phase by rememberInfiniteTransition(label = "shimmer").animateFloat(
         -0.4f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart), "phase")
     return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
@@ -366,7 +378,7 @@ private fun DiffView(b: EntryBody.Diff, key: String, chat: ChatState) {
         ) {
             Text(
                 b.path.substringAfterLast('/'), Modifier.weight(1f, fill = false), style = Oxide.small,
-                color = c.textGrey, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (added > 0) Text("+$added", style = Oxide.small, color = c.added)
             if (removed > 0) Text("−$removed", style = Oxide.small, color = c.removed)
         }
@@ -377,8 +389,8 @@ private fun DiffView(b: EntryBody.Diff, key: String, chat: ChatState) {
                     val color = when {
                         line.startsWith("+") -> c.diffAddedText
                         line.startsWith("-") -> c.diffRemovedText
-                        line.startsWith("@@") -> c.textSubtle
-                        else -> c.code
+                        line.startsWith("@@") -> c.textSecondary
+                        else -> c.text
                     }
                     withStyle(SpanStyle(color = color)) { append(line) }
                 }
@@ -396,7 +408,7 @@ private fun DiffView(b: EntryBody.Diff, key: String, chat: ChatState) {
             Text(
                 "The diff is longer than shown here; see it on your Mac.",
                 Modifier.padding(start = 14.dp, end = 14.dp, bottom = 11.dp), style = Oxide.caption,
-                color = c.textGrey)
+                color = c.textSecondary)
         }
     }
 }
@@ -451,7 +463,7 @@ private fun PatchText(text: AnnotatedString, lines: List<String>) {
 private fun PlanCard(steps: List<PlanStep>) {
     val c = Oxide.colors
     OxideCard(spacing = 8.dp) {
-        Text("Plan", Modifier.semantics { heading() }, style = Oxide.bodyBold)
+        Text("Plan", Modifier.semantics { heading() }, style = Oxide.heading)
         for (step in steps) {
             val said = when (step.status) {
                 StepStatus.DONE -> "Done"
@@ -463,30 +475,31 @@ private fun PlanCard(steps: List<PlanStep>) {
                 Arrangement.spacedBy(8.dp),
             ) {
                 val done = step.status == StepStatus.DONE
-                OxideIcon(
-                    if (done) R.drawable.ic_test_passed else R.drawable.ic_test_not_run_yet, 16.dp,
-                    Modifier.padding(top = 3.dp))
+                Sign(
+                    if (done) R.drawable.sym_done else R.drawable.sym_todo, 20.dp, Modifier.padding(top = 2.dp),
+                    tint = if (step.status == StepStatus.PENDING) c.textSecondary else c.accent)
                 Text(
                     step.text,
                     style = if (step.status == StepStatus.IN_PROGRESS) Oxide.bodyMedium else Oxide.body,
-                    color = if (step.status == StepStatus.PENDING) c.textMuted else c.text)
+                    color = if (step.status == StepStatus.PENDING) c.textSecondary else c.text)
             }
         }
     }
 }
 
 /** How much of the context the session uses, as the desktop's meter. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun UsageLine(used: ULong, size: ULong) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             "Context ${tokens(used)}/${tokens(size)}", style = Oxide.caption,
-            color = Oxide.colors.textSubtle)
+            color = Oxide.colors.textSecondary)
         if (size > 0u) {
             val part = (used.toDouble() / size.toDouble()).coerceAtMost(1.0).toFloat()
-            Box(Modifier.size(60.dp, 4.dp).clip(CircleShape).background(Oxide.colors.fill)) {
-                Box(Modifier.fillMaxWidth(part).fillMaxHeight().background(Oxide.colors.textSecondary, CircleShape))
-            }
+            // Still: a wave that moves would draw for as long as it's shown.
+            LinearWavyProgressIndicator(
+                { part }, Modifier.width(96.dp), Oxide.colors.accent, Oxide.colors.fill, wavelength = 20.dp, waveSpeed = 0.dp)
         }
     }
 }
@@ -494,8 +507,8 @@ private fun UsageLine(used: ULong, size: ULong) {
 // MARK: Cards
 
 /**
- * A permission request (`permission_card`): "Allow …?" in bold on a card edged
- * in the accent, a button per option, Allow the default. Answered, it becomes
+ * A permission request (`permission_card`): "Allow …?" in bold on a card in
+ * the palette's third color, a button per option, Allow the default. Answered, it becomes
  * a note. Allow Always only shows when this phone may use it.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -507,14 +520,15 @@ private fun PermissionCard(b: EntryBody.Permission, session: SessionRef, app: Ap
         return
     }
     OxideCard(asks = true) {
-        SelectionContainer { Text("Allow ${b.title}?", style = Oxide.bodyBold) }
+        SelectionContainer { Text("Allow ${b.title}?", style = Oxide.heading) }
         when {
             app.isPending(b.request) -> Sending()
             !app.scopes.answer -> Note("This ${Device.name} isn't allowed to answer.")
-            else -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            else -> FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (option in b.options) {
                     if (option.kind == ChoiceKind.ALLOW_ALWAYS && !app.scopes.always) continue
-                    CardButton(option.name, option.kind == ChoiceKind.ALLOW_ONCE, app.canAct) {
+                    CardButton(option.name, option.kind == ChoiceKind.ALLOW_ONCE, app.canAct, asks = true) {
                         app.act(ActKind.Answer(b.request, option.id), session, b.request, option.name)
                     }
                 }
@@ -537,21 +551,28 @@ fun AskCard(
     showsProject: Boolean = false,
 ) {
     val c = Oxide.colors
-    OxideCard(asks = ask.allow != null, color = if (showsProject) c.background else c.card) {
+    val asks = ask.allow != null
+    OxideCard(asks = asks, color = if (showsProject) c.row else c.card) {
+        val quiet = LocalContentColor.current.copy(alpha = 0.8f)
         SelectionContainer {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (showsProject) Text(ask.projectName, style = Oxide.caption, color = c.textGrey)
-                    Text(ask.title, style = Oxide.bodyBold)
-                    Text(ask.text, style = Oxide.small, color = c.textSecondary)
+                    if (showsProject) Text(ask.projectName, style = Oxide.smallMedium, color = quiet)
+                    Text(ask.title, style = Oxide.heading)
+                    Text(ask.text, style = Oxide.small, color = quiet)
                 }
                 // Everything that would be done, never shortened: what's
                 // allowed is what's read.
                 if (ask.details.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .background(if (asks) c.scheme.onTertiaryContainer.copy(alpha = 0.08f) else c.scheme.surface, OxideShape.box)
+                            .padding(16.dp, 12.dp),
+                        Arrangement.spacedBy(10.dp),
+                    ) {
                         for (detail in ask.details) {
                             Column(Modifier.semantics(mergeDescendants = true) {}) {
-                                Text(detail.label, style = Oxide.caption, color = c.textGrey)
+                                Text(detail.label, style = Oxide.captionMedium, color = quiet)
                                 Text(detail.text, style = Oxide.mono())
                             }
                         }
@@ -563,9 +584,10 @@ fun AskCard(
             ask.allow == null && ask.refuse == null -> {}
             app.isPending(ask.id) -> Sending()
             !app.scopes.answer -> Note("This ${Device.name} isn't allowed to answer.")
-            else -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ask.allow?.let { CardButton(it, primary = true, enabled = app.canAct) { app.answer(ask, true) } }
-                ask.refuse?.let { CardButton(it, enabled = app.canAct) { app.answer(ask, false) } }
+            else -> FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ask.allow?.let { CardButton(it, primary = true, enabled = app.canAct, asks = asks) { app.answer(ask, true) } }
+                ask.refuse?.let { CardButton(it, enabled = app.canAct, asks = asks) { app.answer(ask, false) } }
             }
         }
     }

@@ -7,25 +7,29 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ListItemShapes
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -51,49 +56,50 @@ import com.childishforces.oxide.companion.support.Device
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SettingsScreen(app: AppModel, nav: Navigator) {
     var forgetting by remember { mutableStateOf<StoredMac?>(null) }
     val c = Oxide.colors
-    Scaffold(topBar = { ScreenBar("Settings", nav::back, c.shell) }, containerColor = c.shell) { padding ->
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    Scaffold(
+        Modifier.nestedScroll(scroll.nestedScrollConnection),
+        topBar = { LargeScreenBar("Settings", nav::back, scroll, c.shell) }, containerColor = c.shell,
+    ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), Alignment.TopCenter) {
             Column(
                 Modifier.widthIn(max = COLUMN).fillMaxWidth().verticalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp),
-                Arrangement.spacedBy(2.dp),
+                    .padding(horizontal = 16.dp),
+                Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
             ) {
                 SectionTitle("Paired Macs")
                 app.macs.forEachIndexed { i, mac ->
-                    MacRow(mac, mac.id == app.selected, shape(i == 0, false), { app.select(mac.id) }) { forgetting = mac }
+                    MacRow(mac, mac.id == app.selected, rowShapes(i, app.macs.size + 1), { app.select(mac.id) }) { forgetting = mac }
                 }
-                Surface(nav::pair, Modifier.fillMaxWidth(), shape = shape(app.macs.isEmpty(), true), color = c.background) {
-                    Row(
-                        Modifier.heightIn(min = 56.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(14.dp),
-                        Alignment.CenterVertically,
-                    ) {
-                        OxideIcon(R.drawable.ic_general_add, 20.dp)
-                        Text("Pair Another Mac", color = c.link)
-                    }
-                }
+                SegmentedListItem(
+                    onClick = nav::pair, shapes = rowShapes(app.macs.size, app.macs.size + 1),
+                    leadingContent = {
+                        ShapedSign(MaterialShapes.Circle, 44.dp, c.scheme.primaryContainer) {
+                            Sign(R.drawable.sym_add, tint = c.scheme.onPrimaryContainer)
+                        }
+                    },
+                    verticalAlignment = Alignment.CenterVertically, colors = rowColors(), contentPadding = ROW,
+                ) { Text("Pair Another Mac", style = Oxide.bodyMedium) }
                 Text(
                     "Forgetting a Mac erases this ${Device.name}'s keys and saved transcripts for it. Remove the ${Device.name} on the Mac too, in Settings ▸ Tools ▸ Mobile Devices.",
-                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = Oxide.caption, color = c.textGrey)
+                    Modifier.padding(horizontal = 8.dp, vertical = 8.dp), style = Oxide.small, color = c.textSecondary)
                 SectionTitle("About")
-                Surface(
-                    { nav.show(Screen.Acknowledgments) }, Modifier.fillMaxWidth(), shape = shape(true, true),
-                    color = c.background,
-                ) {
-                    Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Acknowledgments", Modifier.weight(1f), color = c.text)
-                        OxideIcon(R.drawable.ic_chevron_right, 16.dp)
-                    }
-                }
+                SegmentedListItem(
+                    onClick = { nav.show(Screen.Acknowledgments) }, shapes = rowShapes(0, 1),
+                    trailingContent = { Sign(R.drawable.sym_next) },
+                    verticalAlignment = Alignment.CenterVertically, colors = rowColors(), contentPadding = ROW,
+                ) { Text("Acknowledgments", style = Oxide.bodyMedium) }
             }
         }
     }
     forgetting?.let { mac ->
         AlertDialog(
-            { forgetting = null }, title = { Text("Forget ${mac.name}?") },
+            { forgetting = null }, title = { Text("Forget ${mac.name}?", style = Oxide.title) },
             text = {
                 Text(
                     "This ${Device.name}'s keys and saved transcripts for it are erased. To use it again, pair again.",
@@ -109,38 +115,33 @@ fun SettingsScreen(app: AppModel, nav: Navigator) {
     }
 }
 
-private fun shape(first: Boolean, last: Boolean): RoundedCornerShape {
-    val top = if (first) 20.dp else 4.dp
-    val bottom = if (last) 20.dp else 4.dp
-    return RoundedCornerShape(top, top, bottom, bottom)
-}
+private val ROW = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun MacRow(mac: StoredMac, on: Boolean, shape: RoundedCornerShape, choose: () -> Unit, forget: () -> Unit) {
+private fun rowColors() = ListItemDefaults.segmentedColors(containerColor = Oxide.colors.row)
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun MacRow(mac: StoredMac, on: Boolean, shapes: ListItemShapes, choose: () -> Unit, forget: () -> Unit) {
     val c = Oxide.colors
-    Surface(
-        choose,
-        Modifier.fillMaxWidth().semantics {
-            role = Role.RadioButton
-            selected = on
-        },
-        shape = shape, color = c.background, contentColor = c.text,
-    ) {
-        Row(
-            Modifier.padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(8.dp),
-            Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
-                Text(mac.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    formatFingerprint(mac.fingerprint).take(19) + "…", style = Oxide.mono(12f),
-                    color = c.textSecondary)
-                Text("Last reached ${ago(mac.lastReached)}", style = Oxide.caption, color = c.textSecondary)
+    SegmentedListItem(
+        selected = on, onClick = choose, shapes = shapes,
+        modifier = Modifier.semantics { role = Role.RadioButton },
+        leadingContent = {
+            ShapedSign(
+                if (on) MaterialShapes.Cookie9Sided else MaterialShapes.Circle, 44.dp,
+                if (on) c.accent else c.fill,
+            ) {
+                Sign(
+                    if (on) R.drawable.sym_check else R.drawable.sym_computer,
+                    tint = if (on) c.scheme.onPrimary else c.textSecondary)
             }
-            if (on) Sign(R.drawable.sym_check, 22.dp, tint = c.checked)
+        },
+        trailingContent = {
             Box {
                 var open by remember { mutableStateOf(false) }
-                ToolButton("${mac.name}'s actions", { open = true }) { Sign(R.drawable.sym_more, 20.dp, tint = c.textSecondary) }
+                ToolButton("${mac.name}'s actions", { open = true }) { Sign(R.drawable.sym_more) }
                 DropdownMenu(open, { open = false }, shape = OxideShape.menu) {
                     DropdownMenuItem({ Text("Forget", color = c.error) }, {
                         open = false
@@ -148,8 +149,15 @@ private fun MacRow(mac: StoredMac, on: Boolean, shape: RoundedCornerShape, choos
                     })
                 }
             }
-        }
-    }
+        },
+        supportingContent = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(formatFingerprint(mac.fingerprint).take(19) + "…", style = Oxide.mono(12f))
+                Text("Last reached ${ago(mac.lastReached)}", style = Oxide.caption)
+            }
+        },
+        verticalAlignment = Alignment.CenterVertically, colors = rowColors(), contentPadding = ROW,
+    ) { Text(mac.name, style = Oxide.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
 
 private fun ago(t: Long): String {

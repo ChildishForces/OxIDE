@@ -54,7 +54,7 @@ private fun inline(text: String, small: Boolean = false): AnnotatedString {
     val c = Oxide.colors
     val links = LocalLinks.current
     return remember(text, small, c, links) {
-        val style = InlineStyle(c.code, c.textGrey, c.link, if (small) 13.sp else 15.sp)
+        val style = InlineStyle(c.text, c.textSecondary, c.accent, if (small) 13.sp else 15.sp)
         inlineMarkdown(text, style, links::ask)
     }
 }
@@ -62,7 +62,7 @@ private fun inline(text: String, small: Boolean = false): AnnotatedString {
 @Composable
 fun MarkdownText(
     markdown: String,
-    color: Color = Oxide.colors.prose,
+    color: Color = Oxide.colors.text,
     /** A table's lines: they must show on what the text is on. */
     lines: Color = Oxide.colors.line,
     /** When each block's parts arrived, for a reply streaming in. */
@@ -99,7 +99,7 @@ fun CodeText(text: String, arrivals: List<StreamArrival>? = null) {
                 .horizontalScroll(rememberScrollState())
         ) {
             RevealText(
-                remember(text) { AnnotatedString(text) }, arrivals, Oxide.mono(), Oxide.colors.code,
+                remember(text) { AnnotatedString(text) }, arrivals, Oxide.mono(), Oxide.colors.text,
                 Modifier.padding(horizontal = 14.dp, vertical = 12.dp), softWrap = false)
         }
     }
@@ -164,7 +164,7 @@ private fun TableBlock(table: MarkdownTable, color: Color, lines: Color, modifie
                 }
             }
         }
-        val header = Oxide.colors.tableHeader
+        val header = Oxide.colors.fill
         // Where the lines go, known once it's laid out.
         val grid = remember { Grid() }
         Layout(cells, Modifier.drawBehind {

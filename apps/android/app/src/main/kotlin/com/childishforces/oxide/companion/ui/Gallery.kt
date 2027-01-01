@@ -254,7 +254,7 @@ private fun Chrome(item: EntryMedia, items: List<EntryMedia>, close: () -> Unit)
         Alignment.Center,
     ) {
         Surface(Modifier.align(Alignment.CenterStart).size(48.dp), CircleShape, scrim) {
-            ToolButton("Close", close) { OxideIcon(R.drawable.ic_close_small, 22.dp) }
+            ToolButton("Close", close) { Sign(R.drawable.sym_close, 22.dp) }
         }
         Surface(Modifier.padding(horizontal = 60.dp), RoundedCornerShape(24.dp), scrim) {
             Column(

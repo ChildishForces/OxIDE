@@ -26,9 +26,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
@@ -107,7 +109,7 @@ suspend fun ChatState.follow(ms: Long) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ChatScreen(chat: ChatState, app: AppModel, nav: Navigator) {
     val title = app.summary(chat.ref)?.title?.ifEmpty { null } ?: "Session"
@@ -116,6 +118,12 @@ fun ChatScreen(chat: ChatState, app: AppModel, nav: Navigator) {
         topBar = {
             TopAppBar(
                 title = { Text(title, style = Oxide.heading, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                subtitle = {
+                    val s = app.summary(chat.ref)
+                    if (s != null) {
+                        Text("${s.agent} · ${s.projectName}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                },
                 navigationIcon = {
                     if (nav.beside) {
                         ToolButton(
@@ -146,7 +154,7 @@ private fun ChatActions(chat: ChatState, app: AppModel, nav: Navigator) {
     if (files.isNotEmpty()) {
         Box {
             var open by remember { mutableStateOf(false) }
-            ToolButton("Files the agent opened", { open = true }) { OxideIcon(R.drawable.ic_doc_read, 22.dp) }
+            ToolButton("Files the agent opened", { open = true }) { Sign(R.drawable.sym_read) }
             DropdownMenu(open, { open = false }, shape = OxideShape.menu) {
                 for (f in files) {
                     DropdownMenuItem({ Text(f.name) }, {
@@ -159,7 +167,7 @@ private fun ChatActions(chat: ChatState, app: AppModel, nav: Navigator) {
     }
     if (app.previewOf(chat.ref.project) != null) {
         ToolButton("Preview", { nav.show(Screen.Preview(chat.ref.project)) }) {
-            OxideIcon(R.drawable.ic_preview, 22.dp)
+            Sign(R.drawable.sym_preview)
         }
     }
 }
@@ -247,7 +255,7 @@ private fun ChatBody(chat: ChatState, app: AppModel) {
                     // A tap no control in a row takes puts the keyboard away.
                     .pointerInput(Unit) { detectTapGestures { focus.clearFocus() } },
                 chat.list, PaddingValues(vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
+                verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 items(rows, { it.key }, { it::class }) { row ->
@@ -278,8 +286,9 @@ private fun ChatBody(chat: ChatState, app: AppModel) {
                             chat.toBottom()
                         }
                     },
-                    containerColor = Oxide.colors.fillStrong, contentColor = Oxide.colors.text,
-                ) { Sign(R.drawable.ic_chevron_down, 20.dp, label = "Jump to latest") }
+                    shape = CircleShape, containerColor = Oxide.colors.chosen,
+                    contentColor = Oxide.colors.scheme.onSecondaryContainer,
+                ) { Sign(R.drawable.sym_down, 20.dp, label = "Jump to latest") }
             }
         },
         composer = { Composer(chat, app) })
@@ -307,7 +316,7 @@ private fun Row(row: ChatRow, chat: ChatState, app: AppModel, folds: Folds) {
         is ChatRow.Cached -> Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            OxideIcon(R.drawable.ic_queued)
+            Sign(R.drawable.sym_queued, 18.dp)
             Note(row.text)
         }
         is ChatRow.Placeholder -> Note(row.text)

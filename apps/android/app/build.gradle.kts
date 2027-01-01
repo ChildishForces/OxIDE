@@ -168,7 +168,7 @@ abstract class NoticesTask : DefaultTask() {
             }
             used += file
             "$id  [$file]"
-        }
+        } + "\nMaterial Symbols, as the icons in the app  [Apache-2.0.txt]"
         val texts = used.joinToString("\n") { "\n$rule\n$it\n$rule\n\n${texts.file(it).get().asFile.readText()}" }
         out.get().asFile.mkdirs()
         out.file("THIRD-PARTY-NOTICES.txt").get().asFile.writeText(

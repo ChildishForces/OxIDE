@@ -20,19 +20,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -69,7 +71,7 @@ fun PreviewScreen(project: String, app: AppModel, back: () -> Unit) {
             ScreenBar(preview?.name ?: "Preview", back, Oxide.colors.shell) {
                 if (preview != null && app.scopes.prompt) {
                     ToolButton("Refresh", { app.change(preview, PreviewChange.Refresh) }, enabled = canChange) {
-                        OxideIcon(R.drawable.ic_refresh, 22.dp, Modifier.alpha(if (canChange) 1f else 0.4f))
+                        Sign(R.drawable.sym_refresh, 24.dp, Modifier.alpha(if (canChange) 1f else 0.4f))
                     }
                 }
             }
@@ -93,18 +95,33 @@ fun PreviewScreen(project: String, app: AppModel, back: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScreenBar(
-    title: String, back: () -> Unit, color: androidx.compose.ui.graphics.Color = Oxide.colors.background,
-    close: Boolean = false, actions: @Composable () -> Unit = {},
+    title: String, back: () -> Unit, color: Color = Oxide.colors.background, close: Boolean = false,
+    actions: @Composable () -> Unit = {},
 ) {
     TopAppBar(
         title = { Text(title, style = Oxide.heading, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        navigationIcon = {
-            ToolButton(if (close) "Cancel" else "Back", back) {
-                if (close) Sign(R.drawable.ic_close_small, 24.dp) else Sign(R.drawable.sym_back)
-            }
-        },
-        actions = { actions() },
+        navigationIcon = { BackButton(back, close) }, actions = { actions() },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = color, scrolledContainerColor = color))
+}
+
+/** One whose title is large until the screen is scrolled. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun LargeScreenBar(
+    title: String, back: () -> Unit, scroll: TopAppBarScrollBehavior, color: Color, close: Boolean = false,
+) {
+    LargeFlexibleTopAppBar(
+        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        navigationIcon = { BackButton(back, close) },
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = color, scrolledContainerColor = color),
+        scrollBehavior = scroll)
+}
+
+@Composable
+private fun BackButton(back: () -> Unit, close: Boolean) {
+    ToolButton(if (close) "Cancel" else "Back", back) {
+        Sign(if (close) R.drawable.sym_close else R.drawable.sym_back)
+    }
 }
 
 @Composable
@@ -113,8 +130,8 @@ private fun Stage(preview: Preview, app: AppModel) {
     if (state is PreviewState.Failed) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OxideIcon(R.drawable.ic_status_error, 18.dp)
-                Text("The preview failed", style = Oxide.bodyBold)
+                Sign(R.drawable.sym_error, tint = Oxide.colors.error)
+                Text("The preview failed", style = Oxide.heading)
             }
             // The build's own words, all that were sent.
             androidx.compose.foundation.text.selection.SelectionContainer {
@@ -156,14 +173,16 @@ private fun Stage(preview: Preview, app: AppModel) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Controls(preview: Preview, app: AppModel, enabled: Boolean) {
-    Surface(color = Oxide.colors.background, contentColor = Oxide.colors.text) {
-        HorizontalDivider(color = Oxide.colors.border)
+    Surface(
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), color = Oxide.colors.row,
+        contentColor = Oxide.colors.text,
+    ) {
         Column(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
-            Arrangement.spacedBy(10.dp),
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 16.dp),
+            Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                preview.file, style = Oxide.caption, color = Oxide.colors.textGrey, maxLines = 1,
+                preview.file, style = Oxide.caption, color = Oxide.colors.textSecondary, maxLines = 1,
                 overflow = TextOverflow.StartEllipsis)
             if (!app.scopes.prompt) {
                 Note("This ${Device.name} isn't allowed to change the preview.")
@@ -185,21 +204,15 @@ private fun Controls(preview: Preview, app: AppModel, enabled: Boolean) {
                         preview.devices.map { it.name }, at,
                     ) { app.change(preview, PreviewChange.Device(preview.devices[it].id)) }
                 }
-                SingleChoiceSegmentedButtonRow {
-                    listOf("Light", "Dark").forEachIndexed { i, name ->
-                        val dark = i == 1
-                        SegmentedButton(
-                            preview.dark == dark,
-                            { if (preview.dark != dark) app.change(preview, PreviewChange.Appearance(dark)) },
-                            SegmentedButtonDefaults.itemShape(i, 2), enabled = enabled, icon = {},
-                        ) { Text(name) }
-                    }
+                ChoiceGroup(listOf("Light", "Dark"), if (preview.dark) 1 else 0, enabled) {
+                    app.change(preview, PreviewChange.Appearance(it == 1))
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Choose(
     title: String, label: String, enabled: Boolean, names: List<String>, at: Int, pick: (Int) -> Unit,
@@ -207,7 +220,7 @@ private fun Choose(
     var open by remember { mutableStateOf(false) }
     Box {
         FilledTonalButton(
-            { open = true },
+            { open = true }, ButtonDefaults.shapes(),
             Modifier.semantics {
                 contentDescription = label
                 stateDescription = title
@@ -215,7 +228,7 @@ private fun Choose(
             enabled, contentPadding = PaddingValues(start = 16.dp, end = 12.dp),
         ) {
             Text(title, Modifier.widthIn(max = 160.dp).padding(end = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            OxideIcon(R.drawable.ic_chevron_down, 14.dp)
+            Sign(R.drawable.sym_down, 18.dp)
         }
         DropdownMenu(open, { open = false }, shape = OxideShape.menu) {
             names.forEachIndexed { i, name ->

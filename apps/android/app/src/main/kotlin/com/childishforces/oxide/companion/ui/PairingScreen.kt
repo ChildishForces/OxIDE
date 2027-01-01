@@ -14,9 +14,9 @@ import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,10 +26,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -64,7 +69,7 @@ import com.childishforces.oxide.companion.model.PairingModel
 import com.childishforces.oxide.companion.support.Device
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun PairingScreen(model: PairingModel, /** Null when it's all the app shows. */ back: (() -> Unit)?) {
     Secure()
@@ -82,22 +87,33 @@ fun PairingScreen(model: PairingModel, /** Null when it's all the app shows. */ 
                 when (val step = model.step) {
                     PairingModel.Step.Scanning -> Scanning(model)
                     PairingModel.Step.Connecting -> Steps(Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
-                        Spinner(40.dp)
+                        Spinner(96.dp)
                         Words("Connecting to your Mac…")
                         TextButton(model::cancel) { Text("Cancel") }
                     }
                     is PairingModel.Step.Code -> Compare(step, model)
                     is PairingModel.Step.Failed -> Steps(Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
-                        Sign(R.drawable.sym_warning, 48.dp, tint = Oxide.colors.warning)
-                        Text("Not paired", style = Oxide.title)
+                        ShapedSign(MaterialShapes.Cookie4Sided, 120.dp, Oxide.colors.scheme.errorContainer) {
+                            Sign(R.drawable.sym_warning, 48.dp, tint = Oxide.colors.scheme.onErrorContainer)
+                        }
+                        Text("Not paired", style = Oxide.display)
                         Words(step.why)
                         // Scanning waits for a tap: the code that failed is
                         // likely still in front of the camera.
-                        Button(model::again) { Text("Scan Again") }
+                        CardButton("Scan Again", primary = true, onClick = model::again)
                     }
                     PairingModel.Step.Done -> Steps(Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
-                        Sign(R.drawable.sym_check, 56.dp, tint = Oxide.colors.success)
-                        Text("Paired", style = Oxide.title)
+                        // It turns into place.
+                        val turn = remember { Animatable(-90f) }
+                        val spring = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
+                        LaunchedEffect(Unit) { turn.animateTo(0f, spring) }
+                        Box(contentAlignment = Alignment.Center) {
+                            ShapedSign(
+                                MaterialShapes.Cookie9Sided, 160.dp, Oxide.colors.accent,
+                                Modifier.rotate(turn.value)) {}
+                            Sign(R.drawable.sym_check, 72.dp, tint = Oxide.colors.scheme.onPrimary)
+                        }
+                        Text("Paired", style = Oxide.display)
                         LaunchedEffect(Unit) {
                             delay(1000)
                             back?.invoke()
@@ -133,13 +149,16 @@ private fun Words(text: String) = Text(text, color = Oxide.colors.textSecondary,
 @Composable
 private fun Compare(step: PairingModel.Step.Code, model: PairingModel) {
     Steps(Arrangement.spacedBy(20.dp, Alignment.CenterVertically)) {
-        Text("Compare this code with the one on ${step.mac}", style = Oxide.bodyBold, textAlign = TextAlign.Center)
+        Text("Compare this code with the one on ${step.mac}", style = Oxide.title, textAlign = TextAlign.Center)
         Text(
             step.code,
-            Modifier.semantics { contentDescription = step.code.filter { it.isDigit() }.toList().joinToString(" ") },
-            style = Oxide.mono(44f).copy(fontWeight = FontWeight.Bold), maxLines = 1)
+            Modifier.background(Oxide.colors.scheme.primaryContainer, RoundedCornerShape(36.dp))
+                .padding(horizontal = 28.dp, vertical = 24.dp)
+                .semantics { contentDescription = step.code.filter { it.isDigit() }.toList().joinToString(" ") },
+            style = Oxide.mono(44f).copy(fontWeight = FontWeight.Bold),
+            color = Oxide.colors.scheme.onPrimaryContainer, maxLines = 1)
         Words("If they match, click Pair on your Mac. If they don't, click Don't Pair there: someone else may be trying to pair.")
-        Spinner(32.dp)
+        Spinner(48.dp)
         TextButton(model::cancel) { Text("Cancel") }
     }
 }
@@ -152,8 +171,7 @@ private fun Scanning(model: PairingModel) {
             Words("In OxIDE, open Settings ▸ Tools ▸ Mobile Devices and click Pair a Device.")
         }
         Box(
-            Modifier.weight(1f).fillMaxWidth().clip(OxideShape.card).background(Oxide.colors.card)
-                .border(1.dp, Oxide.colors.border, OxideShape.card),
+            Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(48.dp)).background(Oxide.colors.card),
             Alignment.Center,
         ) { CameraArea(model::begin) }
     }

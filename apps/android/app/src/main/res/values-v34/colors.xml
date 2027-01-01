@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The palette's surface, as the app draws it from Android 14. -->
+    <color name="window">@android:color/system_surface_light</color>
+</resources>
