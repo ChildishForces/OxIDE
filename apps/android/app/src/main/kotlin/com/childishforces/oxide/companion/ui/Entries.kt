@@ -118,7 +118,7 @@ fun EntryView(entry: Entry, chat: ChatState, app: AppModel, folds: Folds, actor:
             is EntryBody.Thought -> ThoughtLine(b.text, key, chat, folds)
             is EntryBody.Tool -> ToolLine(b, key, chat, folds)
             is EntryBody.Diff -> DiffView(b, key, chat)
-            is EntryBody.Permission -> PermissionCard(b, chat.ref, app)
+            is EntryBody.Permission -> PermissionCard(b, chat, app)
             is EntryBody.Question -> QuestionCard(b, chat, app)
             is EntryBody.Plan -> PlanCard(b.steps)
             is EntryBody.Usage -> UsageLine(b.used, b.size)
@@ -513,23 +513,29 @@ private fun UsageLine(used: ULong, size: ULong) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PermissionCard(b: EntryBody.Permission, session: SessionRef, app: AppModel) {
+private fun PermissionCard(b: EntryBody.Permission, chat: ChatState, app: AppModel) {
     val answered = b.answered
-    if (answered != null) {
-        Note("${b.options.firstOrNull { it.id == answered }?.name ?: answered}: ${b.title}")
-        return
-    }
-    OxideCard(asks = true) {
-        SelectionContainer { Text("Allow ${b.title}?", style = Oxide.heading) }
-        when {
-            app.isPending(b.request) -> Sending()
-            !app.scopes.answer -> Note("This ${Device.name} isn't allowed to answer.")
-            else -> FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (option in b.options) {
-                    if (option.kind == ChoiceKind.ALLOW_ALWAYS && !app.scopes.always) continue
-                    CardButton(option.name, option.kind == ChoiceKind.ALLOW_ONCE, app.canAct, asks = true) {
-                        app.act(ActKind.Answer(b.request, option.id), session, b.request, option.name)
+    Answerable(
+        answered != null, { chat.follow(FOLLOW) },
+        note = { Note("${b.options.firstOrNull { it.id == answered }?.name ?: answered}: ${b.title}") },
+    ) {
+        OxideCard(asks = true) {
+            SelectionContainer { Text("Allow ${b.title}?", style = Oxide.heading) }
+            val sending = app.isPending(b.request)
+            val slow = rememberSlow(sending, closing = answered != null)
+            if (!app.scopes.answer) Note("This ${Device.name} isn't allowed to answer.")
+            else Answers(slow) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (option in b.options) {
+                        if (option.kind == ChoiceKind.ALLOW_ALWAYS && !app.scopes.always) continue
+                        CardButton(option.name, option.kind == ChoiceKind.ALLOW_ONCE, app.canAct, asks = true) {
+                            if (!sending && !slow && answered == null) {
+                                app.act(ActKind.Answer(b.request, option.id), chat.ref, b.request, option.name)
+                            }
+                        }
                     }
                 }
             }
@@ -549,6 +555,8 @@ fun AskCard(
     ask: Ask, app: AppModel,
     /** Names its project: in the session list, where no session does. */
     showsProject: Boolean = false,
+    /** Answered, or taken back: on its way out. */
+    closing: Boolean = false,
 ) {
     val c = Oxide.colors
     val asks = ask.allow != null
@@ -582,12 +590,20 @@ fun AskCard(
         }
         when {
             ask.allow == null && ask.refuse == null -> {}
-            app.isPending(ask.id) -> Sending()
             !app.scopes.answer -> Note("This ${Device.name} isn't allowed to answer.")
-            else -> FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ask.allow?.let { CardButton(it, primary = true, enabled = app.canAct, asks = asks) { app.answer(ask, true) } }
-                ask.refuse?.let { CardButton(it, enabled = app.canAct, asks = asks) { app.answer(ask, false) } }
+            else -> {
+                val sending = app.isPending(ask.id)
+                val slow = rememberSlow(sending, closing)
+                val answer = { allow: Boolean -> if (!sending && !slow && !closing) app.answer(ask, allow) }
+                Answers(slow) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ask.allow?.let { CardButton(it, true, app.canAct, asks = asks) { answer(true) } }
+                        ask.refuse?.let { CardButton(it, false, app.canAct, asks = asks) { answer(false) } }
+                    }
+                }
             }
         }
     }

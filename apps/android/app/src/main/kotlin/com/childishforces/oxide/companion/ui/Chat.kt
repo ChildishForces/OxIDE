@@ -84,6 +84,9 @@ private const val PAST = 50_000_000
 /** At the list's bottom, or close enough to follow it. */
 private val NEAR = 8.dp
 
+/** Between two rows. */
+private val GAP = 14.dp
+
 /** How far the list is above its bottom, in px. */
 private fun ChatState.fromBottom(): Int {
     val info = list.layoutInfo
@@ -177,7 +180,8 @@ private fun ChatBody(chat: ChatState, app: AppModel) {
     val entries = app.transcripts[chat.ref].orEmpty()
     val agent = app.summary(chat.ref)?.agent ?: "Agent"
     val notices = app.notices(chat.ref)
-    val asks = app.asksOf(chat.ref)
+    val open = rememberAsks(app.asksOf(chat.ref), chat)
+    val asks = open.shown
     val working = app.working(chat.ref)
     val rows = remember(entries, notices, asks, working, agent) { chatRows(notices, entries, asks, working, agent) }
 
@@ -254,14 +258,22 @@ private fun ChatBody(chat: ChatState, app: AppModel) {
                 Modifier.fillMaxSize().nestedScroll(scrolled)
                     // A tap no control in a row takes puts the keyboard away.
                     .pointerInput(Unit) { detectTapGestures { focus.clearFocus() } },
-                chat.list, PaddingValues(vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
+                // The gap is each row's own, so one that closes takes it along.
+                chat.list, PaddingValues(top = 16.dp - GAP, bottom = 16.dp),
+                verticalArrangement = Arrangement.Bottom,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 items(rows, { it.key }, { it::class }) { row ->
                     val place = if (moves) Modifier.animateItem(placementSpec = null) else Modifier
-                    Box(place.widthIn(max = COLUMN).fillMaxWidth().padding(horizontal = 16.dp)) {
-                        Row(row, chat, app, folds)
+                    val wide = place.widthIn(max = COLUMN).fillMaxWidth().padding(horizontal = 16.dp)
+                    if (row is ChatRow.Asked) {
+                        val closing = open.closes(row.ask)
+                        LaunchedEffect(closing) { if (closing || moves) chat.follow(FOLLOW) }
+                        ClosingCard(closing, { open.closed(row.ask) }, wide, above = GAP, opens = moves) {
+                            AskCard(row.ask, app, closing = closing)
+                        }
+                    } else {
+                        Box(wide.padding(top = GAP)) { Row(row, chat, app, folds) }
                     }
                 }
             }

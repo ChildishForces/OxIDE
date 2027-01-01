@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
@@ -91,9 +92,9 @@ internal class Places(val of: Map<Int, Place>, val bottom: Float, val waiting: I
 
 /**
  * Each card's place in [room], the stack's bottom, and how many wait their
- * turn unseen.
+ * turn unseen. [above]: what's over the stack's space, the status bar.
  */
-internal fun places(cards: List<Toaster.Card>, expanded: Boolean, room: Float): Places {
+internal fun places(cards: List<Toaster.Card>, expanded: Boolean, room: Float, above: Float = 0f): Places {
     val of = mutableMapOf<Int, Place>()
     // One not laid out yet moves nothing: the others make room as it sets
     // off.
@@ -126,7 +127,7 @@ internal fun places(cards: List<Toaster.Card>, expanded: Boolean, room: Float): 
         if (!card.gone && card.height > 0) continue
         val up = !card.gone || card.drag.x == 0f
         of[card.id] = Place(
-            y = if (up) -card.height - TOP else card.from, height = card.height.takeIf { it > 0 }, opacity = 0f)
+            y = if (up) -card.height - TOP - above else card.from, height = card.height.takeIf { it > 0 }, opacity = 0f)
     }
     val waiting = showing.size - shown
     return Places(of, if (waiting > 0) bottom + MORE_GAP + MORE else bottom, waiting)
@@ -162,7 +163,9 @@ fun ToastStack(toaster: Toaster) {
     BoxWithConstraints(
         Modifier.fillMaxSize().then(outside).windowInsetsPadding(WindowInsets.safeDrawing), Alignment.TopCenter,
     ) {
-        val at = places(toaster.cards, toaster.expanded, maxHeight.value - TOP - 16)
+        // Out of sight, its shadow too.
+        val above = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding().value + 16
+        val at = places(toaster.cards, toaster.expanded, maxHeight.value - TOP - 16, above)
         Box(Modifier.padding(top = TOP.dp, start = 12.dp, end = 12.dp).widthIn(max = 480.dp).fillMaxWidth()) {
             if (at.waiting > 0) {
                 Surface(
@@ -177,7 +180,7 @@ fun ToastStack(toaster: Toaster) {
             }
             // The newest is drawn last, in front.
             for (card in toaster.cards.asReversed()) {
-                key(card.id) { ToastCard(card, at.of[card.id] ?: Place(), toaster) }
+                key(card.id) { ToastCard(card, at.of[card.id] ?: Place(), above, toaster) }
             }
         }
     }
@@ -194,11 +197,11 @@ private class Moving(y: Float) {
 }
 
 @Composable
-private fun ToastCard(card: Toaster.Card, place: Place, toaster: Toaster) {
+private fun ToastCard(card: Toaster.Card, place: Place, above: Float, toaster: Toaster) {
     val density = LocalDensity.current.density
     val toast = card.toast
     val at = remember { Moving(-TOP * 3) }
-    val up = -card.height - TOP
+    val up = -card.height - TOP - above
     LaunchedEffect(place, card.drag, toaster.held) {
         suspend fun Animatable<Float, AnimationVector1D>.go(to: Float, now: Boolean = false) =
             if (now) snapTo(to) else animateTo(to, move)
@@ -206,13 +209,18 @@ private fun ToastCard(card: Toaster.Card, place: Place, toaster: Toaster) {
         if (at.height.value == 0f && card.height > 0) {
             at.y.snapTo(up)
             at.height.snapTo(place.height ?: card.height)
+            // Solid all the way: nothing shows through it as it comes and goes.
+            at.opacity.snapTo(place.opacity)
         }
         val dragged = toaster.held && card.drag != Offset.Zero
         launch { at.y.go(place.y + card.drag.y, dragged) }
         launch { at.x.go(card.drag.x, dragged) }
         launch { at.scale.go(place.scale) }
         launch { at.content.go(place.content) }
-        launch { at.opacity.animateTo(place.opacity, if (card.gone) tween(250) else move) }
+        // One that leaves upward is out of sight by the end; aside, it fades.
+        if (!card.gone || card.drag.x != 0f) {
+            launch { at.opacity.animateTo(place.opacity, if (card.gone) tween(250) else move) }
+        }
         if (place.height != null) launch { at.height.go(place.height) }
     }
     val tap = {

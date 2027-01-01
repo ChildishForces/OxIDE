@@ -7,9 +7,11 @@
 
 package com.childishforces.oxide.companion.ui
 
+import android.annotation.SuppressLint
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -147,6 +149,7 @@ fun SessionListScreen(app: AppModel, nav: Navigator) {
     ) { padding ->
         val focus = LocalFocusManager.current
         // At the top it stays at the top, whatever comes in above its rows.
+        val asks = rememberAsks(app.otherAsks, app.mac?.id)
         val shown = listOf(app.otherAsks, app.previews, app.otherFiles, app.listed)
         val last = remember { arrayOf(shown) }
         SideEffect {
@@ -179,7 +182,7 @@ fun SessionListScreen(app: AppModel, nav: Navigator) {
                 Modifier.fillMaxSize(), list, // The rows go on under the search field.
                 PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = padding.calculateBottomPadding() + 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-            ) { rows(app, nav, search) }
+            ) { rows(app, nav, search, asks) }
         }
     }
 }
@@ -197,19 +200,20 @@ private fun doing(app: AppModel): String {
     }
 }
 
-private fun LazyListScope.rows(app: AppModel, nav: Navigator, search: String) {
+private fun LazyListScope.rows(app: AppModel, nav: Navigator, search: String, asks: Asks) {
+    val still = asks.moving
     val words = SessionSearch.words(search)
-    if (words.isEmpty()) askCards(app)
+    if (words.isEmpty()) askCards(app, asks)
     if (words.isEmpty() && app.previews.isNotEmpty()) {
-        item("previews") { SectionTitle("Previews") }
-        group(app.previews, { "preview:${it.project}" }) { p, shapes ->
+        item("previews") { SectionTitle("Previews", moves(still)) }
+        group(app.previews, still, { "preview:${it.project}" }) { p, shapes ->
             PreviewRow(p, shapes) { nav.show(Screen.Preview(p.project)) }
         }
     }
     val files = app.otherFiles
     if (words.isEmpty() && files.isNotEmpty()) {
-        item("files") { SectionTitle("Opened for you") }
-        group(files, { "file:${it.id}" }) { f, shapes -> OpenedFileRow(f, shapes) { nav.show(Screen.File(f)) } }
+        item("files") { SectionTitle("Opened for you", moves(still)) }
+        group(files, still, { "file:${it.id}" }) { f, shapes -> OpenedFileRow(f, shapes) { nav.show(Screen.File(f)) } }
     }
     val all = app.listed
     val found = if (words.isEmpty()) all else all.filter { SessionSearch.matches(it, words) }
@@ -227,10 +231,10 @@ private fun LazyListScope.rows(app: AppModel, nav: Navigator, search: String) {
             item("project:$project", "project") {
                 ProjectHeader(
                     project, its, collapsed,
-                    if (words.isEmpty()) ({ app.toggleCollapsed(project) }) else null, Modifier.animateItem())
+                    if (words.isEmpty()) ({ app.toggleCollapsed(project) }) else null, moves(still))
             }
             if (!collapsed) {
-                group(its, { "session:${it.id.project}:${it.id.session}" }) { s, shapes ->
+                group(its, still, { "session:${it.id.project}:${it.id.session}" }) { s, shapes ->
                     SessionRow(s, shapes, nav.beside && nav.chat?.ref == s.id) { nav.open(s.id) }
                 }
             }
@@ -238,19 +242,28 @@ private fun LazyListScope.rows(app: AppModel, nav: Navigator, search: String) {
     }
     // Not filtered out, as an agent waits for each, but under what was
     // found: the keyboard leaves little room.
-    if (words.isNotEmpty()) askCards(app)
+    if (words.isNotEmpty()) askCards(app, asks)
 }
 
 /** What's asked by no session listed. */
-private fun LazyListScope.askCards(app: AppModel) {
-    for (ask in app.otherAsks) {
+private fun LazyListScope.askCards(app: AppModel, asks: Asks) {
+    for (ask in asks.shown) {
+        val closing = asks.closes(ask)
         item("ask:${ask.id}", "ask") {
-            Box(Modifier.animateItem().widthIn(max = COLUMN).padding(top = 8.dp, bottom = 8.dp)) {
-                AskCard(ask, app, showsProject = true)
-            }
+            ClosingCard(
+                closing, { asks.closed(ask) }, moves(asks.moving).widthIn(max = COLUMN), above = 8.dp, below = 8.dp,
+            ) { AskCard(ask, app, showsProject = true, closing = closing) }
         }
     }
 }
+
+/**
+ * How a row comes, goes and finds its new place. [still]: something above it is
+ * closing, whose edge it follows as it is.
+ */
+@SuppressLint("ModifierFactoryExtensionFunction") // `animateItem` is the scope's.
+private fun LazyItemScope.moves(still: Boolean): Modifier =
+    if (still) Modifier.animateItem(placementSpec = null) else Modifier.animateItem(fadeOutSpec = tween(100))
 
 /**
  * Rows that belong together, as Android's own lists show them: close to each
@@ -258,11 +271,11 @@ private fun LazyListScope.askCards(app: AppModel) {
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 private fun <T : Any> LazyListScope.group(
-    rows: List<T>, key: (T) -> String, row: @Composable LazyItemScope.(T, ListItemShapes) -> Unit,
+    rows: List<T>, still: Boolean, key: (T) -> String, row: @Composable LazyItemScope.(T, ListItemShapes) -> Unit,
 ) {
     rows.forEachIndexed { i, r ->
         item(key(r), "row") {
-            Box(Modifier.animateItem().widthIn(max = COLUMN).padding(bottom = ListItemDefaults.SegmentedGap)) {
+            Box(moves(still).widthIn(max = COLUMN).padding(bottom = ListItemDefaults.SegmentedGap)) {
                 row(r, rowShapes(i, rows.size))
             }
         }
@@ -298,10 +311,10 @@ private fun emptyText(app: AppModel): String = when {
 }
 
 @Composable
-fun SectionTitle(text: String) {
+fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
-        Modifier.widthIn(max = COLUMN).fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 24.dp, bottom = 10.dp)
+        modifier.widthIn(max = COLUMN).fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 24.dp, bottom = 10.dp)
             .semantics { heading() },
         style = Oxide.smallBold, color = Oxide.colors.accent)
 }

@@ -39,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,11 +84,19 @@ private val INSET = 8.dp
 @Composable
 fun QuestionCard(b: EntryBody.Question, chat: ChatState, app: AppModel) {
     val answered = b.answered
-    if (answered != null) {
-        Note("$answered: ${b.title}")
-        return
-    }
-    val draft = app.drafts[b.request] ?: QuestionDraft()
+    Answerable(
+        answered != null, { chat.follow(FOLLOW) }, note = { Note("$answered: ${b.title}") },
+    ) { QuestionForm(b, chat, app) }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun QuestionForm(b: EntryBody.Question, chat: ChatState, app: AppModel) {
+    // Its draft goes as it's answered: it closes as it was, not back at its
+    // first question.
+    val held = remember { arrayOf(QuestionDraft()) }
+    val draft = app.drafts[b.request] ?: held[0]
+    SideEffect { held[0] = draft }
     val change = { edit: (QuestionDraft) -> QuestionDraft ->
         app.drafts[b.request] = edit(app.drafts[b.request] ?: QuestionDraft())
     }
@@ -105,10 +114,8 @@ fun QuestionCard(b: EntryBody.Question, chat: ChatState, app: AppModel) {
         if (b.fields.none { it.label == b.title }) {
             SelectionContainer(inset) { Text(b.title, style = Oxide.heading) }
         }
-        if (app.isPending(b.request)) {
-            Sending(inset)
-            return@OxideCard
-        }
+        val sending = app.isPending(b.request)
+        val slow = rememberSlow(sending, closing = b.answered != null)
         if (b.fields.size > 1) Steps(b.fields, draft, step, go, inset)
         val position by animateFloatAsState(
             step.toFloat(), MaterialTheme.motionScheme.defaultSpatialSpec(), label = "step")
@@ -121,19 +128,19 @@ fun QuestionCard(b: EntryBody.Question, chat: ChatState, app: AppModel) {
                         .focusProperties { canFocus = shown }
                         .semantics { if (!shown) hideFromAccessibility() }
                 ) {
-                    Question(field, draft, app.scopes.answer && shown, change)
+                    Question(field, draft, app.scopes.answer && shown && !slow, change)
                 }
             }
         }
         if (app.scopes.answer || b.fields.size > 1) {
-            Buttons(b, chat, app, draft, step, go)
+            Answers(slow) { Buttons(b, chat, app, draft, step, idle = !sending && !slow && b.answered == null, go) }
         }
         if (!app.scopes.answer) Note("This ${Device.name} isn't allowed to answer.", inset)
     }
 }
 
 /** As long as the slide takes, and a little more. */
-private const val FOLLOW = 700L
+internal const val FOLLOW = 700L
 
 /**
  * A bar for each question, the one shown and those answered colored, and which
@@ -169,7 +176,8 @@ private fun Steps(fields: List<Field>, draft: QuestionDraft, step: Int, go: (Int
 
 @Composable
 private fun Buttons(
-    b: EntryBody.Question, chat: ChatState, app: AppModel, draft: QuestionDraft, step: Int, go: (Int) -> Unit,
+    b: EntryBody.Question, chat: ChatState, app: AppModel, draft: QuestionDraft, step: Int, idle: Boolean,
+    go: (Int) -> Unit,
 ) {
     val last = step == b.fields.lastIndex
     val focus = LocalFocusManager.current
@@ -179,7 +187,7 @@ private fun Buttons(
     ) {
         if (app.scopes.answer) {
             CardButton("Skip", enabled = app.canAct) {
-                app.act(ActKind.Decline(b.request), chat.ref, b.request, "Skip")
+                if (idle) app.act(ActKind.Decline(b.request), chat.ref, b.request, "Skip")
             }
         }
         Spacer(Modifier.weight(1f))
@@ -190,7 +198,7 @@ private fun Buttons(
                 "Submit", primary = true, enabled = app.canAct && b.fields.all(draft::answers),
             ) {
                 focus.clearFocus()
-                app.act(
+                if (idle) app.act(
                     ActKind.AnswerQuestion(b.request, b.fields.map(draft::answer)), chat.ref, b.request, "Answer")
             }
         }
