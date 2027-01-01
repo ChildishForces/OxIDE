@@ -1,8 +1,9 @@
 //! The mobile companion app's shared core (ADR 0026, milestone 5): what
 //! the phone does on the network, in Rust, on `oxide-companion-proto`, so
 //! the protocol, the TLS channel, the pairing proof and the signed acts
-//! are the same code the Mac runs. The app (SwiftUI, `apps/ios`) calls it
-//! through UniFFI and keeps only the UI, the keys and the storage.
+//! are the same code the Mac runs. The apps (SwiftUI in `apps/ios`, Jetpack
+//! Compose in `apps/android`) call it through UniFFI and keep only the UI,
+//! the keys and the storage.
 //!
 //! - [`Pairing`]: an invite from the Mac's QR code, the pairing exchange
 //!   and the six-digit code to compare.
@@ -102,7 +103,7 @@ impl std::fmt::Display for CompanionError {
                 f.write_str("The Mac's OxIDE is too old for this app. Update OxIDE.")
             }
             Self::Closed { reason } => write!(f, "The Mac closed the connection ({reason:?})."),
-            Self::Revoked { .. } => f.write_str("This iPhone's access was revoked on the Mac."),
+            Self::Revoked { .. } => f.write_str("This device's access was revoked on the Mac."),
             Self::Key { message } => write!(f, "A key couldn't be used ({message})."),
             Self::Refused => f.write_str("Pairing was refused on the Mac."),
             Self::Canceled => f.write_str("Canceled."),

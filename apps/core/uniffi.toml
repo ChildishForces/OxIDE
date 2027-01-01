@@ -1,0 +1,17 @@
+# The Kotlin bindings (`cargo xtask android-core`). The Swift ones take
+# UniFFI's defaults.
+[bindings.kotlin]
+package_name = "com.childishforces.oxide.companion.core"
+android = true
+android_cleaner = true
+kotlin_target_version = "2.2.0"
+generate_immutable_records = true
+
+# A Kotlin exception has a `message` of its own, which a field can't also
+# be called.
+[bindings.kotlin.rename]
+"CompanionError.BadInvite.message" = "why"
+"CompanionError.Unreachable.message" = "why"
+"CompanionError.Protocol.message" = "why"
+"CompanionError.Key.message" = "why"
+"KeyError.Failed.message" = "why"

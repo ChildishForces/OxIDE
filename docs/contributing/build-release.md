@@ -114,6 +114,12 @@ The repository holds no signing settings: the build (`cargo xtask ios-app`) inje
 - **Export compliance is answered in the app,** not by hand for each build: `apps/ios/Config/Info.plist` sets `ITSAppUsesNonExemptEncryption` to false. The companion's own TLS uses only standard algorithms, and the app isn't offered in France, so no documentation is required. In App Store Connect: uses encryption, "Standard encryption algorithms instead of, or in addition to, … Apple's operating system", not in France. **Keep France out of the app's availability** until a declaration has been made to ANSSI; then the key becomes true, with the `ITSEncryptionExportComplianceCode` Apple gives for the uploaded documentation (D-1797943911, maintainer).
 - **Secrets** are the `release` environment's: `IOS_CERTIFICATE_P12`, `IOS_CERTIFICATE_PASSWORD` and `IOS_PROVISIONING_PROFILE` (renewed yearly), and the `NOTARY_*` API key for the upload, which must be a Team key. The team is masked in the logs; never print an identity's name in a workflow (D-1797406901).
 
+## The Android app
+
+- **It's built by hand for now:** `./gradlew :app:bundleRelease` in `apps/android` writes an unsigned bundle for both ABIs (`:app:assembleRelease`, an APK). An ABI is added in both `TARGETS` (`xtask/src/android.rs`) and `abiFilters`, or the app installs where it can't start. No workflow builds or uploads it yet (ROADMAP.md, Mobile companion).
+- **No signing settings, upload keys or store credentials go into the repository,** as for iOS (D-1797172324).
+- **Notices:** `NoticesTask` (`app/build.gradle.kts`) puts `THIRD-PARTY-NOTICES.txt` in the app: the core's crates, then each library by its POM's license, with the texts in `apps/android/licenses/`. A license without a text there fails the build: look at it before adding one (D-1798764008).
+
 ## Release security
 
 - **Only repository admins make releases, and nothing signs with the Developer ID without a maintainer's approval.** A tag ruleset ("Release tags: admins only") lets only admins create, move or delete tags; no workflow makes tags. A `release` environment requires a maintainer's approval for each run (self-approval allowed) and admits only `main` and `v*` tags; `macos-dmg.yml`'s, `macos-rc.yml`'s and `ios-build.yml`'s jobs run in it, and the signing secrets live only there (D-1158, D-1797406901, maintainer).
