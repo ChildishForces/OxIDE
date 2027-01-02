@@ -1,5 +1,6 @@
 import type { JSX } from 'react';
 import release from '../../../content/release.json';
+import { GitHubLink } from '../GitHubLink.tsx';
 import { BAR, HomeLink, SiteNav } from '../SiteHeader.tsx';
 import { DocsSearch } from './DocsSearch.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
@@ -38,6 +39,7 @@ export function DocsHeader(): JSX.Element {
           <DocsSearch />
         </div>
         <SiteNav className="hidden lg:flex" />
+        <GitHubLink className="-ml-2 hidden md:flex" />
       </div>
     </header>
   );

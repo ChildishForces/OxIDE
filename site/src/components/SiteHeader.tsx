@@ -5,6 +5,7 @@ import type { Release } from '@ossido-labs/ossido/types';
 import release from '../../content/release.json';
 import { useStillPage } from '../lib/still-page.ts';
 import { DownloadButton } from './DownloadButton.tsx';
+import { GitHubLink } from './GitHubLink.tsx';
 
 export const NAV = [
   { href: '/docs', label: 'Documentation' },
@@ -175,7 +176,10 @@ export function SiteHeader(): JSX.Element {
       <div className="mx-auto flex h-16 max-w-bar items-center gap-6 px-page">
         <HomeLink />
         <SiteNav className="ml-auto hidden md:flex" />
-        <MenuButton open={menu} onClick={() => setMenu(!menu)} className="-mr-2 ml-auto md:hidden" />
+        <div className="-mr-2 ml-auto flex items-center gap-1 md:ml-0">
+          <GitHubLink className="flex" />
+          <MenuButton open={menu} onClick={() => setMenu(!menu)} className="md:hidden" />
+        </div>
       </div>
       <MobileMenu open={menu} close={() => setMenu(false)} />
     </header>
