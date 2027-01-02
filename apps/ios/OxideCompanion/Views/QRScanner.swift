@@ -24,6 +24,9 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "com.childishforces.oxide-companion.camera")
     private var preview: AVCaptureVideoPreviewLayer?
+    /// Keeps the picture upright however the device is held.
+    private var rotation: AVCaptureDevice.RotationCoordinator?
+    private var turned: NSKeyValueObservation?
     private var done = false
 
     init(found: @escaping @MainActor (String) -> Void) {
@@ -41,6 +44,10 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
             session.canAddInput(input)
         else { return }
         session.addInput(input)
+        // An iPad's window may share the screen with another app's.
+        if session.isMultitaskingCameraAccessSupported {
+            session.isMultitaskingCameraAccessEnabled = true
+        }
         let output = AVCaptureMetadataOutput()
         guard session.canAddOutput(output) else { return }
         session.addOutput(output)
@@ -50,6 +57,19 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
         layer.videoGravity = .resizeAspectFill
         view.layer.addSublayer(layer)
         preview = layer
+        let rotation = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: layer)
+        self.rotation = rotation
+        turned = rotation.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial]) {
+            [weak self] _, _ in
+            onMain { [weak self] in self?.turn() }
+        }
+    }
+
+    private func turn() {
+        guard let angle = rotation?.videoRotationAngleForHorizonLevelPreview,
+            let connection = preview?.connection, connection.isVideoRotationAngleSupported(angle)
+        else { return }
+        connection.videoRotationAngle = angle
     }
 
     override func viewDidLayoutSubviews() {

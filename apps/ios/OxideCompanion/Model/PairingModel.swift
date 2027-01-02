@@ -71,7 +71,7 @@ final class PairingModel {
                 app.paired(stored)
             } catch {
                 Keys.delete(pairing: id)
-                step = .failed("Couldn't keep the pairing on this iPhone (\(error.localizedDescription)).")
+                step = .failed("Couldn't keep the pairing on this \(Device.name) (\(error.localizedDescription)).")
             }
         case .failure(let e):
             Keys.delete(pairing: id)

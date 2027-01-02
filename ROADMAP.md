@@ -114,7 +114,7 @@ Low gaps placed here by S19 (D-918):
 
 - [ ] Stop listening while the Mac sleeps and start again on waking (the platform's sleep notification, through `oxide-ui`), so a phone can't wake a closed laptop's companion (Small)
 - [ ] Check each agent's `phone_modes` against its live `availableModes` before release (D-1797217479) (Small)
-- [ ] The iOS app on a real iPhone: the Secure Enclave keys and the act key's Face ID prompt, the local network prompt, camera scanning, then TestFlight and App Store submission on the maintainer's account (the app is built and checked in the simulator, D-1797218024) (Small; needs the maintainer's device and account)
+- [ ] The iOS app on a real iPhone and iPad: the Secure Enclave keys and the act key's Face ID prompt, the local network prompt, camera scanning (on the iPad, held each way and beside another app; D-1798758622), then TestFlight and App Store submission on the maintainer's account (the app is built and checked in the simulator, D-1797218024) (Small; needs the maintainer's device and account)
 - [ ] Prune the pictures and videos phones sent (the data folder's `media/`, D-1797355232), which are kept for the sessions that link them: e.g. with the session's history, or after a time chosen in Settings (Small)
 - [ ] An external security review before release; then Android, and a relay with notifications if chosen (Medium)
 

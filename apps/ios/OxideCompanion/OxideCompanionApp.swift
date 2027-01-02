@@ -1,4 +1,4 @@
-// OxIDE Companion: answer OxIDE's agent sessions from an iPhone (ADR 0026).
+// OxIDE Companion: answer OxIDE's agent sessions from an iPhone or iPad (ADR 0026).
 //
 // On start, before anything is shown or any connection made, a marked
 // revocation's erasure is finished and old caches expire (D-1797200935).
@@ -94,10 +94,7 @@ struct RootView: View {
         .alert(
             app.message?.title ?? "",
             isPresented: Binding(
-                // An open preview says it over its own sheet.
-                get: {
-                    app.message != nil && lock.state == .unlocked && app.previewScreens == 0
-                },
+                get: { app.message != nil && lock.state == .unlocked },
                 set: { if !$0 { app.message = nil } })
         ) {
             Button("OK") { app.message = nil }
@@ -142,7 +139,7 @@ struct LockView: View {
             Text("OxIDE Companion is locked").font(Oxide.bodyBold)
             switch lock.state {
             case .noPasscode:
-                Text("Set a passcode for this iPhone in Settings to use OxIDE Companion: its keys need one.")
+                Text("Set a passcode for this \(Device.name) in Settings to use OxIDE Companion: its keys need one.")
                     .multilineTextAlignment(.center).foregroundStyle(Oxide.textSecondary)
             case .failed(let why):
                 Text(why).foregroundStyle(Oxide.textSecondary).multilineTextAlignment(.center)

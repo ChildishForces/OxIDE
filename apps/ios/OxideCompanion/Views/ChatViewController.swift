@@ -58,7 +58,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
     private let session: SessionRef
     private let app: AppModel
     private let openURL: OpenURLAction
-    private let list = ChatCollectionView(frame: .zero, collectionViewLayout: ChatViewController.layout())
+    private let list = ChatCollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
     private lazy var listRef = TranscriptListRef(list)
     private var source: UICollectionViewDiffableDataSource<Int, ChatRow>!
     private var composer: UIHostingController<AnyView>!
@@ -108,6 +108,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         super.viewDidLoad()
         view.backgroundColor = UIColor(named: "background")
 
+        list.collectionViewLayout = layout()
         list.backgroundColor = .clear
         list.alwaysBounceVertical = true
         list.keyboardDismissMode = .interactive
@@ -159,13 +160,19 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         edge.edge = .bottom
         composer.view.addInteraction(edge)
 
+        // As wide as the chat, up to the rows' column.
+        let widest = composer.view.widthAnchor.constraint(equalToConstant: Self.column)
+        widest.priority = .defaultHigh
         NSLayoutConstraint.activate([
             list.topAnchor.constraint(equalTo: view.topAnchor),
             list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            composer.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            composer.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            composer.view.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+            composer.view.widthAnchor.constraint(
+                lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor),
+            composer.view.widthAnchor.constraint(lessThanOrEqualToConstant: Self.column),
+            widest,
             composer.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             composerFit,
         ])
@@ -188,7 +195,7 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         jump.addTarget(self, action: #selector(jumpToLatest), for: .primaryActionTriggered)
         view.addSubview(jump)
         NSLayoutConstraint.activate([
-            jump.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            jump.trailingAnchor.constraint(equalTo: composer.view.trailingAnchor, constant: -16),
             jump.bottomAnchor.constraint(equalTo: composer.view.topAnchor, constant: -8),
             jump.widthAnchor.constraint(equalToConstant: 44),
             jump.heightAnchor.constraint(equalToConstant: 44),
@@ -204,6 +211,13 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         NotificationCenter.default.addObserver(
             self, selector: #selector(keyboardWillChange(_:)),
             name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+    }
+
+    /// The rows' column moves with the safe area (the iPad's list, shown or
+    /// hidden over the chat's side), which alone doesn't lay them out again.
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        list.collectionViewLayout.invalidateLayout()
     }
 
     /// The composer's content changed height (a line typed or removed):
@@ -478,13 +492,31 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
         .environment(\.streamArrivals, arrivals)
     }
 
-    private static func layout() -> UICollectionViewCompositionalLayout {
+    /// The most the chat's rows and composer take of a wide screen, the
+    /// room at their sides included, in the middle of it: longer lines are
+    /// hard to read.
+    private static let column: CGFloat = 752
+    /// The room at the rows' sides.
+    private static let side: CGFloat = 16
+
+    private func layout() -> UICollectionViewCompositionalLayout {
+        UICollectionViewCompositionalLayout { [weak list] _, environment in
+            let safe = list?.safeAreaInsets ?? .zero
+            let room = environment.container.contentSize.width - safe.left - safe.right
+            let side = Self.side + max(0, (room - Self.column) / 2)
+            return Self.section(left: safe.left + side, right: safe.right + side)
+        }
+    }
+
+    private static func section(left: CGFloat, right: CGFloat) -> NSCollectionLayoutSection {
         let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(80))
         let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
         let section = NSCollectionLayoutSection(group: group)
         section.interGroupSpacing = 12
-        section.contentInsets = NSDirectionalEdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16)
-        return UICollectionViewCompositionalLayout(section: section)
+        // The safe area is in the sides given.
+        section.contentInsetsReference = .none
+        section.contentInsets = NSDirectionalEdgeInsets(top: 16, leading: left, bottom: 16, trailing: right)
+        return section
     }
 
     // MARK: The bottom
@@ -624,7 +656,10 @@ final class ChatViewController: UIViewController, UICollectionViewDelegate, UIGe
             let screen = (note.object as? UIScreen) ?? view.window?.screen
         else { return }
         let frame = view.convert(end, from: screen.coordinateSpace)
-        let covered = max(0, view.bounds.maxY - frame.minY)
+        // The iPad's floating keyboard covers what it's over, and moves
+        // nothing: only one across the screen's bottom does.
+        let docked = end.width >= screen.bounds.width && end.maxY >= screen.bounds.maxY
+        let covered = docked ? max(0, view.bounds.maxY - frame.minY) : 0
         let lift = max(0, covered - view.safeAreaInsets.bottom)
         let change = lift - self.lift
         guard change != 0 else { return }

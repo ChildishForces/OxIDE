@@ -10,6 +10,13 @@
 	     this becomes true, with ITSEncryptionExportComplianceCode beside it. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<!-- One window, on the iPad too: the app has one connection, one lock
+	     and one stack of toasts, which follow its only window's state. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
 	<!-- The app icon in the middle of the screen, as `LaunchView` draws it
 	     next. Both names are assets `cargo xtask ios-core` writes. -->
 	<key>UILaunchScreen</key>

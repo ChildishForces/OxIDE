@@ -44,7 +44,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Paired Macs").font(Oxide.smallBold).foregroundStyle(Oxide.text).textCase(nil)
                 } footer: {
-                    Text("Forgetting a Mac erases this iPhone's keys and saved transcripts for it. Remove the iPhone on the Mac too, in Settings ▸ Tools ▸ Mobile Devices.")
+                    Text("Forgetting a Mac erases this \(Device.name)'s keys and saved transcripts for it. Remove the \(Device.name) on the Mac too, in Settings ▸ Tools ▸ Mobile Devices.")
                         .font(Oxide.caption).foregroundStyle(Oxide.textGrey)
                 }
                 .listRowBackground(Oxide.background)
@@ -71,7 +71,7 @@ struct SettingsView: View {
             ) { mac in
                 Button("Forget", role: .destructive) { withAnimation { app.forget(mac.id) } }
             } message: { _ in
-                Text("This iPhone's keys and saved transcripts for it are erased. To use it again, pair again.")
+                Text("This \(Device.name)'s keys and saved transcripts for it are erased. To use it again, pair again.")
             }
         }
     }

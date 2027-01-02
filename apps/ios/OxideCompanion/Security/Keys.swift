@@ -27,7 +27,7 @@ enum KeyFailure: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .create(let why): "Couldn't make a key in the Secure Enclave (\(why))."
-        case .missing: "This iPhone's key for the Mac is gone. Pair again."
+        case .missing: "This \(Device.name)'s key for the Mac is gone. Pair again."
         case .noPublicKey: "Couldn't read a key's public half."
         }
     }

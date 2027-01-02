@@ -1,8 +1,9 @@
 // The session list: every agent session the Mac remembers and lets this
-// iPhone see, open there or not, its project, agent and state, and how many
+// device see, open there or not, its project, agent and state, and how many
 // cards wait for an answer. Shown from the cache until the Mac answers.
 // The search field at the bottom filters them, and a tap on a project's
-// heading collapses it to that line.
+// heading collapses it to that line. A session opens over the list on an
+// iPhone, and beside it on an iPad.
 
 import SwiftUI
 
@@ -10,11 +11,13 @@ struct SessionListView: View {
     @Environment(AppModel.self) private var app
     @State private var showSettings = false
     @State private var newSession = false
-    /// The project whose preview is open.
-    @State private var previewed: PreviewedProject?
     /// The file an agent opened that's being read.
     @State private var reading: OpenedFile?
+    /// The open session, or none.
     @State private var path: [SessionRef] = []
+    /// Which of the iPad's columns show: both, until the list is hidden.
+    @State private var shownColumns = NavigationSplitViewVisibility.all
+    @Environment(\.horizontalSizeClass) private var width
     /// What's in the search field.
     @State private var search = ""
     /// Whether a keyboard is on screen, and whether it came up over the list
@@ -24,89 +27,120 @@ struct SessionListView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        NavigationStack(path: $path) {
-            List {
-                let words = SessionSearch.words(search)
-                if words.isEmpty { askCards }
-                if words.isEmpty, !app.previews.isEmpty {
-                    Section {
-                        ForEach(app.previews, id: \.project) { p in
-                            Button { previewed = PreviewedProject(id: p.project) } label: { PreviewRow(preview: p) }
-                        }
-                    } header: {
-                        Text("Previews").font(Oxide.smallBold).foregroundStyle(Oxide.text).textCase(nil)
-                    }
-                    .listRowBackground(Oxide.background)
-                    .listRowSeparatorTint(Oxide.fill)
-                }
-                let files = app.otherFiles
-                if words.isEmpty, !files.isEmpty {
-                    Section {
-                        ForEach(files, id: \.id) { f in
-                            Button { reading = f } label: { OpenedFileRow(file: f) }
-                        }
-                    } header: {
-                        Text("Opened for you").font(Oxide.smallBold).foregroundStyle(Oxide.text)
-                            .textCase(nil)
-                    }
-                    .listRowBackground(Oxide.background)
-                    .listRowSeparatorTint(Oxide.fill)
-                }
-                let all = app.listed
-                let sessions = words.isEmpty ? all : all.filter { SessionSearch.matches($0, words) }
-                if !all.isEmpty, sessions.isEmpty {
-                    Section {
-                        Text("No sessions match “\(words.joined(separator: " "))”.")
-                            .font(Oxide.small).foregroundStyle(Oxide.textGrey)
-                    }
-                    .listRowBackground(Oxide.background)
-                } else if sessions.isEmpty {
-                    Section {
-                        Text(emptyText).font(Oxide.small).foregroundStyle(Oxide.textGrey)
-                        if app.canStart {
-                            Button("New Session") { newSession = true }
-                                .buttonStyle(OxideButtonStyle(primary: true))
-                                .padding(.vertical, 2)
-                        }
-                    }
-                    .listRowBackground(Oxide.background)
-                } else {
-                    ForEach(projects(sessions), id: \.self) { project in
-                        let its = sessions.filter { $0.projectName == project }
-                        // What a search finds always shows, whatever is
-                        // collapsed.
-                        let collapsed = words.isEmpty && app.collapsedProjects.contains(project)
-                        Section {
-                            if !collapsed {
-                                ForEach(its, id: \.id) { s in
-                                    NavigationLink(value: s.id) { SessionRow(session: s) }
-                                }
-                            }
-                        } header: {
-                            ProjectHeader(
-                                name: project, sessions: its, collapsed: collapsed,
-                                toggle: words.isEmpty ? { toggle(project) } : nil)
-                        }
-                        // Collapsed headings are lines of one list, close
-                        // together.
-                        .listSectionSpacing(collapsed ? .custom(0) : .default)
-                        .listRowBackground(Oxide.background)
-                        .listRowSeparatorTint(Oxide.fill)
-                    }
-                }
-                // Not filtered out, as an agent waits for each, but under
-                // what was found: the keyboard leaves little room.
-                if !words.isEmpty { askCards }
+        Group {
+            if Device.isPad { columns } else { stack }
+        }
+        .sheet(isPresented: $showSettings) { SettingsView() }
+        .sheet(isPresented: $newSession) { NewSessionView() }
+        .sheet(item: $reading) { OpenedFileView(file: $0) }
+        // A session this device started: opened once the agent has, and
+        // the New Session sheet closed. The sheet can't watch for this
+        // itself: it may update only once this has cleared `started`,
+        // and would stay open.
+        .onChange(of: app.started) {
+            guard let ref = app.started else { return }
+            app.started = nil
+            newSession = false
+            path = [ref]
+        }
+        // A toast's link: whatever is open over the list closes first.
+        .onChange(of: app.destination) { _, to in
+            showSettings = false
+            newSession = false
+            reading = nil
+            if let session = to.session {
+                path = [session]
+            } else if beside {
+                // The list is beside the session: nothing to leave.
+                shownColumns = .all
+            } else {
+                path = []
             }
+        }
+        // Beside the list, a session can be open as another Mac is chosen:
+        // it's the other one's.
+        .onChange(of: app.selected) { path = [] }
+        // One chosen from what a search found: the keyboard has done its
+        // work. Over the list, the search field lets go of it (`covered`).
+        .onChange(of: path) { if beside { Keyboard.dismiss() } }
+        .onChange(of: covered) { _, now in othersKeyboard = now || keyboardUp }
+        .onReceive(keyboard(UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        .onReceive(keyboard(UIResponder.keyboardDidHideNotification)) { _ in
+            keyboardUp = false
+            othersKeyboard = covered
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        .task { await DebugLaunch.showToastsIfAsked(app) }
+        .task { await DebugLaunch.tapProjectsIfAsked(tap: toggle) }
+        .onChange(of: app.listing) {
+            guard app.listing == .live else { return }
+            let delay = DebugLaunch.openFirstDelay()
+            defer { DebugLaunch.switchIfAsked(app) { path = $0 } }
+            guard delay > 0 else { return DebugLaunch.openFirstIfAsked(app, path: &path) }
+            Task {
+                try? await Task.sleep(for: .seconds(delay))
+                DebugLaunch.openFirstIfAsked(app, path: &path)
+            }
+        }
+        .onChange(of: app.asks) { DebugLaunch.answerAskIfAsked(app) }
+        .onChange(of: app.projects) { DebugLaunch.newSessionIfAsked(app, show: &newSession) }
+        #endif
+    }
+
+    /// The iPhone's: a session opens over the list.
+    private var stack: some View {
+        NavigationStack(path: $path) {
+            dressed(List { rows })
+                .navigationDestination(for: SessionRef.self) { chat($0) }
+        }
+    }
+
+    /// The iPad's: the list on the left and the session on the right, in
+    /// portrait too. In a window too narrow for both, the system makes them
+    /// one stack, as the iPhone's.
+    private var columns: some View {
+        NavigationSplitView(columnVisibility: $shownColumns) {
+            dressed(columnList)
+                .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 420)
+        } detail: {
+            NavigationStack {
+                if let ref = path.last { chat(ref) } else { NoSession() }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+    }
+
+    /// A sidebar's rows beside a session, the chosen one filled; the
+    /// iPhone's cards in a narrow window.
+    @ViewBuilder
+    private var columnList: some View {
+        let list = List(selection: selection) { rows }
+        if beside {
+            // The tint is the chosen row's fill, under text that keeps its
+            // colors.
+            list.listStyle(.sidebar).tint(Oxide.fillStrong)
+        } else {
+            list.listStyle(.insetGrouped)
+        }
+    }
+
+    private var selection: Binding<SessionRef?> {
+        Binding(get: { path.last }, set: { path = $0.map { [$0] } ?? [] })
+    }
+
+    /// Its own view for each: going straight from one session to another
+    /// (a toast's link, the iPad's list) closes the first and opens the
+    /// second.
+    private func chat(_ ref: SessionRef) -> some View {
+        TranscriptView(ref: ref).id(ref)
+    }
+
+    /// The list with its title, buttons and search field.
+    private func dressed(_ list: some View) -> some View {
+        list
             .scrollContentBackground(.hidden)
             .background { Oxide.shell.ignoresSafeArea() }
             .navigationTitle(app.macName ?? app.mac?.name ?? "OxIDE")
-            .navigationDestination(for: SessionRef.self) { ref in
-                // Its own view for each: going straight from one session to
-                // another (a toast's link) closes the first and opens the
-                // second.
-                TranscriptView(ref: ref).id(ref)
-            }
             // Ours, as the system's (`.immediately`) takes the keyboard away
             // in a single frame.
             .scrollDismissesKeyboard(.never)
@@ -137,63 +171,89 @@ struct SessionListView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showSettings) { SettingsView() }
-            .sheet(isPresented: $newSession) { NewSessionView() }
-            .sheet(item: $previewed) { PreviewView(project: $0.id) }
-            .sheet(item: $reading) { OpenedFileView(file: $0) }
-            // A session this iPhone started: opened once the agent has, and
-            // the New Session sheet closed. The sheet can't watch for this
-            // itself: it may update only once this has cleared `started`,
-            // and would stay open.
-            .onChange(of: app.started) {
-                guard let ref = app.started else { return }
-                app.started = nil
-                newSession = false
-                path = [ref]
-            }
-            // A toast's link: whatever is open over the list closes first.
-            .onChange(of: app.destination) { _, to in
-                showSettings = false
-                newSession = false
-                previewed = nil
-                reading = nil
-                path = to.session.map { [$0] } ?? []
-            }
             // Only the search field's keyboard makes room for itself: one
             // left up by a session's composer, as a swipe back reveals the
             // list under it, mustn't shrink the list and show the window's
-            // black below it.
-            .ignoresSafeArea(covered || othersKeyboard ? .keyboard : [])
-            .onChange(of: covered) { _, now in othersKeyboard = now || keyboardUp }
-            .onReceive(keyboard(UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
-            .onReceive(keyboard(UIResponder.keyboardDidHideNotification)) { _ in
-                keyboardUp = false
-                othersKeyboard = covered
-            }
+            // black below it. Beside a session, the field stays in sight
+            // above its keyboard, as the composer does.
+            .ignoresSafeArea(covered || (othersKeyboard && !beside) ? .keyboard : [])
             .refreshable { app.retryNow() }
+    }
+
+    @ViewBuilder
+    private var rows: some View {
+        let words = SessionSearch.words(search)
+        if words.isEmpty { askCards }
+        let files = app.otherFiles
+        if words.isEmpty, !files.isEmpty {
+            Section {
+                ForEach(files, id: \.id) { f in
+                    Button { reading = f } label: { OpenedFileRow(file: f) }
+                }
+            } header: {
+                Text("Opened for you").font(Oxide.smallBold).foregroundStyle(Oxide.text)
+                    .textCase(nil)
+            }
+            .listRowBackground(rowFill)
+            .listRowSeparatorTint(Oxide.fill)
         }
-        #if DEBUG && targetEnvironment(simulator)
-        .task { await DebugLaunch.showToastsIfAsked(app) }
-        .task { await DebugLaunch.tapProjectsIfAsked(tap: toggle) }
-        .onChange(of: app.listing) {
-            guard app.listing == .live else { return }
-            let delay = DebugLaunch.openFirstDelay()
-            defer { DebugLaunch.switchIfAsked(app) { path = $0 } }
-            guard delay > 0 else { return DebugLaunch.openFirstIfAsked(app, path: &path) }
-            Task {
-                try? await Task.sleep(for: .seconds(delay))
-                DebugLaunch.openFirstIfAsked(app, path: &path)
+        let all = app.listed
+        let sessions = words.isEmpty ? all : all.filter { SessionSearch.matches($0, words) }
+        if !all.isEmpty, sessions.isEmpty {
+            Section {
+                Text("No sessions match “\(words.joined(separator: " "))”.")
+                    .font(Oxide.small).foregroundStyle(Oxide.textGrey)
+            }
+            .listRowBackground(rowFill)
+        } else if sessions.isEmpty {
+            Section {
+                Text(emptyText).font(Oxide.small).foregroundStyle(Oxide.textGrey)
+                if app.canStart {
+                    Button("New Session") { newSession = true }
+                        .buttonStyle(OxideButtonStyle(primary: true))
+                        .padding(.vertical, 2)
+                }
+            }
+            .listRowBackground(rowFill)
+        } else {
+            ForEach(projects(sessions), id: \.self) { project in
+                let its = sessions.filter { $0.projectName == project }
+                // What a search finds always shows, whatever is
+                // collapsed.
+                let collapsed = words.isEmpty && app.collapsedProjects.contains(project)
+                Section {
+                    if !collapsed {
+                        ForEach(its, id: \.id) { s in
+                            NavigationLink(value: s.id) { SessionRow(session: s) }
+                        }
+                    }
+                } header: {
+                    ProjectHeader(
+                        name: project, sessions: its, collapsed: collapsed,
+                        toggle: words.isEmpty ? { toggle(project) } : nil)
+                }
+                // Collapsed headings are lines of one list, close
+                // together.
+                .listSectionSpacing(collapsed ? .custom(0) : .default)
+                .listRowBackground(rowFill)
+                .listRowSeparatorTint(Oxide.fill)
             }
         }
-        .onChange(of: app.asks) { DebugLaunch.answerAskIfAsked(app) }
-        .onChange(of: app.previews) { DebugLaunch.openPreviewIfAsked(app, show: &previewed) }
-        .onChange(of: app.projects) { DebugLaunch.newSessionIfAsked(app, show: &newSession) }
-        #endif
+        // Not filtered out, as an agent waits for each, but under
+        // what was found: the keyboard leaves little room.
+        if !words.isEmpty { askCards }
     }
+
+    /// Behind a row: a card's, or what the sidebar draws itself (its fill
+    /// for the chosen one, and the keyboard's focus).
+    private var rowFill: Color? { beside ? nil : Oxide.background }
+
+    /// Whether sessions open beside the list, not over it.
+    private var beside: Bool { Device.isPad && width == .regular }
 
     /// Whether a session or a sheet is open over the list.
     private var covered: Bool {
-        !path.isEmpty || showSettings || newSession || previewed != nil || reading != nil
+        (!beside && !path.isEmpty) || showSettings || newSession || reading != nil
     }
 
     private func keyboard(_ name: Notification.Name) -> NotificationCenter.Publisher {
@@ -218,7 +278,7 @@ struct SessionListView: View {
         case .connected:
             app.scopes.watch
                 ? "Your Mac has no agent sessions yet."
-                : "This iPhone isn't allowed to see sessions. You can allow it on your Mac in Settings ▸ Tools ▸ Mobile Devices."
+                : "This \(Device.name) isn't allowed to see sessions. You can allow it on your Mac in Settings ▸ Tools ▸ Mobile Devices."
         default:
             "Nothing to show until your Mac can be reached."
         }
@@ -232,6 +292,21 @@ struct SessionListView: View {
         var seen: [String] = []
         for s in sessions where !seen.contains(s.projectName) { seen.append(s.projectName) }
         return seen
+    }
+}
+
+/// What the iPad shows beside the list before a session is chosen.
+private struct NoSession: View {
+    var body: some View {
+        VStack(spacing: 12) {
+            OxideIcon("toolWindowAgents", size: 40)
+            Text("Choose a session from the list.")
+                .font(Oxide.body).foregroundStyle(Oxide.textGrey)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { Oxide.background.ignoresSafeArea() }
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -12,7 +12,6 @@ struct TranscriptView: View {
     let ref: SessionRef
     @Environment(AppModel.self) private var app
     @State private var links = LinkGuard()
-    @State private var previewed: PreviewedProject?
     @State private var reading: OpenedFile?
     @State private var shown = false
 
@@ -52,16 +51,7 @@ struct TranscriptView: View {
                     .accessibilityLabel("Files the agent opened")
                 }
             }
-            if app.preview(of: ref.project) != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { previewed = PreviewedProject(id: ref.project) } label: {
-                        OxideIcon("preview", size: 20)
-                    }
-                    .accessibilityLabel("Preview")
-                }
-            }
         }
-        .sheet(item: $previewed) { PreviewView(project: $0.id) }
         .sheet(item: $reading) { OpenedFileView(file: $0) }
         .onChange(of: app.files(of: ref).first) { old, new in
             // Not those there already as the session opens or reconnects.
@@ -90,7 +80,6 @@ struct TranscriptView: View {
         }
         // A toast's link led elsewhere: what's over the chat goes.
         .onChange(of: app.destination) {
-            previewed = nil
             reading = nil
             app.viewedMedia = nil
         }
@@ -231,7 +220,7 @@ struct ComposerView: View {
                 QueuedPrompts(ref: ref, editing: editing?.id, edit: edit)
                 ChoicesRow(ref: ref)
                 if !app.scopes.prompt {
-                    Text("This iPhone may answer but not send prompts.")
+                    Text("This \(Device.name) may answer but not send prompts.")
                         .font(Oxide.small).foregroundStyle(Oxide.textGrey)
                         .padding(.horizontal, 16).padding(.vertical, 10)
                         .glassEffect(.regular, in: .capsule)

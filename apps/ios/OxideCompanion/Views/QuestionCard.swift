@@ -127,7 +127,7 @@ struct QuestionCard: View {
                     pages
                     if app.scopes.answer || fields.count > 1 { buttons }
                     if !app.scopes.answer {
-                        Note(text: "This iPhone isn't allowed to answer.")
+                        Note(text: "This \(Device.name) isn't allowed to answer.")
                             .padding(.horizontal, Self.textInset)
                     }
                 }

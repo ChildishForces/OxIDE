@@ -131,7 +131,7 @@ Claude Code, Codex, Gemini CLI, opencode, or any agent that speaks the [Agent Cl
 
 Agents can use the IDE too: its inspections, refactorings, builds, tests and debugger are tools they can call.
 
-An iPhone app for following and answering your agents away from your desk is on its way. It isn't on the App Store yet.
+An iPhone and iPad app for following and answering your agents away from your desk is on its way. It isn't on the App Store yet.
 
 ## Plugins
 
