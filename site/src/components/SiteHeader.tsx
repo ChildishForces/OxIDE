@@ -3,7 +3,7 @@ import { Link, useRouter } from '@ossido-labs/ossido';
 import type { Release } from '@ossido-labs/ossido/types';
 
 import release from '../../content/release.json';
-import { useStillPage } from '../lib/still-page.ts';
+import { useSiteMenu } from '../lib/site-menu.ts';
 import { DownloadButton } from './DownloadButton.tsx';
 import { GitHubLink } from './GitHubLink.tsx';
 
@@ -87,13 +87,13 @@ export function MenuButton({ open, onClick, className = '' }: { open: boolean; o
  * with the download at the foot. Closes on a choice, Escape, or the screen
  * growing wide enough for the bar's own.
  */
-function MobileMenu({ open, close }: { open: boolean; close: () => void }): JSX.Element {
+export function MobileMenu({ open, close, className }: { open: boolean; close: () => void; /** Its background, and the width it's gone from. */ className: string }): JSX.Element {
   const { pathname } = useRouter();
   return (
     <div
       id="site-menu"
       inert={!open}
-      className={`absolute inset-x-0 top-full h-[calc(100dvh-var(--bar))] overflow-y-auto border-t border-white/[0.12] ${FROST} transition-[opacity,visibility] duration-200 md:hidden ${
+      className={`absolute inset-x-0 top-full h-[calc(100dvh-var(--bar))] overflow-y-auto border-t border-white/[0.12] ${className} transition-[opacity,visibility] duration-200 ${
         open ? 'visible opacity-100' : 'invisible opacity-0'
       }`}
     >
@@ -142,7 +142,7 @@ export function SiteHeader(): JSX.Element {
   const { pathname } = useRouter();
   const home = pathname === '/';
   const [scrolled, setScrolled] = useState(false);
-  const [menu, setMenu] = useState(false);
+  const [menu, setMenu] = useSiteMenu('(min-width: 768px)');
   useEffect(() => {
     if (!home) return;
     const sync = () => setScrolled(window.scrollY > 4);
@@ -150,24 +150,6 @@ export function SiteHeader(): JSX.Element {
     window.addEventListener('scroll', sync, { passive: true });
     return () => window.removeEventListener('scroll', sync);
   }, [home]);
-
-  // Another page: the menu's done.
-  useEffect(() => setMenu(false), [pathname]);
-
-  // Open: the page under it stays still; Escape or a wide screen closes it.
-  useStillPage(menu);
-  useEffect(() => {
-    if (!menu) return;
-    const wide = window.matchMedia('(min-width: 768px)');
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setMenu(false);
-    const onWide = () => wide.matches && setMenu(false);
-    window.addEventListener('keydown', onKey);
-    wide.addEventListener('change', onWide);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      wide.removeEventListener('change', onWide);
-    };
-  }, [menu]);
 
   const clear = home && !scrolled && !menu;
   return (
@@ -181,7 +163,7 @@ export function SiteHeader(): JSX.Element {
           <MenuButton open={menu} onClick={() => setMenu(!menu)} className="md:hidden" />
         </div>
       </div>
-      <MobileMenu open={menu} close={() => setMenu(false)} />
+      <MobileMenu open={menu} close={() => setMenu(false)} className={`${FROST} md:hidden`} />
     </header>
   );
 }

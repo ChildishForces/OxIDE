@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type JSX } from 'react';
 import { Link } from '@ossido-labs/ossido';
 import type { DocGroup } from '@ossido-labs/ossido/types';
 
-import { NAV } from '../SiteHeader.tsx';
 import { useSidebar } from './SidebarContext.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
 
@@ -108,17 +107,6 @@ export function DocsSidebar({ nav, current }: { nav: DocGroup[]; current: string
           </div>
           Theme
         </div>
-        {/* The site's other sections: the bar has no room for them until the page list is beside the page. */}
-        <ul className="mt-3 border-t border-d-line-soft pt-3 lg:hidden">
-          <li className="px-6 pb-1 text-[11px] font-semibold uppercase tracking-wider text-d-muted">Site</li>
-          {NAV.filter((n) => n.href !== '/docs').map(({ href, label }) => (
-            <li key={href}>
-              <Link href={href} className="block py-2 pl-6 pr-4 text-d-text transition-colors hover:bg-d-hover">
-                {label}
-              </Link>
-            </li>
-          ))}
-        </ul>
       </nav>
     </>
   );
