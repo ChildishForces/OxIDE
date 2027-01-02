@@ -3,13 +3,13 @@ id: mobile-devices
 title: Mobile devices
 group: Agents
 order: 72
-summary: Following and answering your coding agents' sessions from the OxIDE app on your phone or iPad: turning it on, pairing a phone, what a phone may do, revoking it, the audit log, and how it's kept safe.
+summary: Following and answering your coding agents' sessions from the OxIDE app on your phone or tablet: turning it on, pairing a phone, what a phone may do, revoking it, the audit log, and how it's kept safe.
 ---
-The OxIDE app on your iPhone or iPad lists your coding agents' sessions in every recent project, open here or not, shows their transcripts as they work, and lets you answer their permission requests and questions, send prompts, stop them and start new ones. Your phone connects directly to your Mac, over your local network or your VPN: nothing goes through anyone else's server.
+The OxIDE app on your iPhone, iPad, or Android phone or tablet lists your coding agents' sessions in every recent project, open here or not, shows their transcripts as they work, and lets you answer their permission requests and questions, send prompts, stop them and start new ones. Your phone connects directly to your Mac, over your local network or your VPN: nothing goes through anyone else's server.
 
-> **iOS only for now:** the app runs on iPhone and iPad. An Android app is planned, but isn't available yet.
+> **The app runs on** iPhone and iPad, and on phones and tablets with Android 12 or later. On Android it needs a screen lock and a fingerprint or face set up.
 
-It's off until you turn it on, and only phones you pair here can connect. An iPad pairs and works as a phone does, and this page says "phone" for both.
+It's off until you turn it on, and only phones you pair here can connect. A tablet pairs and works as a phone does, and this page says "phone" for both.
 
 ## Turn it on
 
@@ -60,13 +60,13 @@ Whatever the permissions, a phone never switches a session to a mode that skips 
 
 The app lists the sessions Agent Sessions lists here: those open in a tab and those closed, of the open project and your other recent ones, grouped by project with the last used first. It keeps the list, so the sessions are there as soon as you open the app, and brings it up to date when it has connected. While your Mac can't be reached, the list doesn't say what each session is doing.
 
-On an iPad the list is on the left and the session you choose is on the right. Tap the sidebar button at the top to hide the list or show it again. In a narrow window, a session opens over the list, as on an iPhone.
+On a tablet the list is on the left and the session you choose is on the right. Tap the sidebar button at the top to hide the list or show it again. In a narrow window, a session opens over the list, as on a phone.
 
 To find one, type in the search field at the bottom of the list. It shows the sessions with every word you type in their title, project or agent, in any order. It searches the list, not what was said in the sessions, and works while your Mac can't be reached too. Tap × beside the field to see the whole list again.
 
 To make a long list shorter, tap a project's heading: its sessions collapse into that line, which says how many there are and whether any needs your input, has failed or is working. Tap it again to show them. The app remembers what you collapsed, for each Mac. A search finds sessions in collapsed projects too.
 
-The dot at the top left of the list shows the connection to your Mac: filled when connected, a ring when not. Tap it to see why your Mac can't be reached, and tap **Try Again** to connect at once.
+The dot at the top of the list shows the connection to your Mac: filled when connected, a ring when not. Tap it to see why your Mac can't be reached, and tap **Try Again** to connect at once.
 
 OxIDE and the app don't have to be the same age: most updates to one work with the other as it is. When they can't work together, the app says which is behind:
 
@@ -138,7 +138,7 @@ You see the file as it was when the agent opened it, and can't change it. Of a l
 
 ## Send pictures and videos
 
-With the **Prompt** permission, tap the paperclip beside the app's message field to add pictures and videos from your library, or copy one in another app, touch and hold the field and choose **Paste**: up to 8 a message, each at most 100 MB. If what you copied has text too, Paste pastes the text. They show above the field; tap × on one to remove it. When you send, the phone uploads them to your Mac, then asks for Face ID, and the message reaches the session with them attached, as if you'd attached them here. 
+With the **Prompt** permission, tap the paperclip beside the app's message field to add pictures and videos from your library, or copy one in another app, touch and hold the field and choose **Paste**: up to 8 a message, each at most 100 MB. If what you copied has text too, Paste pastes the text. They show above the field; tap × on one to remove it. When you send, the phone uploads them to your Mac, and the message reaches the session with them attached, as if you'd attached them here. 
 
 The app shows the pictures and videos in your messages above their text, whether you sent them from the phone or attached them here, and those the agent showed you (a screenshot of what it changed, say) on its side of the chat. Tap a picture to open it over the whole screen: swipe sideways for the session's other pictures and videos, pinch or double-tap to zoom, tap to hide the controls, and swipe down (or tap the close button) to put it back. Tap a video to play it there: it streams from your Mac as it plays, with play, pause and a scrubber, and it pauses when you swipe to another. The app keeps these pictures with its saved copy of the session, and erases them with it. If a file is no longer on your Mac, the app shows its name.
 
@@ -146,7 +146,7 @@ Your Mac keeps what you send in OxIDE's data folder, under `media`. Anything a m
 
 ## When you leave the app
 
-The app stays connected for about 20 seconds after you switch to another app or lock your phone, so a quick look elsewhere doesn't interrupt it. After that iOS pauses the app, and it connects again when you come back. Your sessions keep working on your Mac meanwhile.
+The app stays connected for about 20 seconds after you switch to another app or lock your phone, so a quick look elsewhere doesn't interrupt it. After that it disconnects, and it connects again when you come back. Your sessions keep working on your Mac meanwhile.
 
 ## Start a session from your phone
 
@@ -158,7 +158,7 @@ If the project is in a Git repository, choose where the session works under **Wo
 
 The session opens on your Mac in a tab behind the one you're working in, so nothing you're typing there is interrupted, and its transcript says it was started from your phone. On the phone it opens as soon as the agent has started it, and your prompt is sent to it then. If the agent can't start (it's off, needs you to sign in on the Mac, or takes more than two minutes), the app says why.
 
-Everything the phone does shows in the session's transcript ("Answered “Allow” from My iPhone"), as if you'd done it here, and is written to the audit log. The app asks for Face ID or Touch ID when it opens, and that lasts until you quit it.
+Everything the phone does shows in the session's transcript ("Answered “Allow” from My iPhone"), as if you'd done it here, and is written to the audit log. The app asks for your face or fingerprint when it opens, and that lasts until you quit it. On Android it asks again after 12 hours, or when you send something after unlocking the app with your PIN.
 
 ## Manage devices
 
@@ -173,7 +173,7 @@ When a paired phone connects from an address it hasn't used before, a notificati
 ## How it's kept safe
 
 - The connection is TLS 1.3, both ways, with keys pinned when you pair: your Mac and your phone only talk to each other. There are no passwords or tokens to steal.
-- The phone's keys are in its Secure Enclave; the Mac's is in the Keychain. Answers and prompts are signed by a key that needs Face ID or Touch ID: the check the app made when it opened.
+- The phone's keys are in its secure hardware (the Secure Enclave on an iPhone or iPad, StrongBox or the trusted environment on Android); the Mac's is in the Keychain. Answers and prompts are signed by a key that needs your face or fingerprint: the check the app made when it opened. On Android, adding a fingerprint or face to the phone ends that key, and you pair again.
 - The phone can only do what the table above says, each checked by OxIDE as well as the app. A phone can't start a command, read files or change settings itself: it can only allow what an agent has asked to run.
 - OxIDE limits how often a phone may act, and stops answering an address that fails to connect too often.
 - The list of paired phones is sealed: if someone edits it, OxIDE sets it aside and trusts no phone until you pair again.

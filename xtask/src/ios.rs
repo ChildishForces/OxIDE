@@ -10,10 +10,10 @@ use crate::{Args, Result, cargo, output, root, run as run_cmd, step};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PACKAGE: &str = "oxide-companion-client";
+pub(crate) const PACKAGE: &str = "oxide-companion-client";
 const LIB: &str = "liboxide_companion_client.a";
 /// UniFFI's names for the bindings it writes, from the crate's name.
-const MODULE: &str = "oxide_companion_client";
+pub(crate) const MODULE: &str = "oxide_companion_client";
 const FRAMEWORK: &str = "OxideCompanionCore.xcframework";
 /// The app's deployment target (`IPHONEOS_DEPLOYMENT_TARGET` in the
 /// Xcode project); the C in the core's dependencies is built for it too.
@@ -165,13 +165,13 @@ fn cargo_for_ios(root: &Path) -> Command {
     c
 }
 
-fn copy(from: &Path, to: &Path) -> Result {
+pub(crate) fn copy(from: &Path, to: &Path) -> Result {
     std::fs::copy(from, to)
         .map(|_| ())
         .map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))
 }
 
-fn write_if_changed(path: &Path, bytes: &[u8]) -> Result {
+pub(crate) fn write_if_changed(path: &Path, bytes: &[u8]) -> Result {
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(());
     }
@@ -179,7 +179,7 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result {
 }
 
 /// Whether `file` is missing or older than `source`.
-fn stale(file: &Path, source: &Path) -> bool {
+pub(crate) fn stale(file: &Path, source: &Path) -> bool {
     let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     match (modified(file), modified(source)) {
         (Some(f), Some(s)) => f < s,
@@ -190,7 +190,7 @@ fn stale(file: &Path, source: &Path) -> bool {
 /// The desktop's icons the app draws, as (asset name, SVG under the root):
 /// the chat's and the sessions list's (`crates/oxide-ui/icons`), and each
 /// agent's own.
-const ICONS: &[(&str, &str)] = &[
+pub(crate) const ICONS: &[(&str, &str)] = &[
     ("arrowUp", "crates/oxide-ui/icons/arrowUp.svg"),
     ("attach", "crates/oxide-ui/icons/attach.svg"),
     ("chevronDown", "crates/oxide-ui/icons/chevronDown.svg"),
@@ -232,10 +232,10 @@ const ICONS: &[(&str, &str)] = &[
 ];
 
 /// The UI font's faces (Inter, OFL-1.1), registered by the app at start.
-const FONTS: &[&str] = &["Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-Bold.ttf"];
+pub(crate) const FONTS: &[&str] = &["Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-Bold.ttf"];
 
 /// The desktop theme's colours the app uses, as (asset name, theme key).
-const COLORS: &[(&str, &str)] = &[
+pub(crate) const COLORS: &[(&str, &str)] = &[
     ("background", "ui.background"),
     ("shell", "ui.shell"),
     ("card", "ui.card"),
@@ -288,7 +288,7 @@ const COLORS: &[(&str, &str)] = &[
 const CATALOG: &str = "Desktop.xcassets";
 
 /// The app's icon (the desktop's), an Icon Composer document.
-const APP_ICON: &str = "packaging/macos/OxideLogo.icon";
+pub(crate) const APP_ICON: &str = "packaging/macos/OxideLogo.icon";
 /// The image set it's rendered to, which the launch screen
 /// (`apps/ios/Config/Info.plist`) and the app's `LaunchView` show: neither
 /// can draw the app icon itself.
@@ -476,12 +476,12 @@ fn colour_set(light: [f32; 4], dark: [f32; 4]) -> String {
 /// A theme file's values by `section.key`, as written: enough of the
 /// format (`crates/oxide-ui/themes/dark.toml`'s header) to resolve the
 /// colours the app takes. A theme that `extends` another isn't read.
-struct Theme {
+pub(crate) struct Theme {
     values: Vec<(String, String)>,
 }
 
 impl Theme {
-    fn parse(text: &str) -> Self {
+    pub(crate) fn parse(text: &str) -> Self {
         let mut values = Vec::new();
         let mut section = String::new();
         for line in text.lines() {
@@ -502,7 +502,7 @@ impl Theme {
     }
 
     /// The colour at `key` (`ui.background`), as sRGB components 0–1.
-    fn colour(&self, key: &str) -> Result<[f32; 4]> {
+    pub(crate) fn colour(&self, key: &str) -> Result<[f32; 4]> {
         self.resolve(key, 0)
     }
 
@@ -575,7 +575,7 @@ impl Theme {
 
 /// The light theme's `[icons]` map: `"#dark" = "#light"` lines, keys in
 /// lowercase.
-fn icon_map(theme: &str) -> Vec<(String, String)> {
+pub(crate) fn icon_map(theme: &str) -> Vec<(String, String)> {
     let mut map = Vec::new();
     let mut inside = false;
     for line in theme.lines() {
@@ -599,7 +599,7 @@ fn icon_map(theme: &str) -> Vec<(String, String)> {
 }
 
 /// `svg` with each `#rrggbb` the map names replaced, in any case.
-fn recolor(svg: &str, map: &[(String, String)]) -> String {
+pub(crate) fn recolor(svg: &str, map: &[(String, String)]) -> String {
     let b = svg.as_bytes();
     let mut out = String::with_capacity(svg.len());
     let mut i = 0;

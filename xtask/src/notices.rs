@@ -105,6 +105,13 @@ pub const COMPANION: Spec = Spec {
     std_files: &[("MPL-2.0", "apps/core/licenses/MPL-2.0.txt")],
 };
 
+/// The Android companion app's Rust core and what it bundles from the
+/// desktop: the same as iOS's. Its Gradle build adds its libraries'.
+pub const COMPANION_ANDROID: Spec = Spec {
+    by: "cargo xtask android-core",
+    ..COMPANION
+};
+
 /// Writes the `oxide` binary's notices to `out`.
 pub fn write(root: &Path, out: &Path) -> Result {
     write_for(root, out, &OXIDE)

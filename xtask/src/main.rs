@@ -1,6 +1,7 @@
 //! OxIDE's build and release tasks, run the same way locally and on CI
 //! (D-1130): `cargo xtask <task>` (the alias is in `.cargo/config.toml`).
 
+mod android;
 mod app;
 mod changelog;
 mod coverage;
@@ -59,6 +60,15 @@ cargo xtask ios-app --version V [--build N] [--profile FILE] [--upload]
     dist/OxideCompanion-V-N.ipa. --upload sends it to App Store Connect
     (TestFlight) with the API key in OXIDE_ASC_KEY (its AuthKey_ID.p8),
     OXIDE_ASC_KEY_ID and OXIDE_ASC_ISSUER_ID.
+
+cargo xtask android-core [--abi arm64-v8a|x86_64]... [--release]
+    Build the Android companion app's Rust core (apps/core, ADR 0026) for
+    phones and the emulator (or the ABIs given, as the Gradle build does),
+    into apps/android/Generated/, with its Kotlin bindings (UniFFI), the
+    agents' logos, the colors with a meaning and the font as Android
+    resources, the launcher icon and the core's third-party notices. Needs Android's NDK
+    (ANDROID_NDK_HOME, or the newest under ANDROID_HOME) and the Rust
+    targets aarch64-linux-android and x86_64-linux-android.
 
 cargo xtask notices [OUT]
     Write THIRD-PARTY-NOTICES.txt (default target/THIRD-PARTY-NOTICES.txt):
@@ -156,6 +166,7 @@ fn main() -> ExitCode {
         "notices" => notices::run(rest),
         "ios-core" => ios::run(rest),
         "ios-app" => ios_app::run(rest),
+        "android-core" => android::run(rest),
         "coverage" => coverage::run(rest),
         "pr-title" => pr_title::run(rest),
         "merge-command" => merge_command::run(rest),

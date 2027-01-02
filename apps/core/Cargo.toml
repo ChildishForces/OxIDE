@@ -5,12 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The mobile companion app's shared core: pairing, the session connection and signed acts over oxide-companion-proto, bound to Swift through UniFFI (ADR 0026)"
+description = "The mobile companion app's shared core: pairing, the session connection and signed acts over oxide-companion-proto, bound to Swift and Kotlin through UniFFI (ADR 0026)"
 
 [lib]
-# `cargo xtask ios-core` builds it as a static library for iOS
-# (`cargo rustc --crate-type staticlib`); here it's a plain library, so
-# the workspace's builds don't link one they don't need.
+# `cargo xtask ios-core` builds it as a static library for iOS and
+# `android-core` as a shared one (`cargo rustc --crate-type`); here it's a
+# plain library, so the workspace's builds don't link one they don't need.
 crate-type = ["lib"]
 
 [[bin]]
