@@ -39,7 +39,7 @@ export function DocsHeader(): JSX.Element {
           <DocsSearch />
         </div>
         <SiteNav className="hidden lg:flex" />
-        <GitHubLink className="-ml-2 hidden md:flex" />
+        <GitHubLink className="-ml-2 flex" />
       </div>
     </header>
   );
