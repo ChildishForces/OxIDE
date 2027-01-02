@@ -145,6 +145,7 @@ people who ask for less motion, and the page is whole before JavaScript runs.
 | Component | Where | Use |
 |---|---|---|
 | `DownloadButton` | `DownloadButton.tsx` | The one solid blue button. One per view. `wide` fills a phone's width |
+| `GitHubLink` | `GitHubLink.tsx` | GitHub's mark, linking to the repository. The headers' last item; on a phone, beside the menu's button |
 | `GlassLink` | `GlassLink.tsx` | The second choice beside it, or a panel's main link. `wide` where the button beside it is |
 | `MoreLink` | `art.tsx` | A link onwards, with an arrow |
 | `Section`, `SectionHeading` | `ui.tsx` | Every section of a page |
