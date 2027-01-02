@@ -18,9 +18,6 @@
 // - `-queueAct edit|save|send|remove`: does that to the open session's
 //   second queued message (or its only one), 4 s after the queue shows:
 //   `edit` puts it in the field, `save` also saves it changed 2 s later.
-// - `-openPreview YES`: opens the first preview once the previews arrive.
-// - `-previewNumber N`: the Nth one (from 1) instead.
-// - `-changePreview device|light|refresh`: makes that change 4 s later.
 // - `-openSession N`: opens the Nth session (from 1) instead of the first.
 // - `-switchSessions SECS`: that long after the first session opens, goes
 //   back to the list, into the next session and back to the first, staying
@@ -167,28 +164,6 @@ enum DebugLaunch {
 
     /// `-queueAct save`: Send is tapped once the edited text has changed.
     static func queueSave() -> Bool { UserDefaults.standard.string(forKey: "queueAct") == "save" }
-
-    private static var previewOpened = false
-
-    /// `-openPreview YES`, `-changePreview WHAT`.
-    static func openPreviewIfAsked(_ app: AppModel, show: inout PreviewedProject?) {
-        let n = max(1, UserDefaults.standard.integer(forKey: "previewNumber"))
-        guard UserDefaults.standard.bool(forKey: "openPreview"), !previewOpened,
-            let first = app.previews.dropFirst(n - 1).first
-        else { return }
-        previewOpened = true
-        show = PreviewedProject(id: first.project)
-        guard let what = UserDefaults.standard.string(forKey: "changePreview") else { return }
-        Task {
-            try? await Task.sleep(for: .seconds(4))
-            guard let p = app.preview(of: first.project) else { return }
-            switch what {
-            case "device": if let d = p.devices.last { app.change(p, .device(device: d.id)) }
-            case "light": app.change(p, .appearance(dark: false))
-            default: app.change(p, .refresh)
-            }
-        }
-    }
 
     private static var filled = false
 
